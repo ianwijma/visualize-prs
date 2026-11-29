@@ -335,3 +335,40 @@ keyboard shortcut. No new default-open panels, no modals, no default-on noise. A
 - Sonnet schema: groups carry only `file_order` (the state's group still has `files` and `file_order`). Large-PR mode from 120 files.
 - Large files (Haiku): full diff <= 12k chars, else changed lines only (noise hunks omitted) <= 40k, else hunk chunks analysed in
   parallel and merged (max risk, union of key changes, one short Haiku call for the summary).
+
+## Multiple AI reviewers: Claude + Codex (v0.3)
+
+The private review is no longer Opus-only. vpr can run several local agent CLIs as reviewers, each on the
+user's own subscription, side by side. Same rules as before: **nothing is ever posted to the PR**. Reviews are
+suggestions the user can copy, edit, turn into notes, or dismiss.
+
+- **Agents**: `claude` (model `opus` by default, `--opus-model`) and `codex` (OpenAI Codex CLI, model from the
+  user's Codex config unless `--codex-model` is given). Availability is detected at startup (binary on PATH).
+  CLI: `--reviewers claude,codex` (default: every available agent); `--opus` / `--review` auto-starts the
+  review with those reviewers once the graph is ready.
+- **Codex invocation** (verified, ~5s for a trivial prompt):
+  `codex exec --skip-git-repo-check --ephemeral -s read-only --output-schema <schema file> -o <out file> -`
+  with the prompt on stdin, cwd = a fresh empty temp dir (so it has nothing to read), schema file written to
+  that temp dir. Read the final message from the `-o` file (parse the first complete JSON object; the file was
+  observed to contain the object twice), fall back to stdout. Add `-m <model>` when `--codex-model` is set.
+  The schema must use `"additionalProperties": false` and list every property in `required` (OpenAI
+  structured-output rules; nullable fields as `"type": ["string","null"]`). Same input as the Opus review
+  (budgeted diffs with new-side line numbers). Prompt tells it not to run commands. Timeout 10 min.
+- **State**: `review` is replaced by
+  `reviews: { "<agent>": { status: idle|running|done|error, error, model, duration_ms, cost_usd|null, result: null | { verdict, summary, findings: [Finding] } } }`
+  and `review_agents: [{ id: "claude"|"codex", label: "Claude Opus"|"Codex", available: bool, reason: null|string }]`.
+- **Finding** gains: `id` (stable string, `<agent>-<n>`), `agent`, `end_line` (number|null, for ranges),
+  `side` ("RIGHT"|"LEFT", default RIGHT), `suggestion: null | { replacement: string, start_line, end_line }`
+  (a concrete proposed replacement for those new-side lines, only when the reviewer is confident; empty string
+  = delete), and `agreed_by: [agent]` (other agents that reported a finding on the same path whose line ranges
+  overlap within ±3 lines, computed deterministically after both finish).
+- **API**: `POST /api/review { pr, agents?: ["claude","codex"] }` starts the selected (default: all available)
+  reviewers in parallel; idempotent per agent while running. Interactive concurrency lane as before.
+- **UI**: the review box becomes "AI review": agent toggles (checkbox per available agent, unavailable ones
+  greyed with the reason), one "Run review" button; per-agent status line (spinner/time/cost/verdict). Findings
+  list merges all agents, sorted by severity, each with an agent badge and an "agreed by both" mark; a filter
+  pill row (All / Claude / Codex / Agreed). Each finding: title, body, and if it has a suggestion, a mini diff
+  (old lines from the diff vs. replacement). Actions: **Copy as GitHub suggestion** (markdown with a
+  ```` ```suggestion ```` block, GitHub only; plain fenced code for Bitbucket), **Add to notes** (includes the suggestion),
+  **Edit** (inline textarea prefilled with body + suggestion; save → note), **Dismiss**. Inline in the diff view
+  at their lines, same actions. Header chip summarises all agents ("Review · Claude 2 major · Codex 1 major").
