@@ -159,7 +159,7 @@ async function getInbox() {
 }
 async function postReview() {
   if (MOCK) { mock.review = 'running'; mock.reviewT0 = performance.now(); return; }
-  const r = await fetch('/api/review', { method: 'POST' });
+  const r = await fetch('/api/review', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' });
   if (!r.ok && r.status !== 202) throw new Error(await r.text());
 }
 async function postOpen(url) {
