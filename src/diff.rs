@@ -169,6 +169,7 @@ impl Cur {
             truncated: false,
             analysis: None,
             noise_ratio: 0.0,
+            hint: String::new(),
             untested: false,
         })
     }
@@ -238,17 +239,17 @@ pub fn parse_unified(text: &str) -> Vec<FileDiff> {
                 };
                 match kind {
                     LineKind::Add => {
-                        hunk.lines.push(DiffLine { kind, old: None, new: Some(n), text: text.into() });
+                        hunk.lines.push(DiffLine { kind, old: None, new: Some(n), text: text.into(), noise: false });
                         n += 1;
                         rn = rn.saturating_sub(1);
                     }
                     LineKind::Del => {
-                        hunk.lines.push(DiffLine { kind, old: Some(o), new: None, text: text.into() });
+                        hunk.lines.push(DiffLine { kind, old: Some(o), new: None, text: text.into(), noise: false });
                         o += 1;
                         ro = ro.saturating_sub(1);
                     }
                     LineKind::Context => {
-                        hunk.lines.push(DiffLine { kind, old: Some(o), new: Some(n), text: text.into() });
+                        hunk.lines.push(DiffLine { kind, old: Some(o), new: Some(n), text: text.into(), noise: false });
                         o += 1;
                         n += 1;
                         ro = ro.saturating_sub(1);
@@ -302,12 +303,37 @@ pub fn parse_unified(text: &str) -> Vec<FileDiff> {
 /// every non-deleted line is prefixed with its new-side line number.
 /// Returns (text, truncated) where text is cut at `max_chars`.
 pub fn render(file: &FileDiff, max_chars: usize, line_numbers: bool) -> (String, bool) {
+    render_with(file, max_chars, line_numbers, None, false)
+}
+
+/// Like [`render`], with `context` = number of unchanged lines kept around changes (None = all that the
+/// hunk has; Some(0) = changed lines only, hunk headers kept) and `skip_noise` replacing hunks that are
+/// noise (moved / whitespace / rename) by a one-line note.
+pub fn render_with(file: &FileDiff, max_chars: usize, line_numbers: bool, context: Option<usize>, skip_noise: bool) -> (String, bool) {
     let mut out = String::new();
     let mut truncated = false;
     'outer: for h in &file.hunks {
         out.push_str(&h.header);
         out.push('\n');
-        for l in &h.lines {
+        if let (true, Some(n)) = (skip_noise, &h.noise) {
+            out.push_str(&format!("[{} hunk omitted: {}]\n", n.kind, n.detail));
+            continue;
+        }
+        // keep[i]: line i is printed
+        let keep: Vec<bool> = match context {
+            None => vec![true; h.lines.len()],
+            Some(c) => {
+                let mut k = vec![false; h.lines.len()];
+                for (i, l) in h.lines.iter().enumerate() {
+                    if l.kind != LineKind::Context {
+                        let hi = (i + c).min(h.lines.len() - 1);
+                        k[i.saturating_sub(c)..=hi].fill(true);
+                    }
+                }
+                k
+            }
+        };
+        for (l, _) in h.lines.iter().zip(&keep).filter(|(_, k)| **k) {
             let sign = match l.kind {
                 LineKind::Add => '+',
                 LineKind::Del => '-',
@@ -495,5 +521,17 @@ diff --git a/f b/f
         let (t2, tr2) = render(f, 20, false);
         assert!(tr2);
         assert!(t2.contains("truncated"));
+    }
+
+    #[test]
+    fn render_without_context_keeps_headers() {
+        let f = &parse_unified(SAMPLE)[0];
+        let (t, tr) = render_with(f, 1_000_000, false, Some(0), false);
+        assert!(!tr);
+        assert!(t.contains("@@ -1,4 +1,5 @@"));
+        assert!(t.contains("-line2\n+line2 changed\n+line2b\n"));
+        assert!(!t.contains(" line1") && !t.contains(" line3"));
+        let (t1, _) = render_with(f, 1_000_000, false, Some(1), false);
+        assert!(t1.contains(" line1") && t1.contains(" line3") && !t1.contains(" line4"));
     }
 }

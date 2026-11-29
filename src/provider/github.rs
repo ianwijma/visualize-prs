@@ -214,7 +214,7 @@ pub fn with_gh_hint(msg: &str) -> String {
     }
 }
 
-const THREADS_QUERY: &str = "query($owner:String!,$repo:String!,$n:Int!,$cursor:String){repository(owner:$owner,name:$repo){pullRequest(number:$n){reviewThreads(first:100,after:$cursor){pageInfo{hasNextPage endCursor}nodes{isResolved isOutdated path line originalLine comments(first:50){nodes{author{login} body createdAt}}}}}}}";
+const THREADS_QUERY: &str = "query($owner:String!,$repo:String!,$n:Int!,$cursor:String){repository(owner:$owner,name:$repo){pullRequest(number:$n){reviewThreads(first:100,after:$cursor){pageInfo{hasNextPage endCursor}nodes{isResolved isOutdated path line startLine originalLine originalStartLine diffSide startDiffSide comments(first:50){nodes{author{login} body createdAt}}}}}}}";
 
 /// Map GraphQL `reviewThreads.nodes` into [`Thread`]s.
 pub fn map_threads(nodes: &[Value]) -> Vec<Thread> {
@@ -235,7 +235,11 @@ pub fn map_threads(nodes: &[Value]) -> Vec<Thread> {
             }
             Some(Thread {
                 path: s(t, &["path"]),
-                line: t["line"].as_u64().or_else(|| t["originalLine"].as_u64()).map(|n| n as u32),
+                // `line` is null on outdated threads whose line is gone: do not fall back to originalLine.
+                line: t["line"].as_u64().map(|n| n as u32),
+                start_line: if t["line"].is_null() { None } else { t["startLine"].as_u64().map(|n| n as u32) },
+                side: if t["diffSide"].as_str() == Some("LEFT") { "LEFT".into() } else { "RIGHT".into() },
+                original_line: t["originalLine"].as_u64().map(|n| n as u32),
                 resolved: t["isResolved"].as_bool().unwrap_or(false),
                 outdated: t["isOutdated"].as_bool().unwrap_or(false),
                 comments,
@@ -507,10 +511,10 @@ mod accel_tests {
     #[test]
     fn maps_threads() {
         let nodes = vec![
-            json!({"isResolved": true, "isOutdated": false, "path": "a.rs", "line": 12, "originalLine": 10,
+            json!({"isResolved": true, "isOutdated": false, "path": "a.rs", "line": 12, "startLine": 9, "diffSide": "LEFT", "originalLine": 10,
                    "comments": {"nodes": [{"author": {"login": "ann"}, "body": "hm", "createdAt": "t1"},
                                           {"author": null, "body": "ok", "createdAt": "t2"}]}}),
-            json!({"isResolved": false, "isOutdated": true, "path": "b.rs", "line": null, "originalLine": 7,
+            json!({"isResolved": false, "isOutdated": true, "path": "b.rs", "line": null, "startLine": null, "diffSide": "RIGHT", "originalLine": 7,
                    "comments": {"nodes": [{"author": {"login": "bob"}, "body": "x", "createdAt": "t3"}]}}),
             json!({"path": "c.rs", "comments": {"nodes": []}}),
         ];
@@ -518,7 +522,10 @@ mod accel_tests {
         assert_eq!(t.len(), 2);
         assert_eq!((t[0].path.as_str(), t[0].line, t[0].resolved, t[0].outdated), ("a.rs", Some(12), true, false));
         assert_eq!(t[0].comments[1].author, "");
-        assert_eq!((t[1].line, t[1].outdated), (Some(7), true));
+        assert_eq!((t[0].start_line, t[0].side.as_str(), t[0].original_line), (Some(9), "LEFT", Some(10)));
+        // outdated thread whose line is gone: line stays null, original_line keeps the old one
+        assert_eq!((t[1].line, t[1].start_line, t[1].original_line, t[1].outdated), (None, None, Some(7), true));
+        assert_eq!(t[1].side, "RIGHT");
     }
 
     #[test]

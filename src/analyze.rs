@@ -536,7 +536,9 @@ pub fn validate_graph(raw: RawGraph, paths: &[String]) -> Graph {
 
     for (i, g) in raw.groups.into_iter().enumerate() {
         let mut files = Vec::new();
-        for p in g.files {
+        // The Sonnet schema only carries `file_order`; `files` is derived from it (still accepted if present).
+        let listed: Vec<String> = if g.files.is_empty() { g.file_order.clone() } else { g.files.clone() };
+        for p in listed {
             if known.contains(p.as_str()) && assigned.insert(p.clone()) {
                 files.push(p);
             }
@@ -649,6 +651,16 @@ mod tests {
 
     fn gr(id: &str, files: &[&str]) -> RawGroup {
         RawGroup { id: id.into(), title: format!("T{id}"), summary: "s".into(), files: p(files), file_order: vec![] }
+    }
+
+    #[test]
+    fn files_derived_from_file_order() {
+        let raw: RawGraph =
+            serde_json::from_str(r#"{"groups":[{"id":"g1","title":"t","file_order":["b","a","ghost"]}]}"#).unwrap();
+        let g = validate_graph(raw, &p(&["a", "b", "c"]));
+        assert_eq!(g.groups[0].files, p(&["b", "a"]));
+        assert_eq!(g.groups[0].file_order, p(&["b", "a"]));
+        assert_eq!(g.groups[1].files, p(&["c"]));
     }
 
     #[test]

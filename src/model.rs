@@ -77,7 +77,14 @@ pub struct ThreadComment {
 #[derive(Serialize, Clone, Debug, PartialEq)]
 pub struct Thread {
     pub path: String,
+    /// Line on the current diff side; null when the thread is outdated and its line no longer exists.
     pub line: Option<u32>,
+    /// First line of a multi-line thread (null for single-line threads).
+    pub start_line: Option<u32>,
+    /// "LEFT" (old file) | "RIGHT" (new file)
+    pub side: String,
+    /// Line at the time the comment was written (additive).
+    pub original_line: Option<u32>,
     pub resolved: bool,
     pub outdated: bool,
     pub comments: Vec<ThreadComment>,
@@ -124,6 +131,9 @@ pub struct DiffLine {
     pub old: Option<u32>,
     pub new: Option<u32>,
     pub text: String,
+    /// This individual line is noise (moved / whitespace / rename-substitution); omitted when false.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub noise: bool,
 }
 
 #[derive(Serialize, Clone, Debug, PartialEq, Eq)]
@@ -188,6 +198,9 @@ pub struct FileDiff {
     /// Share (0..1) of changed lines that sit in noisy hunks.
     pub noise_ratio: f64,
     pub untested: bool,
+    /// Deterministic hint for the AI prompts (moved code share, shared substitution); never serialized.
+    #[serde(skip)]
+    pub hint: String,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
@@ -308,6 +321,9 @@ pub struct Pattern {
     pub files: Vec<String>,
     pub exemplar: String,
     pub outliers: Vec<String>,
+    /// Token-level substitution shared by the files, e.g. "context.Background() \u{2192} t.Context()" (additive).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub substitution: Option<String>,
 }
 
 #[derive(Serialize, Clone, Debug, Default)]

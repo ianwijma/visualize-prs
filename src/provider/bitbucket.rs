@@ -206,6 +206,9 @@ pub fn map_threads(values: &[Value]) -> Vec<Thread> {
         out.push(Thread {
             path: path.to_string(),
             line,
+            start_line: None,
+            side: if first["inline"]["to"].as_u64().is_some() { "RIGHT".into() } else { "LEFT".into() },
+            original_line: line,
             resolved: !first["resolution"].is_null(),
             outdated: first["outdated"].as_bool().unwrap_or(false),
             comments: cs
@@ -247,6 +250,7 @@ pub fn files_from_diffstat(values: &[Value]) -> Vec<FileDiff> {
                 truncated: a + d > 0,
                 analysis: None,
                 noise_ratio: 0.0,
+                hint: String::new(),
                 untested: false,
             })
         })

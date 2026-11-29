@@ -193,6 +193,7 @@ impl Shared {
         }
         noise::annotate_noise(&mut files);
         let patterns = noise::find_patterns(&files);
+        noise::add_pattern_hints(&mut files, &patterns);
         let mut warnings: Vec<String> = Vec::new();
         if files.is_empty() && pr.additions + pr.deletions > 0 {
             warnings.push(format!(
@@ -670,7 +671,8 @@ fn haiku_progress(stage: Stage, graph_shown: bool, done: u32, total: u32) -> Pro
 /// Recompute the deterministic `untested` flags from the current analyses and relationships.
 fn refresh_untested(s: &mut State) {
     let rels = s.graph.as_ref().map(|g| g.relationships.clone()).unwrap_or_default();
-    noise::mark_untested(&mut s.files, &rels);
+    let pats = s.patterns.clone();
+    noise::mark_untested(&mut s.files, &rels, &pats);
 }
 
 // ---------------------------------------------------------------- Haiku batching
@@ -728,7 +730,7 @@ async fn run_batch(model: &str, ctx: &str, files: Vec<(usize, FileDiff)>) -> Bat
         let refs: Vec<&FileDiff> = remaining.iter().map(|(_, f)| f).collect();
         match ai::haiku_batch(model, ctx, &refs).await {
             Ok((got, call)) => {
-                out.calls += 1;
+                out.calls += call.calls;
                 out.cost += call.cost;
                 for (path, a) in got {
                     if let Some(pos) = remaining.iter().position(|(_, f)| f.path == path) {
