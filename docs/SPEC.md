@@ -36,6 +36,10 @@ vpr [url] [--port N] [--no-open] [--opus] [--concurrency N] [--haiku-model M] [-
   If `/diff` fails, the file list falls back to `/diffstat` (entries without hunks, marked `truncated`).
   Endpoints: `/2.0/repositories/{ws}/{repo}/pullrequests/{id}`, `.../diff` (unified diff), `.../diffstat`, `.../comments`.
   Map into the same `Pr` model.
+- Every `gh`/`curl` call has a timeout (60s, the PR diff 120s; `curl --max-time` plus `--connect-timeout 10`, `-g`,
+  `--proto =https --proto-redir =https`); a timeout becomes a normal error in the state.
+- Diff text is split on `\n` only: a trailing `\r` stays in `DiffLine.text` (LF<->CRLF changes stay visible; the frontend renders
+  it as a mark; the noise detector still treats such pairs as whitespace noise).
 - Errors (gh missing, not authed, 404) must surface clearly in the terminal and in the UI.
 
 ## AI pipeline (via `claude` CLI)
@@ -47,7 +51,7 @@ claude -p --model <m> --output-format json --no-session-persistence --tools "" \
 ```
 with the user content passed on **stdin** (not argv, diffs are large). Parse stdout JSON, read
 `.structured_output` (fallback: parse `.result` as JSON), check `.is_error`. Record `total_cost_usd`
-and `duration_ms` into stats. Run calls with bounded concurrency (default 24) using tokio. The `--json-schema` flag costs a
+and `duration_ms` into stats. Run calls with bounded concurrency using tokio: ONE process-wide budget (`--concurrency`, default 24) shared by all PRs and all background calls (every Haiku call, every chunk of a large file, pattern labels, Sonnet, description check); each `claude` process holds exactly one permit. UI-triggered calls (`/api/ask`, Opus review) use a separate reserve of 4 (`ai::Lane::Interactive`) so a long background analysis cannot starve them. The `--json-schema` flag costs a
 second model turn, so the Haiku calls (per-file, pattern labels, hunk questions) omit it: the schema is spelled out in the
 system prompt, `.result` is parsed (code fences stripped), validated with serde and retried once. Sonnet and Opus keep
 `--json-schema`. Haiku calls time out after 45s; fatal errors (missing binary, auth) are not retried. Children die with vpr
@@ -85,8 +89,13 @@ All state is in memory (`Arc<RwLock<AppState>>`). The frontend is embedded in th
 - `POST /api/review` → starts the Opus review (idempotent while running). Returns 202; 409 with `{error}` when the analysis
   is not ready or the PR has no files (an empty diff also sets a warning in `state.error`).
 - **Access control** (middleware on every route): the `Host` header must be `127.0.0.1:<port>` or `localhost:<port>`
-  (403 otherwise), an `Origin` header, when present, must be `http://127.0.0.1:<port>` or `http://localhost:<port>` (403),
+  (403 otherwise; exactly one `Host` header is required), `/api/*` requests whose `Sec-Fetch-Site` header is present and not
+  `same-origin`/`none` get 403 (blocks cross-site `<img src=/api/inbox>`), an `Origin` header, when present, must be `http://127.0.0.1:<port>` or `http://localhost:<port>` (403),
   and every POST needs `Content-Type: application/json` (415), even those without a body.
+  Every response (also rejections) carries `Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self'
+  'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'`,
+  `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`.
+  `web/dev/` is not embedded in release builds (`/assets/dev/*` is 404); debug builds serve `web/` from disk.
 - `POST /api/open` body `{ "url": "...", "refresh"?: bool }` → switch the active PR. Returns 202 `{ generation }`.
   **Session cache**: every PR opened in this run keeps its state (files, analysis, graph, Opus review, stats, commit
   cache) in memory, keyed by the normalized PR URL, until vpr exits. Opening a URL that already has a state makes it
@@ -96,7 +105,14 @@ All state is in memory (`Arc<RwLock<AppState>>`). The frontend is embedded in th
   Background work for a PR that is no longer active (analysis, Opus review) keeps running to completion and writes only
   into its own slot; only the active PR is watched for new commits. `state.generation` is a client-visible counter that
   is bumped on every `/api/open` (including cached switches), so the client resets its view; `/api/state` and
-  `/api/events` always describe the active PR. `/api/review`, `/api/ask`, `/api/commit/<sha>` act on the active PR.
+  `/api/events` describe the active PR. `/api/review`, `/api/ask` and `/api/commit/<sha>` act on the PR named
+  by the client: `POST /api/review` and `POST /api/ask` bodies carry `"pr": "<normalized url>"` (review: the body is optional,
+  `{"pr": ...}`), `GET /api/commit/<sha>?pr=<url-encoded url>`. The PR's slot is used even if it is not active; 404 `{error}` when
+  that PR is not in the session. If `pr` is missing the active PR is used (backward compatible). The normalized URL is
+  `SessionPr.url`: lowercased owner/workspace/repo (GitHub and Bitbucket are case-insensitive), no trailing segments; any spelling
+  that normalizes to the same URL addresses the same slot. `state.pr.url` keeps the case from the provider API.
+  Owner/workspace/repo segments must match `[A-Za-z0-9._-]+` (not all dots), else `/api/open` returns 400; commit shas must be
+  7-40 hex digits (400).
   The page URL should reflect the PR (`/?pr=<url>`) so it's shareable within the session.
 - `GET /api/session` → `[SessionPr]`, newest-opened first, one per PR in the session cache:
   `SessionPr = { url, title, number, repo, provider, stage, review_status, files, additions, deletions, active }`

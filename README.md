@@ -22,7 +22,7 @@ vpr                      # opens on your PR inbox
 ```
 
 Options: `--port N` (default random), `--no-open`, `--opus` (run the Opus review automatically),
-`--concurrency N` (parallel Haiku calls, default 24), `--haiku-model`, `--sonnet-model`, `--opus-model`.
+`--concurrency N` (max parallel `claude` calls across all PRs, default 24; ask and review have a separate reserve of 4), `--haiku-model`, `--sonnet-model`, `--opus-model`.
 
 vpr starts a server on `127.0.0.1`, prints `vpr → http://127.0.0.1:PORT/`, opens your browser and works in
 the background (stage changes are printed to stderr). Ctrl-C quits. While the page is open, the PR head is

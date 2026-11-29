@@ -6,9 +6,10 @@ use crate::url::{self, PrRef};
 use crate::{ai, analyze, noise, provider};
 use anyhow::{anyhow, bail, Result};
 use std::collections::{HashMap, HashSet};
-use std::sync::{Arc, RwLock};
+use parking_lot::RwLock;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
-use tokio::sync::{watch, Semaphore};
+use tokio::sync::watch;
 use tokio::task::{Id, JoinHandle, JoinSet};
 
 #[derive(Clone, Debug)]
@@ -101,6 +102,22 @@ impl AppState {
         self.slots.values_mut().find(|s| s.id == id)
     }
 
+    fn slot_by_id_ref(&self, id: u64) -> Option<&Slot> {
+        self.slots.values().find(|s| s.id == id)
+    }
+
+    /// The slot an API call addresses: the PR named by `pr` (any normalized or raw PR URL; it need not be
+    /// the active one) or, when `pr` is missing/empty, the active PR.
+    fn target(&self, pr: Option<&str>) -> Result<&Slot, TargetError> {
+        match pr.map(str::trim).filter(|p| !p.is_empty()) {
+            None => self.active_slot().ok_or(TargetError::NoPr),
+            Some(p) => {
+                let key = url::parse(p).map(|r| r.canonical_url()).map_err(|_| TargetError::Unknown(p.to_string()))?;
+                self.slots.get(&key).ok_or_else(|| TargetError::Unknown(p.to_string()))
+            }
+        }
+    }
+
     fn active_slot(&self) -> Option<&Slot> {
         self.active.as_ref().and_then(|k| self.slots.get(k))
     }
@@ -143,6 +160,26 @@ impl AppState {
     }
 }
 
+/// Why an API call could not be matched to a PR slot.
+#[derive(Debug, PartialEq, Eq)]
+pub enum TargetError {
+    /// No `pr` given and nothing is active.
+    NoPr,
+    /// `pr` names a PR that is not in this session.
+    Unknown(String),
+}
+
+impl std::fmt::Display for TargetError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            TargetError::NoPr => f.write_str("no PR is loaded yet"),
+            TargetError::Unknown(p) => write!(f, "unknown PR (not opened in this session): {p}"),
+        }
+    }
+}
+
+impl std::error::Error for TargetError {}
+
 #[derive(Default)]
 struct Tasks {
     pipeline: Option<JoinHandle<()>>,
@@ -156,6 +193,13 @@ impl Tasks {
             h.abort();
         }
     }
+}
+
+pub enum ReviewError {
+    /// 404: the `pr` is not in this session.
+    NotFound(String),
+    /// 409: not ready, no files, ...
+    Conflict(String),
 }
 
 pub struct Shared {
@@ -185,6 +229,8 @@ pub fn now_iso() -> String {
 impl Shared {
     pub fn new(opts: Opts) -> Arc<Shared> {
         let (tx, _rx) = watch::channel(0u64);
+        // One process-wide `claude` concurrency budget (see `ai::Lane`), not one per PR.
+        ai::init_limits(opts.concurrency);
         Arc::new(Shared { inner: RwLock::new(AppState::default()), tx, opts })
     }
 
@@ -194,7 +240,7 @@ impl Shared {
 
     /// The active PR's state (or an empty idle state before anything was opened).
     pub fn snapshot(&self) -> State {
-        let g = self.inner.read().unwrap();
+        let g = self.inner.read();
         match g.active_slot() {
             Some(s) => s.snapshot(g.generation),
             None => State { generation: g.generation, ..State::default() },
@@ -203,18 +249,19 @@ impl Shared {
 
     /// Every PR analysed (or being analysed) in this run, most recently opened first.
     pub fn session(&self) -> Vec<SessionPr> {
-        self.inner.read().unwrap().session()
+        self.inner.read().session()
     }
 
     /// Apply `f` to the slot `id` (active or not). Returns false if the slot was discarded.
     fn update(&self, id: u64, f: impl FnOnce(&mut State)) -> bool {
-        let mut g = self.inner.write().unwrap();
+        let mut g = self.inner.write();
         let active = g.is_active(id);
         let Some(slot) = g.slot_by_id(id) else {
             return false;
         };
         let before = slot.state.stage;
         f(&mut slot.state);
+        let mut log: Option<String> = None;
         let after = slot.state.stage;
         if matches!(after, Stage::Ready | Stage::Error) && slot.finished_ms.is_none() {
             slot.finished_ms = slot.started.map(|t| t.elapsed().as_millis() as u64);
@@ -237,9 +284,13 @@ impl Shared {
                 _ => st.progress.message.clone(),
             };
             let tag = if active { String::new() } else { format!(" (background {})", slot.pr_ref.canonical_url()) };
-            eprintln!("vpr: [{}] {}{}", after.as_str(), msg, tag);
+            log = Some(format!("vpr: [{}] {}{}", after.as_str(), msg, tag));
         }
         drop(g);
+        // Never print while holding the state lock: a blocked stderr must not freeze the handlers.
+        if let Some(l) = log {
+            eprintln!("{l}");
+        }
         if active || before != after {
             self.tx.send_modify(|v| *v += 1);
         }
@@ -248,7 +299,7 @@ impl Shared {
 
     /// Stop the watcher and everything in flight. Called on exit.
     pub fn shutdown(&self) {
-        let mut g = self.inner.write().unwrap();
+        let mut g = self.inner.write();
         for s in g.slots.values_mut() {
             s.tasks.abort_all();
         }
@@ -261,7 +312,7 @@ impl Shared {
     pub fn open(self: &Arc<Self>, url_str: &str, refresh: bool) -> Result<u64> {
         let r = url::parse(url_str)?;
         let key = r.canonical_url();
-        let mut g = self.inner.write().unwrap();
+        let mut g = self.inner.write();
         if let Some(old) = g.slots.get(&key) {
             // A fetch that failed outright has nothing worth keeping: retry instead of replaying the error.
             let failed_early = old.state.stage == Stage::Error && old.state.pr.is_none();
@@ -272,30 +323,32 @@ impl Shared {
             }
         }
         let sid;
+        let log;
         if g.slots.contains_key(&key) {
             let restart_watcher = g.activate(&key);
             sid = g.generation;
             if restart_watcher {
                 self.start_watcher_locked(&mut g, &key);
             }
-            eprintln!("vpr: [switch] {key} (cached)");
+            log = format!("vpr: [switch] {key} (cached)");
         } else {
             let id = g.new_slot(&r);
             g.activate(&key);
             sid = g.generation;
-            eprintln!("vpr: [fetching] {key}");
+            log = format!("vpr: [fetching] {key}");
             let me = self.clone();
             let h = tokio::spawn(async move { me.pipeline(id, r).await });
             g.slots.get_mut(&key).expect("slot exists").tasks.pipeline = Some(h);
         }
         drop(g);
+        eprintln!("{log}");
         self.tx.send_modify(|v| *v += 1);
         Ok(sid)
     }
 
     /// Store a task handle only if its slot still exists (else kill it).
     fn store_task(&self, id: u64, h: JoinHandle<()>, slot: impl FnOnce(&mut Tasks, JoinHandle<()>)) {
-        let mut g = self.inner.write().unwrap();
+        let mut g = self.inner.write();
         match g.slot_by_id(id) {
             Some(s) => slot(&mut s.tasks, h),
             None => h.abort(),
@@ -353,7 +406,6 @@ impl Shared {
         }
         self.start_watcher(sid);
 
-        let sem = Arc::new(Semaphore::new(self.opts.concurrency.max(1)));
         // Everything that must not delay the graph runs here and updates the state itself.
         let mut side: JoinSet<Side> = JoinSet::new();
 
@@ -375,9 +427,8 @@ impl Shared {
         // review-once pattern labels (Haiku, one call per cluster, biggest first)
         for p in patterns.iter().take(MAX_LABELLED_PATTERNS) {
             let Some(ex) = files.iter().find(|f| f.path == p.exemplar).cloned() else { continue };
-            let (me, pr2, p2, sem2, model) = (self.clone(), pr.clone(), p.clone(), sem.clone(), self.opts.haiku_model.clone());
+            let (me, pr2, p2, model) = (self.clone(), pr.clone(), p.clone(), self.opts.haiku_model.clone());
             side.spawn(async move {
-                let _permit = sem2.acquire_owned().await.ok();
                 match ai::pattern_label(&model, &pr2, &p2, std::slice::from_ref(&ex)).await {
                     Ok((label, call)) => {
                         me.update(sid, |s| {
@@ -403,11 +454,9 @@ impl Shared {
         for batch in batches {
             let model = self.opts.haiku_model.clone();
             let ctx = ctx.clone();
-            let sem = sem.clone();
             let n = batch.len();
             let batch_files: Vec<(usize, FileDiff)> = batch.iter().map(|&i| (i, files[i].clone())).collect();
             let h = haiku.spawn(async move {
-                let _permit = sem.acquire_owned().await.ok();
                 run_batch(&model, &ctx, batch_files).await
             });
             sizes.insert(h.id(), n);
@@ -423,6 +472,8 @@ impl Shared {
         let mut haiku_reported = false;
         let mut sonnet_started = false;
         let mut graph_shown = false;
+        let mut graph_task: Option<Id> = None;
+        let mut graph_fallback: Option<(Vec<analyze::Hint>, Vec<FileDiff>)> = None;
         let mut ready = false;
 
         loop {
@@ -450,14 +501,17 @@ impl Shared {
                 let model = self.opts.sonnet_model.clone();
                 {
                     let (pr_g, files_g, model_g) = (pr_now.clone(), files_now.clone(), model.clone());
-                    side.spawn(async move {
-                        let hints = analyze::find_hints(&files_g);
+                    let hints = analyze::find_hints(&files_g);
+                    // Kept for the fallback grouping in case the task dies without reporting.
+                    graph_fallback = Some((hints.clone(), files_g.clone()));
+                    let h = side.spawn(async move {
                         if files_g.is_empty() {
                             return Side::Graph(Ok((Graph::default(), None)), hints, files_g);
                         }
                         let r = ai::sonnet(&model_g, &pr_g, &files_g, &hints).await.map(|(g, c)| (g, Some(c)));
                         Side::Graph(r, hints, files_g)
                     });
+                    graph_task = Some(h.id());
                 }
                 {
                     let me = self.clone();
@@ -557,33 +611,41 @@ impl Shared {
                         return Ok(());
                     }
                 }
-                Some(res) = side.join_next(), if !side.is_empty() => {
-                    if let Ok(Side::Graph(result, hints, files_used)) = res {
-                        let graph = match result {
-                            Ok((g, call)) => {
-                                if let Some(c) = call {
-                                    eprintln!("vpr: [timing] sonnet call {:.1}s (cli-reported), {:.1}s since start", c.duration_ms as f64 / 1000.0, t_start.elapsed().as_secs_f64());
-                                    self.update(sid, |s| {
-                                        s.stats.ai_calls += 1;
-                                        s.stats.cost_usd += c.cost;
-                                    });
-                                }
-                                g
+                Some(res) = side.join_next_with_id(), if !side.is_empty() => {
+                    let (result, hints, files_used) = match res {
+                        Ok((_, Side::Graph(result, hints, files_used))) => (result, hints, files_used),
+                        Ok(_) => continue,
+                        // A panicking Sonnet task must not leave the PR stuck at "Relating".
+                        Err(e) if Some(e.id()) == graph_task => match graph_fallback.take() {
+                            Some((hints, files_used)) => (Err(anyhow!("the Sonnet task crashed: {e}")), hints, files_used),
+                            None => continue,
+                        },
+                        Err(_) => continue,
+                    };
+                    let graph = match result {
+                        Ok((g, call)) => {
+                            if let Some(c) = call {
+                                eprintln!("vpr: [timing] sonnet call {:.1}s (cli-reported), {:.1}s since start", c.duration_ms as f64 / 1000.0, t_start.elapsed().as_secs_f64());
+                                self.update(sid, |s| {
+                                    s.stats.ai_calls += 1;
+                                    s.stats.cost_usd += c.cost;
+                                });
                             }
-                            Err(e) => {
-                                warnings.push(format!("Sonnet grouping failed, showing a fallback grouping by directory: {e:#}"));
-                                analyze::fallback_graph(&files_used, &hints)
-                            }
-                        };
-                        graph_shown = true;
-                        let err = if warnings.is_empty() { None } else { Some(warnings.join("; ")) };
-                        if !self.update(sid, move |s| {
-                            s.graph = Some(graph);
-                            s.error = err;
-                            refresh_untested(s);
-                        }) {
-                            return Ok(());
+                            g
                         }
+                        Err(e) => {
+                            warnings.push(format!("Sonnet grouping failed, showing a fallback grouping by directory: {e:#}"));
+                            analyze::fallback_graph(&files_used, &hints)
+                        }
+                    };
+                    graph_shown = true;
+                    let err = if warnings.is_empty() { None } else { Some(warnings.join("; ")) };
+                    if !self.update(sid, move |s| {
+                        s.graph = Some(graph);
+                        s.error = err;
+                        refresh_untested(s);
+                    }) {
+                        return Ok(());
                     }
                 }
                 _ = tokio::time::sleep(wait) => {}
@@ -594,18 +656,19 @@ impl Shared {
 
     /// PR + files of slot `id` (None if it was discarded).
     fn snapshot_for(&self, id: u64) -> Option<(Pr, Vec<FileDiff>)> {
-        let mut g = self.inner.write().unwrap();
-        let s = g.slot_by_id(id)?;
+        let g = self.inner.read();
+        let s = g.slot_by_id_ref(id)?;
         Some((s.state.pr.clone()?, s.state.files.clone()))
     }
 
-    /// Answer a question about the loaded PR (Haiku for a hunk, Sonnet otherwise).
+    /// Answer a question about a PR of this session (`req.pr`, else the active one); Haiku for a hunk, Sonnet otherwise.
     pub async fn ask(self: &Arc<Self>, req: ai::AskReq) -> Result<ai::AskAnswer, ai::AskError> {
         let (sid, pr, graph, files) = {
-            let g = self.inner.read().unwrap();
-            let Some(slot) = g.active_slot() else {
-                return Err(ai::AskError::Bad("no PR is loaded yet".into()));
-            };
+            let g = self.inner.read();
+            let slot = g.target(req.pr.as_deref()).map_err(|e| match e {
+                TargetError::NoPr => ai::AskError::Bad(e.to_string()),
+                TargetError::Unknown(_) => ai::AskError::NotFound(e.to_string()),
+            })?;
             let Some(pr) = slot.state.pr.clone() else {
                 return Err(ai::AskError::Bad("no PR is loaded yet".into()));
             };
@@ -621,19 +684,19 @@ impl Shared {
 
     // ------------------------------------------------------------ Opus review
 
-    /// Start the Opus review of the active PR. Idempotent while running.
-    pub fn start_review(self: &Arc<Self>) -> Result<(), String> {
-        let id = self.inner.read().unwrap().active_slot().map(|s| s.id);
-        match id {
-            Some(id) => self.start_review_for(id),
-            None => Err("the PR analysis is not ready yet".into()),
-        }
+    /// Start the Opus review of the PR `pr` (else the active one). Idempotent while running.
+    pub fn start_review(self: &Arc<Self>, pr: Option<&str>) -> Result<(), ReviewError> {
+        let id = self.inner.read().target(pr).map(|s| s.id).map_err(|e| match e {
+            TargetError::NoPr => ReviewError::Conflict("the PR analysis is not ready yet".into()),
+            TargetError::Unknown(_) => ReviewError::NotFound(e.to_string()),
+        })?;
+        self.start_review_for(id).map_err(ReviewError::Conflict)
     }
 
     /// Start the Opus review for slot `id` (which need not be the active one).
     fn start_review_for(self: &Arc<Self>, id: u64) -> Result<(), String> {
         let (sid, pr, graph, files) = {
-            let mut g = self.inner.write().unwrap();
+            let mut g = self.inner.write();
             let Some(slot) = g.slot_by_id(id) else {
                 return Err("the PR analysis is not ready yet".into());
             };
@@ -681,14 +744,15 @@ impl Shared {
 
     // ------------------------------------------------------------ commits
 
-    pub async fn commit_detail(self: &Arc<Self>, sha: &str) -> Result<CommitDetail> {
+    /// Commit of the PR `pr` (else the active one). `TargetError::Unknown` (downcastable) when the PR is not in the session.
+    pub async fn commit_detail(self: &Arc<Self>, sha: &str, pr: Option<&str>) -> Result<CommitDetail> {
         if !provider::is_hex_sha(sha) {
             bail!("invalid commit sha");
         }
         let sha = sha.to_ascii_lowercase();
         let (sid, r, full) = {
-            let g = self.inner.read().unwrap();
-            let slot = g.active_slot().ok_or_else(|| anyhow!("no PR is loaded"))?;
+            let g = self.inner.read();
+            let slot = g.target(pr)?;
             let known = slot
                 .state
                 .pr
@@ -707,7 +771,7 @@ impl Shared {
         noise::annotate_noise(&mut detail.files);
         let paths: Vec<String> = detail.files.iter().map(|f| f.path.clone()).collect();
         let d2 = detail.clone();
-        let mut g = self.inner.write().unwrap();
+        let mut g = self.inner.write();
         let active = g.is_active(sid);
         if let Some(slot) = g.slot_by_id(sid) {
             slot.commit_cache.insert(full.clone(), d2);
@@ -731,7 +795,7 @@ impl Shared {
 
     /// Start the head watcher for slot `id`, only if it is the active PR.
     fn start_watcher(self: &Arc<Self>, id: u64) {
-        let mut g = self.inner.write().unwrap();
+        let mut g = self.inner.write();
         let key = match g.active_slot() {
             Some(s) if s.id == id => s.pr_ref.canonical_url(),
             _ => return,
@@ -749,7 +813,7 @@ impl Shared {
         slot.tasks.watcher = Some(tokio::spawn(async move {
             loop {
                 tokio::time::sleep(interval).await;
-                if !me.inner.read().unwrap().is_active(id) {
+                if !me.inner.read().is_active(id) {
                     return;
                 }
                 me.watch_once(id, &r).await;
@@ -759,8 +823,8 @@ impl Shared {
 
     async fn watch_once(&self, sid: u64, r: &PrRef) {
         let known = {
-            let mut g = self.inner.write().unwrap();
-            match g.slot_by_id(sid).and_then(|s| s.state.watch.as_ref()) {
+            let g = self.inner.read();
+            match g.slot_by_id_ref(sid).and_then(|s| s.state.watch.as_ref()) {
                 Some(w) => w.head_sha.clone(),
                 None => return,
             }
@@ -973,7 +1037,7 @@ mod tests {
 
     /// Create + activate a slot the way `open` does, without spawning a pipeline.
     fn add(sh: &Shared, n: u64) -> u64 {
-        let mut g = sh.inner.write().unwrap();
+        let mut g = sh.inner.write();
         let id = g.new_slot(&gh(n));
         g.activate(&gh(n).canonical_url());
         id
@@ -994,7 +1058,7 @@ mod tests {
         assert!(snap.generation > g1);
         // switch back to A: instantly Ready with the same stats, generation bumped again
         {
-            let mut g = sh.inner.write().unwrap();
+            let mut g = sh.inner.write();
             g.activate(&gh(1).canonical_url());
         }
         let back = sh.snapshot();
@@ -1029,7 +1093,7 @@ mod tests {
         let a = add(&sh, 1);
         sh.update(a, |s| s.stage = Stage::Ready);
         {
-            let mut g = sh.inner.write().unwrap();
+            let mut g = sh.inner.write();
             g.slots.remove(&gh(1).canonical_url());
         }
         let a2 = add(&sh, 1);
@@ -1038,6 +1102,51 @@ mod tests {
         assert_eq!(sh.snapshot().stage, Stage::Fetching);
         assert!(sh.update(a2, |s| s.stage = Stage::Categorizing));
         assert_eq!(sh.session().len(), 1);
+    }
+
+    #[test]
+    fn pr_targeting_prefers_named_slot_over_active() {
+        let sh = test_shared();
+        let a = add(&sh, 1);
+        let _b = add(&sh, 2); // B is active
+        sh.update(a, |s| s.stage = Stage::Ready);
+        let g = sh.inner.read();
+        // no pr: the active slot
+        assert_eq!(g.target(None).unwrap().pr_ref.number(), 2);
+        assert_eq!(g.target(Some("")).unwrap().pr_ref.number(), 2);
+        // named pr (also a non-canonical spelling): that slot even though it is not active
+        assert_eq!(g.target(Some("https://github.com/o/r/pull/1")).unwrap().pr_ref.number(), 1);
+        assert_eq!(g.target(Some("https://github.com/O/R/pull/1/files")).unwrap().pr_ref.number(), 1);
+        // unknown / unparsable: not found
+        assert_eq!(g.target(Some("https://github.com/o/r/pull/9")).err(), Some(TargetError::Unknown("https://github.com/o/r/pull/9".into())));
+        assert!(matches!(g.target(Some("garbage")), Err(TargetError::Unknown(_))));
+        drop(g);
+        // review and ask honour it
+        assert!(matches!(sh.start_review(Some("https://github.com/o/r/pull/9")), Err(ReviewError::NotFound(_))));
+        // slot 1 exists but has no graph yet: conflict, not 404
+        assert!(matches!(sh.start_review(Some("https://github.com/o/r/pull/1")), Err(ReviewError::Conflict(_))));
+    }
+
+    #[tokio::test]
+    async fn ask_and_commit_with_unknown_pr_are_not_found() {
+        let sh = test_shared();
+        add(&sh, 1);
+        let req = ai::AskReq { question: "q".into(), pr: Some("https://github.com/o/r/pull/9".into()), ..Default::default() };
+        assert!(matches!(sh.ask(req).await, Err(ai::AskError::NotFound(_))));
+        let e = sh.commit_detail("abcdef1", Some("https://github.com/o/r/pull/9")).await.unwrap_err();
+        assert!(matches!(e.downcast_ref::<TargetError>(), Some(TargetError::Unknown(_))));
+        let e = sh.commit_detail("zz", None).await.unwrap_err();
+        assert!(e.to_string().contains("invalid commit sha"));
+    }
+
+    #[test]
+    fn session_keys_are_case_insensitive() {
+        let sh = test_shared();
+        let a = add(&sh, 1);
+        // same PR spelled with other case maps to the same slot
+        let g = sh.inner.read();
+        let s = g.target(Some("https://github.com/O/r/pull/1")).unwrap();
+        assert_eq!(s.id, a);
     }
 
     #[test]

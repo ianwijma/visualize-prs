@@ -196,7 +196,13 @@ fn parse_hunk_header(line: &str) -> Option<(u32, u32, u32, u32)> {
 pub fn parse_unified(text: &str) -> Vec<FileDiff> {
     let mut files = Vec::new();
     let mut cur: Option<Cur> = None;
-    let mut lines = text.lines().peekable();
+    // Split on '\n' only: `str::lines` would also eat a trailing '\r', hiding LF<->CRLF changes.
+    // A '\r' stays at the end of the line text (the frontend renders it as a visible mark).
+    let mut raw: Vec<&str> = text.split('\n').collect();
+    if raw.last() == Some(&"") {
+        raw.pop();
+    }
+    let mut lines = raw.into_iter().peekable();
 
     while let Some(line) = lines.next() {
         if let Some(rest) = line.strip_prefix("diff --git ") {
@@ -533,5 +539,22 @@ diff --git a/f b/f
         assert!(!t.contains(" line1") && !t.contains(" line3"));
         let (t1, _) = render_with(f, 1_000_000, false, Some(1), false);
         assert!(t1.contains(" line1") && t1.contains(" line3") && !t1.contains(" line4"));
+    }
+
+    #[test]
+    fn crlf_changes_stay_visible() {
+        let t = "diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -1,2 +1,2 @@\n-one\n-two\n+one\r\n+two\r\n";
+        let f = &parse_unified(t)[0];
+        let l = &f.hunks[0].lines;
+        assert_eq!(l.len(), 4);
+        assert_eq!((f.additions, f.deletions), (2, 2));
+        assert_eq!(l[0].text, "one");
+        assert_eq!(l[2].text, "one\r");
+        assert_eq!(l[3].text, "two\r");
+        // a CRLF context line keeps its '\r' too, and a trailing newline adds no phantom line
+        let t = "diff --git a/b b/b\n--- a/b\n+++ b/b\n@@ -1,2 +1,2 @@\n ctx\r\n-x\n+y\n";
+        let l = &parse_unified(t)[0].hunks[0].lines;
+        assert_eq!(l.len(), 3);
+        assert_eq!(l[0].text, "ctx\r");
     }
 }

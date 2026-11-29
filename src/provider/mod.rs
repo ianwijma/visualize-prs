@@ -8,6 +8,7 @@ use crate::url::PrRef;
 use anyhow::{anyhow, bail, Result};
 use serde_json::Value;
 use std::process::Stdio;
+use std::time::Duration;
 use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
 
@@ -33,14 +34,6 @@ pub struct HeadCheck {
     pub commits: Vec<Commit>,
 }
 
-/// Run an external program and return stdout. Errors carry stderr text.
-pub fn run(program: &str, args: &[&str], stdin: Option<&str>) -> impl std::future::Future<Output = Result<String>> {
-    let program = program.to_string();
-    let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
-    let stdin = stdin.map(String::from);
-    run_owned(program, args, stdin)
-}
-
 /// Make a spawned child die together with vpr (even on SIGKILL/SIGTERM of the parent) on Linux.
 /// Elsewhere `kill_on_drop` plus the shutdown path have to be enough.
 pub fn harden(cmd: &mut Command) {
@@ -62,8 +55,23 @@ pub fn harden(cmd: &mut Command) {
     let _ = cmd;
 }
 
-async fn run_owned(program: String, args: Vec<String>, stdin: Option<String>) -> Result<String> {
-    let program = program.as_str();
+/// `args!["a", &b]` -> `Vec<String>` (owned, so the call's future borrows nothing).
+macro_rules! args {
+    ($($a:expr),* $(,)?) => { vec![$(($a).to_string()),*] };
+}
+pub(crate) use args;
+
+/// Timeout for a normal external call (gh api, curl); the PR diff gets [`DIFF_TIMEOUT`].
+pub const CALL_TIMEOUT: Duration = Duration::from_secs(60);
+pub const DIFF_TIMEOUT: Duration = Duration::from_secs(120);
+
+/// Run an external program and return stdout. Errors carry stderr text. Killed (and an error
+/// returned) when it exceeds `CALL_TIMEOUT`.
+pub async fn run(program: &'static str, args: Vec<String>, stdin: Option<String>) -> Result<String> {
+    run_timeout(program, args, stdin, CALL_TIMEOUT).await
+}
+
+pub async fn run_timeout(program: &'static str, args: Vec<String>, stdin: Option<String>, limit: Duration) -> Result<String> {
     let mut cmd = Command::new(program);
     cmd.args(&args)
         .stdin(if stdin.is_some() { Stdio::piped() } else { Stdio::null() })
@@ -85,11 +93,15 @@ async fn run_owned(program: String, args: Vec<String>, stdin: Option<String>) ->
             let _ = si.write_all(data.as_bytes()).await;
         });
     }
-    let out = child.wait_with_output().await?;
+    let out = match tokio::time::timeout(limit, child.wait_with_output()).await {
+        Ok(r) => r?,
+        // Dropping the future drops the child; kill_on_drop reaps it.
+        Err(_) => bail!("`{program}` timed out after {}s", limit.as_secs()),
+    };
     if !out.status.success() {
         let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
         let err = if err.is_empty() { String::from_utf8_lossy(&out.stdout).trim().to_string() } else { err };
-        let sub: Vec<&str> = args.iter().map(|s| s.as_str()).filter(|a| !a.starts_with('-')).take(2).collect();
+        let sub: Vec<&str> = args.iter().map(String::as_str).filter(|a| !a.starts_with('-')).take(2).collect();
         bail!("`{program} {}` failed: {err}", sub.join(" ").trim());
     }
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
@@ -145,5 +157,5 @@ pub fn u(v: &Value, key: &str) -> u64 {
 }
 
 pub fn is_hex_sha(s: &str) -> bool {
-    (4..=64).contains(&s.len()) && s.chars().all(|c| c.is_ascii_hexdigit())
+    (7..=40).contains(&s.len()) && s.chars().all(|c| c.is_ascii_hexdigit())
 }

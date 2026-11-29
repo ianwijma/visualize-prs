@@ -3,7 +3,7 @@
 //! basic auth), `BITBUCKET_TOKEN` (Bearer; workspace/repository access tokens) or the legacy
 //! `BITBUCKET_USERNAME` + `BITBUCKET_APP_PASSWORD` (basic).
 
-use super::{run, s, u, Fetched, HeadCheck};
+use super::{args, run_timeout, s, u, Fetched, HeadCheck, CALL_TIMEOUT, DIFF_TIMEOUT};
 use crate::diff::parse_unified;
 use crate::model::*;
 use crate::url::PrRef;
@@ -68,18 +68,18 @@ pub fn split_status(out: &str) -> (&str, u16) {
     }
 }
 
-fn get(url: &str) -> impl std::future::Future<Output = Result<String>> {
-    let url = url.to_string();
-    get_impl(url)
+async fn get(url: String) -> Result<String> {
+    get_within(url, CALL_TIMEOUT).await
 }
 
-async fn get_impl(url: String) -> Result<String> {
-    let url = url.as_str();
+/// `curl --max-time` is the primary limit; the outer timeout is a backstop.
+async fn get_within(url: String, limit: std::time::Duration) -> Result<String> {
     let cfg = auth_config();
-    let out = run(
+    let out = run_timeout(
         "curl",
-        &["-sS", "-L", "-K", "-", "-H", "Accept: application/json, text/plain", "-w", "\n%{http_code}", url],
-        Some(&cfg),
+        args!["-sS", "-L", "-g", "--proto", "=https", "--proto-redir", "=https", "--max-time", limit.as_secs(), "--connect-timeout", "10", "-K", "-", "-H", "Accept: application/json, text/plain", "-w", "\n%{http_code}", &url],
+        Some(cfg),
+        limit + std::time::Duration::from_secs(10),
     )
     .await?;
     let (body, code) = split_status(&out);
@@ -95,30 +95,18 @@ async fn get_impl(url: String) -> Result<String> {
     }
 }
 
-fn get_json(url: &str) -> impl std::future::Future<Output = Result<Value>> {
-    let url = url.to_string();
-    get_json_impl(url)
-}
-
-async fn get_json_impl(url: String) -> Result<Value> {
-    let url = url.as_str();
-    let t = get(url).await?;
+async fn get_json(url: String) -> Result<Value> {
+    let t = get(url.clone()).await?;
     serde_json::from_str(&t).with_context(|| format!("invalid JSON from {url}"))
 }
 
 /// Follow `next` links, collecting `values` (bounded).
-fn get_paged(url: &str) -> impl std::future::Future<Output = Result<Vec<Value>>> {
-    let url = url.to_string();
-    get_paged_impl(url)
-}
-
-async fn get_paged_impl(url: String) -> Result<Vec<Value>> {
-    let url = url.as_str();
+async fn get_paged(url: String) -> Result<Vec<Value>> {
     let mut out = Vec::new();
-    let mut next = Some(url.to_string());
+    let mut next = Some(url);
     let mut pages = 0;
     while let Some(u) = next.take() {
-        let v = get_json(&u).await?;
+        let v = get_json(u).await?;
         if let Some(a) = v["values"].as_array() {
             out.extend(a.iter().cloned());
         }
@@ -296,11 +284,11 @@ pub async fn fetch(r: &PrRef) -> Result<Fetched> {
     let (ws, repo, id) = parts(r);
     let base = format!("{API}/2.0/repositories/{ws}/{repo}/pullrequests/{id}");
     let (pr_v, diff, comments, commits, stat) = tokio::join!(
-        get_json(&base),
-        get(&format!("{base}/diff")),
-        get_paged(&format!("{base}/comments?pagelen=100")),
-        get_paged(&format!("{base}/commits?pagelen=100")),
-        get_paged(&format!("{base}/diffstat?pagelen=100")),
+        get_json(base.clone()),
+        get_within(format!("{base}/diff"), DIFF_TIMEOUT),
+        get_paged(format!("{base}/comments?pagelen=100")),
+        get_paged(format!("{base}/commits?pagelen=100")),
+        get_paged(format!("{base}/diffstat?pagelen=100")),
     );
     let mut pr = map_pr(&pr_v?, r);
     let files = match diff {
@@ -330,7 +318,7 @@ pub async fn fetch(r: &PrRef) -> Result<Fetched> {
 pub async fn fetch_commit(r: &PrRef, sha: &str) -> Result<CommitDetail> {
     let (ws, repo, _) = parts(r);
     let base = format!("{API}/2.0/repositories/{ws}/{repo}");
-    let (meta, diff) = tokio::join!(get_json(&format!("{base}/commit/{sha}")), get(&format!("{base}/diff/{sha}")));
+    let (meta, diff) = tokio::join!(get_json(format!("{base}/commit/{sha}")), get_within(format!("{base}/diff/{sha}"), DIFF_TIMEOUT));
     let c = map_commit(&meta?);
     Ok(CommitDetail { sha: c.sha, message: c.message, author: c.author, date: c.date, files: parse_unified(&diff?) })
 }
@@ -338,14 +326,14 @@ pub async fn fetch_commit(r: &PrRef, sha: &str) -> Result<CommitDetail> {
 pub async fn check_head(r: &PrRef, known_head: &str) -> Result<HeadCheck> {
     let (ws, repo, id) = parts(r);
     let base = format!("{API}/2.0/repositories/{ws}/{repo}/pullrequests/{id}");
-    let v = get_json(&format!("{base}?fields=source.commit.hash")).await?;
+    let v = get_json(format!("{base}?fields=source.commit.hash")).await?;
     let head = s(&v, &["source", "commit", "hash"]);
     let same = head.is_empty()
         || (!known_head.is_empty() && (known_head.starts_with(&head) || head.starts_with(known_head)));
     if same {
         return Ok(HeadCheck { head_sha: known_head.into(), commits: Vec::new() });
     }
-    let c = get_paged(&format!("{base}/commits?pagelen=100")).await?;
+    let c = get_paged(format!("{base}/commits?pagelen=100")).await?;
     Ok(HeadCheck { head_sha: head, commits: map_commits(&c) })
 }
 
@@ -391,7 +379,7 @@ async fn repo_review_requests(full_name: String, uuid: String) -> Result<Vec<Val
         pct(&q),
         pct("+values.reviewers")
     );
-    let v = get_json(&url).await?;
+    let v = get_json(url).await?;
     Ok(v["values"].as_array().cloned().unwrap_or_default())
 }
 
@@ -404,14 +392,14 @@ pub async fn inbox() -> Inbox {
     }
     let res: Result<(Vec<InboxPr>, Vec<InboxPr>, Vec<String>)> = async {
         let ws = env("BITBUCKET_WORKSPACE").ok_or_else(|| anyhow!("BITBUCKET_WORKSPACE is not set"))?;
-        let me = get_json(&format!("{API}/2.0/user")).await?;
+        let me = get_json(format!("{API}/2.0/user")).await?;
         let uuid = s(&me, &["uuid"]);
         let enc = pct(&uuid);
         // `/workspaces/{ws}/pullrequests/{uuid}` lists the PRs *authored* by the user.
-        let authored = get_paged(&format!("{API}/2.0/workspaces/{ws}/pullrequests/{enc}?state=OPEN&pagelen=50")).await?;
+        let authored = get_paged(format!("{API}/2.0/workspaces/{ws}/pullrequests/{enc}?state=OPEN&pagelen=50")).await?;
         let (authored, _) = split_inbox(&authored, &uuid);
         // Review requests: per repository the user is a member of (recently updated first).
-        let repos = get_json(&format!(
+        let repos = get_json(format!(
             "{API}/2.0/repositories/{ws}?role=member&sort=-updated_on&pagelen={MAX_INBOX_REPOS}&fields={}",
             pct("values.full_name")
         ))

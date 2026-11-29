@@ -31,16 +31,30 @@ impl PrRef {
         }
     }
 
+    /// Normalized URL, also the session-cache key. Owner/workspace and repo are lowercased because both
+    /// hosts treat them case-insensitively (the fields keep the case the user typed).
     pub fn canonical_url(&self) -> String {
         match self {
             PrRef::GitHub { owner, repo, number } => {
-                format!("https://github.com/{owner}/{repo}/pull/{number}")
+                format!("https://github.com/{owner}/{repo}/pull/{number}").to_ascii_lowercase()
             }
             PrRef::Bitbucket { workspace, repo, id } => {
-                format!("https://bitbucket.org/{workspace}/{repo}/pull-requests/{id}")
+                format!("https://bitbucket.org/{workspace}/{repo}/pull-requests/{id}").to_ascii_lowercase()
             }
         }
     }
+}
+
+/// Owner / workspace / repo names: `[A-Za-z0-9._-]+`, and not purely dots (`.`, `..`).
+pub fn valid_segment(s: &str) -> bool {
+    !s.is_empty() && !s.chars().all(|c| c == '.') && s.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+}
+
+fn segment(s: &str, what: &str) -> Result<String> {
+    if !valid_segment(s) {
+        bail!("invalid {what} {s:?} in the URL: only letters, digits, '.', '_' and '-' are allowed");
+    }
+    Ok(s.to_string())
 }
 
 pub fn parse(input: &str) -> Result<PrRef> {
@@ -59,8 +73,8 @@ pub fn parse(input: &str) -> Result<PrRef> {
             if segs.len() >= 4 && segs[2] == "pull" {
                 if let Ok(n) = segs[3].parse::<u64>() {
                     return Ok(PrRef::GitHub {
-                        owner: segs[0].to_string(),
-                        repo: segs[1].to_string(),
+                        owner: segment(segs[0], "owner")?,
+                        repo: segment(segs[1], "repository name")?,
                         number: n,
                     });
                 }
@@ -71,8 +85,8 @@ pub fn parse(input: &str) -> Result<PrRef> {
             if segs.len() >= 4 && segs[2] == "pull-requests" {
                 if let Ok(n) = segs[3].parse::<u64>() {
                     return Ok(PrRef::Bitbucket {
-                        workspace: segs[0].to_string(),
-                        repo: segs[1].to_string(),
+                        workspace: segment(segs[0], "workspace")?,
+                        repo: segment(segs[1], "repository name")?,
                         id: n,
                     });
                 }
@@ -118,6 +132,37 @@ mod tests {
             PrRef::Bitbucket { workspace: "ws".into(), repo: "my-repo".into(), id: 42 }
         );
         assert_eq!(r.canonical_url(), "https://bitbucket.org/ws/my-repo/pull-requests/42");
+    }
+
+    #[test]
+    fn segment_validation() {
+        for u in [
+            "https://github.com/o%2f..%2fx/r/pull/1",
+            "https://github.com/o/r$(id)/pull/1",
+            "https://github.com/o/../pull/1",
+            "https://github.com/../r/pull/1",
+            "https://github.com/o:x/r/pull/1",
+            "https://github.com/o/r r/pull/1",
+            "https://bitbucket.org/w s/r/pull-requests/1",
+            "https://bitbucket.org/ws/r%20/pull-requests/1",
+            "https://github.com/o/r\u{e9}/pull/1",
+        ] {
+            let e = parse(u).unwrap_err().to_string();
+            assert!(e.contains("invalid"), "{u}: {e}");
+        }
+        assert!(parse("https://github.com/Some_Org.x/re-po.rs/pull/1").is_ok());
+    }
+
+    #[test]
+    fn canonical_key_is_case_insensitive() {
+        let a = parse("https://github.com/Astral-SH/UV/pull/7").unwrap();
+        let b = parse("https://github.com/astral-sh/uv/pull/7/files").unwrap();
+        assert_eq!(a.canonical_url(), b.canonical_url());
+        assert_eq!(a.canonical_url(), "https://github.com/astral-sh/uv/pull/7");
+        // the typed case is kept for API calls and display
+        assert_eq!(a.repo_slug(), "Astral-SH/UV");
+        let c = parse("https://bitbucket.org/WS/Repo/pull-requests/3").unwrap();
+        assert_eq!(c.canonical_url(), "https://bitbucket.org/ws/repo/pull-requests/3");
     }
 
     #[test]

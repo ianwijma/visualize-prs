@@ -1,6 +1,6 @@
 //! GitHub provider: everything goes through the `gh` CLI.
 
-use super::{run, s, u, Fetched, HeadCheck};
+use super::{args, run, run_timeout, s, u, Fetched, HeadCheck, DIFF_TIMEOUT};
 use crate::diff::parse_unified;
 use crate::model::*;
 use crate::url::PrRef;
@@ -34,15 +34,9 @@ fn flatten_pages(v: Value) -> Vec<Value> {
     }
 }
 
-fn api_list(path: &str) -> impl std::future::Future<Output = Result<Vec<Value>>> {
-    let path = path.to_string();
-    api_list_impl(path)
-}
-
-async fn api_list_impl(path: String) -> Result<Vec<Value>> {
-    let path = path.as_str();
-    let out = run("gh", &["api", path, "--paginate", "--slurp"], None).await?;
-    Ok(flatten_pages(parse_json(&out, path)?))
+async fn api_list(path: String) -> Result<Vec<Value>> {
+    let out = run("gh", args!["api", path, "--paginate", "--slurp"], None).await?;
+    Ok(flatten_pages(parse_json(&out, &path)?))
 }
 
 pub fn map_pr_view(v: &Value, r: &PrRef) -> Pr {
@@ -260,7 +254,7 @@ async fn fetch_threads(owner: &str, repo: &str, n: &str) -> Result<Vec<Thread>> 
             c = format!("cursor={cur}");
             args.extend(["-f", &c]);
         }
-        let text = run("gh", &args, None).await?;
+        let text = run("gh", args.iter().map(|a| a.to_string()).collect(), None).await?;
         let v = parse_json(&text, "graphql reviewThreads")?;
         let rt = &v["data"]["repository"]["pullRequest"]["reviewThreads"];
         if let Some(nodes) = rt["nodes"].as_array() {
@@ -309,14 +303,14 @@ pub fn map_since_review(
 
 pub async fn since_review(r: &PrRef, head: &str, pr_paths: &std::collections::HashSet<String>) -> Result<Option<SinceReview>> {
     let (owner, repo, n) = parts(r);
-    let me = run("gh", &["api", "user", "--jq", ".login"], None).await?;
+    let me = run("gh", args!["api", "user", "--jq", ".login"], None).await?;
     let me = me.trim();
-    let reviews = api_list(&format!("repos/{owner}/{repo}/pulls/{n}/reviews")).await?;
+    let reviews = api_list(format!("repos/{owner}/{repo}/pulls/{n}/reviews")).await?;
     let Some((commit, at)) = latest_review_of(&reviews, me) else { return Ok(None) };
     if head.is_empty() || commit == head {
         return Ok(None);
     }
-    let out = run("gh", &["api", &format!("repos/{owner}/{repo}/compare/{commit}...{head}")], None).await?;
+    let out = run("gh", args!["api", &format!("repos/{owner}/{repo}/compare/{commit}...{head}")], None).await?;
     Ok(Some(map_since_review(&commit, &at, &parse_json(&out, "compare")?, pr_paths)))
 }
 
@@ -326,10 +320,10 @@ pub async fn fetch(r: &PrRef) -> Result<Fetched> {
     let commits_path = format!("repos/{owner}/{repo}/pulls/{n}/commits");
     let comments_path = format!("repos/{owner}/{repo}/pulls/{n}/comments");
     let (view, diff, commits, rc, threads) = tokio::join!(
-        run("gh", &["pr", "view", &n, "-R", &slug, "--json", VIEW_FIELDS], None),
-        run("gh", &["pr", "diff", &n, "-R", &slug, "--color=never"], None),
-        api_list(&commits_path),
-        api_list(&comments_path),
+        run("gh", args!["pr", "view", &n, "-R", &slug, "--json", VIEW_FIELDS], None),
+        run_timeout("gh", args!["pr", "diff", &n, "-R", &slug, "--color=never"], None, DIFF_TIMEOUT),
+        api_list(commits_path.clone()),
+        api_list(comments_path.clone()),
         fetch_threads(&owner, &repo, &n),
     );
 
@@ -356,7 +350,7 @@ pub async fn fetch(r: &PrRef) -> Result<Fetched> {
         Ok(text) => parse_unified(&text),
         Err(first) => {
             // Typically "diff too large": fall back to per-file patches.
-            let list = api_list(&format!("repos/{owner}/{repo}/pulls/{n}/files"))
+            let list = api_list(format!("repos/{owner}/{repo}/pulls/{n}/files"))
                 .await
                 .map_err(|e| anyhow!("{first}\nfallback via API also failed: {e}"))?;
             files_from_api(&list)
@@ -367,7 +361,7 @@ pub async fn fetch(r: &PrRef) -> Result<Fetched> {
 
 pub async fn fetch_commit(r: &PrRef, sha: &str) -> Result<CommitDetail> {
     let (owner, repo, _) = parts(r);
-    let out = run("gh", &["api", &format!("repos/{owner}/{repo}/commits/{sha}")], None).await?;
+    let out = run("gh", args!["api", &format!("repos/{owner}/{repo}/commits/{sha}")], None).await?;
     let v = parse_json(&out, "commit")?;
     let c = map_api_commit(&v);
     let files = v["files"].as_array().cloned().unwrap_or_default();
@@ -377,12 +371,12 @@ pub async fn fetch_commit(r: &PrRef, sha: &str) -> Result<CommitDetail> {
 pub async fn check_head(r: &PrRef, known_head: &str) -> Result<HeadCheck> {
     let (owner, repo, n) = parts(r);
     let slug = format!("{owner}/{repo}");
-    let out = run("gh", &["pr", "view", &n, "-R", &slug, "--json", "headRefOid"], None).await?;
+    let out = run("gh", args!["pr", "view", &n, "-R", &slug, "--json", "headRefOid"], None).await?;
     let head = s(&parse_json(&out, "head")?, &["headRefOid"]);
     if head.is_empty() || head == known_head {
         return Ok(HeadCheck { head_sha: head, commits: Vec::new() });
     }
-    let list = api_list(&format!("repos/{owner}/{repo}/pulls/{n}/commits")).await?;
+    let list = api_list(format!("repos/{owner}/{repo}/pulls/{n}/commits")).await?;
     Ok(HeadCheck { head_sha: head, commits: list.iter().map(map_api_commit).collect() })
 }
 
@@ -419,7 +413,7 @@ fn inbox_query(search: &str) -> String {
 pub async fn inbox() -> Inbox {
     let q = |search: &'static str| async move {
         let query = inbox_query(search);
-        let out = run("gh", &["api", "graphql", "-f", &format!("query={query}")], None).await?;
+        let out = run("gh", args!["api", "graphql", "-f", &format!("query={query}")], None).await?;
         let v = parse_json(&out, "search")?;
         Ok::<_, anyhow::Error>(map_search(&v["data"]["search"]["nodes"]))
     };

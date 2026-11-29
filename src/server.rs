@@ -1,6 +1,8 @@
 //! axum routes and the embedded frontend.
 
-use crate::app::Shared;
+use crate::app::{ReviewError, Shared, TargetError};
+use axum::body::Bytes;
+use axum::extract::Query;
 use axum::extract::{Path, State};
 use axum::extract::Request;
 use axum::http::{header, HeaderMap, Method, StatusCode};
@@ -18,8 +20,12 @@ use std::sync::Arc;
 use std::time::Duration;
 
 /// Whatever is in `web/` at build time is served: `index.html` at `/`, the rest under `/assets/`.
+///
+/// `web/dev/` (mock-mode fixtures, possibly real PR dumps) is never embedded in release builds; debug builds read
+/// `web/` from disk and so can still serve it for mock mode.
 #[derive(RustEmbed)]
 #[folder = "web/"]
+#[cfg_attr(not(debug_assertions), exclude = "dev/*")]
 struct Web;
 
 type App = Arc<Shared>;
@@ -42,10 +48,24 @@ impl Guard {
     }
 
     /// `Err((status, message))` when the request must be rejected.
-    fn check(&self, method: &Method, headers: &HeaderMap) -> Result<(), (StatusCode, &'static str)> {
-        let host = headers.get(header::HOST).and_then(|v| v.to_str().ok()).unwrap_or("");
+    fn check(&self, method: &Method, path: &str, headers: &HeaderMap) -> Result<(), (StatusCode, &'static str)> {
+        // Exactly one Host header: a second one could be the one a proxy or the app actually honours.
+        let mut hosts = headers.get_all(header::HOST).iter();
+        let host = match (hosts.next(), hosts.next()) {
+            (Some(h), None) => h.to_str().unwrap_or(""),
+            _ => "",
+        };
         if !self.hosts.iter().any(|h| h.eq_ignore_ascii_case(host)) {
             return Err((StatusCode::FORBIDDEN, "forbidden: unexpected Host header"));
+        }
+        // Cross-site subresource requests (<img src=/api/inbox>) carry no Origin but do carry Sec-Fetch-Site.
+        if path.starts_with("/api/") {
+            if let Some(site) = headers.get("sec-fetch-site") {
+                let site = site.to_str().unwrap_or("");
+                if !site.eq_ignore_ascii_case("same-origin") && !site.eq_ignore_ascii_case("none") {
+                    return Err((StatusCode::FORBIDDEN, "forbidden: cross-site request"));
+                }
+            }
         }
         if let Some(o) = headers.get(header::ORIGIN) {
             let o = o.to_str().unwrap_or("");
@@ -64,11 +84,25 @@ impl Guard {
     }
 }
 
+const CSP: &str = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; \
+connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'";
+
+/// Security headers on every response, including rejections.
+fn harden(r: &mut Response) {
+    let h = r.headers_mut();
+    h.insert(header::CONTENT_SECURITY_POLICY, header::HeaderValue::from_static(CSP));
+    h.insert(header::X_FRAME_OPTIONS, header::HeaderValue::from_static("DENY"));
+    h.insert(header::X_CONTENT_TYPE_OPTIONS, header::HeaderValue::from_static("nosniff"));
+    h.insert(header::REFERRER_POLICY, header::HeaderValue::from_static("no-referrer"));
+}
+
 async fn guard(State(g): State<Guard>, req: Request, next: Next) -> Response {
-    match g.check(req.method(), req.headers()) {
+    let mut resp = match g.check(req.method(), req.uri().path(), req.headers()) {
         Ok(()) => next.run(req).await,
         Err((code, msg)) => (code, Json(json!({"error": msg}))).into_response(),
-    }
+    };
+    harden(&mut resp);
+    resp
 }
 
 pub fn router(app: App, port: u16) -> Router {
@@ -135,10 +169,18 @@ async fn events(State(app): State<App>) -> Sse<impl Stream<Item = Result<Event, 
     Sse::new(s).keep_alive(KeepAlive::default())
 }
 
-async fn review(State(app): State<App>) -> Response {
-    match app.start_review() {
+#[derive(Deserialize, Default)]
+struct ReviewReq {
+    pr: Option<String>,
+}
+
+/// The body is optional (`{"pr": "<normalized url>"}`); an empty or unparsable body means the active PR.
+async fn review(State(app): State<App>, body: Bytes) -> Response {
+    let req: ReviewReq = serde_json::from_slice(&body).unwrap_or_default();
+    match app.start_review(req.pr.as_deref()) {
         Ok(()) => (StatusCode::ACCEPTED, Json(json!({"status": "running"}))).into_response(),
-        Err(e) => (StatusCode::CONFLICT, Json(json!({"error": e}))).into_response(),
+        Err(ReviewError::NotFound(e)) => (StatusCode::NOT_FOUND, Json(json!({"error": e}))).into_response(),
+        Err(ReviewError::Conflict(e)) => (StatusCode::CONFLICT, Json(json!({"error": e}))).into_response(),
     }
 }
 
@@ -159,6 +201,7 @@ async fn open(State(app): State<App>, Json(req): Json<OpenReq>) -> Response {
 async fn ask(State(app): State<App>, Json(req): Json<crate::ai::AskReq>) -> Response {
     match app.ask(req).await {
         Ok(a) => Json(a).into_response(),
+        Err(crate::ai::AskError::NotFound(m)) => (StatusCode::NOT_FOUND, Json(json!({"error": m}))).into_response(),
         Err(crate::ai::AskError::Bad(m)) => (StatusCode::BAD_REQUEST, Json(json!({"error": m}))).into_response(),
         Err(crate::ai::AskError::Failed(m)) => (StatusCode::BAD_GATEWAY, Json(json!({"error": m}))).into_response(),
     }
@@ -175,13 +218,25 @@ async fn session(State(app): State<App>) -> Response {
     Json(app.session()).into_response()
 }
 
-async fn commit(State(app): State<App>, Path(sha): Path<String>) -> Response {
-    match app.commit_detail(&sha).await {
+#[derive(Deserialize)]
+struct CommitQuery {
+    pr: Option<String>,
+}
+
+async fn commit(State(app): State<App>, Path(sha): Path<String>, Query(q): Query<CommitQuery>) -> Response {
+    match app.commit_detail(&sha, q.pr.as_deref()).await {
         Ok(d) => Json(d).into_response(),
         Err(e) => {
-            let msg = format!("{e:#}");
-            let code = if msg.contains("invalid commit sha") { StatusCode::BAD_REQUEST } else { StatusCode::BAD_GATEWAY };
-            (code, Json(json!({"error": msg}))).into_response()
+            let code = if matches!(e.downcast_ref::<TargetError>(), Some(TargetError::Unknown(_))) {
+                StatusCode::NOT_FOUND
+            } else if matches!(e.downcast_ref::<TargetError>(), Some(TargetError::NoPr)) {
+                StatusCode::CONFLICT
+            } else if e.to_string().contains("invalid commit sha") {
+                StatusCode::BAD_REQUEST
+            } else {
+                StatusCode::BAD_GATEWAY
+            };
+            (code, Json(json!({"error": format!("{e:#}")}))).into_response()
         }
     }
 }
@@ -202,18 +257,58 @@ mod tests {
     fn guard_rules() {
         let g = Guard::new(7893);
         let get = Method::GET;
-        assert!(g.check(&get, &h(&[("host", "127.0.0.1:7893")])).is_ok());
-        assert!(g.check(&get, &h(&[("host", "localhost:7893")])).is_ok());
-        assert!(g.check(&get, &h(&[("host", "evil.example:7893")])).is_err());
-        assert!(g.check(&get, &h(&[("host", "127.0.0.1:80")])).is_err());
-        assert!(g.check(&get, &h(&[])).is_err());
-        assert!(g.check(&get, &h(&[("host", "localhost:7893"), ("origin", "http://localhost:7893")])).is_ok());
-        assert!(g.check(&get, &h(&[("host", "localhost:7893"), ("origin", "https://evil.example")])).is_err());
-        assert!(g.check(&get, &h(&[("host", "localhost:7893"), ("origin", "null")])).is_err());
+        assert!(g.check(&get, "/api/state", &h(&[("host", "127.0.0.1:7893")])).is_ok());
+        assert!(g.check(&get, "/api/state", &h(&[("host", "localhost:7893")])).is_ok());
+        assert!(g.check(&get, "/api/state", &h(&[("host", "evil.example:7893")])).is_err());
+        assert!(g.check(&get, "/api/state", &h(&[("host", "127.0.0.1:80")])).is_err());
+        assert!(g.check(&get, "/api/state", &h(&[])).is_err());
+        assert!(g.check(&get, "/api/state", &h(&[("host", "localhost:7893"), ("origin", "http://localhost:7893")])).is_ok());
+        assert!(g.check(&get, "/api/state", &h(&[("host", "localhost:7893"), ("origin", "https://evil.example")])).is_err());
+        assert!(g.check(&get, "/api/state", &h(&[("host", "localhost:7893"), ("origin", "null")])).is_err());
+        // duplicate Host headers are rejected
+        let mut dup = h(&[("host", "localhost:7893")]);
+        dup.append(header::HOST, "evil.example".parse().unwrap());
+        assert!(g.check(&get, "/api/state", &dup).is_err());
+        let mut dup2 = h(&[("host", "localhost:7893")]);
+        dup2.append(header::HOST, "localhost:7893".parse().unwrap());
+        assert!(g.check(&get, "/", &dup2).is_err());
+        // Sec-Fetch-Site: only same-origin / none on /api/*
+        let sfs = |v: &str| h(&[("host", "localhost:7893"), ("sec-fetch-site", v)]);
+        for ok in ["same-origin", "none"] {
+            assert!(g.check(&get, "/api/inbox", &sfs(ok)).is_ok(), "{ok}");
+        }
+        for bad in ["cross-site", "same-site", "bogus"] {
+            assert_eq!(g.check(&get, "/api/inbox", &sfs(bad)).unwrap_err().0, StatusCode::FORBIDDEN, "{bad}");
+        }
+        assert!(g.check(&get, "/", &sfs("cross-site")).is_ok()); // pages may be framed-checked by CSP; only the API is gated
         let post = Method::POST;
         let ok = [("host", "localhost:7893"), ("content-type", "application/json; charset=utf-8")];
-        assert!(g.check(&post, &h(&ok)).is_ok());
-        assert_eq!(g.check(&post, &h(&[("host", "localhost:7893")])).unwrap_err().0, StatusCode::UNSUPPORTED_MEDIA_TYPE);
-        assert!(g.check(&post, &h(&[("host", "localhost:7893"), ("content-type", "text/plain")])).is_err());
+        assert!(g.check(&post, "/api/open", &h(&ok)).is_ok());
+        assert_eq!(g.check(&post, "/api/open", &h(&[("host", "localhost:7893")])).unwrap_err().0, StatusCode::UNSUPPORTED_MEDIA_TYPE);
+        assert!(g.check(&post, "/api/open", &h(&[("host", "localhost:7893"), ("content-type", "text/plain")])).is_err());
+    }
+
+    #[tokio::test]
+    async fn security_headers_on_every_response() {
+        use tower::ServiceExt;
+        let app = crate::app::Shared::new(crate::app::Opts {
+            concurrency: 1,
+            haiku_model: "h".into(),
+            sonnet_model: "s".into(),
+            opus_model: "o".into(),
+            auto_opus: false,
+            watch_interval: Duration::from_secs(60),
+        });
+        let router = router(app, 7893);
+        for (uri, host, want) in [("/api/state", "localhost:7893", 200), ("/api/state", "evil.example", 403), ("/nope", "localhost:7893", 404)] {
+            let req = Request::builder().uri(uri).header("host", host).body(axum::body::Body::empty()).unwrap();
+            let resp = router.clone().oneshot(req).await.unwrap();
+            assert_eq!(resp.status().as_u16(), want, "{uri}");
+            let h = resp.headers();
+            assert!(h[header::CONTENT_SECURITY_POLICY].to_str().unwrap().contains("frame-ancestors 'none'"));
+            assert_eq!(h[header::X_FRAME_OPTIONS], "DENY");
+            assert_eq!(h[header::X_CONTENT_TYPE_OPTIONS], "nosniff");
+            assert_eq!(h[header::REFERRER_POLICY], "no-referrer");
+        }
     }
 }

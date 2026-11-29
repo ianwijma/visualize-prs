@@ -793,6 +793,13 @@ mod tests {
     }
 
     #[test]
+    fn lf_to_crlf_is_whitespace_noise() {
+        let t = diff("a.rs", "@@ -1,2 +1,2 @@\n-let x = 1;\n-let y = 2;\n+let x = 1;\r\n+let y = 2;\r\n");
+        let n = noise_of(&t);
+        assert_eq!(n[0].as_ref().unwrap().kind, "whitespace");
+    }
+
+    #[test]
     fn whitespace_hunks() {
         let t = diff("a.rs", "@@ -1,2 +1,2 @@\n-fn  a() {}\n-let x=1;\n+fn a() {}\n+let x = 1;\n");
         let n = noise_of(&t);
