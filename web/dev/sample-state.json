@@ -665,7 +665,7 @@
      ],
      "noise": {
       "kind": "rename",
-      "detail": "Session \u2192 AuthSession \u00d73"
+      "detail": "Session → AuthSession ×3"
      }
     }
    ],
@@ -1096,7 +1096,7 @@
      ],
      "noise": {
       "kind": "rename",
-      "detail": "hashPassword \u2192 hashSecret \u00d77"
+      "detail": "hashPassword → hashSecret ×7"
      }
     }
    ],
@@ -3638,58 +3638,6 @@
    "g5"
   ]
  },
- "review": {
-  "status": "done",
-  "error": null,
-  "result": {
-   "verdict": "request_changes",
-   "summary": "The OAuth/PKCE design is sound and well tested at unit level, but **I would not merge as-is**.\n\n- Tokens are stored unencrypted (critical).\n- Concurrent refresh handling can log users out.\n- `return_to` is an open redirect.\n\nThe rest are small polish items.",
-   "findings": [
-    {
-     "path": "src/auth/token-store.ts",
-     "line": 15,
-     "severity": "critical",
-     "title": "Refresh tokens stored unencrypted in Redis",
-     "body": "Tokens are `JSON.stringify`-ed straight into Redis. Anyone with read access to Redis can take over accounts for up to 14 days. Encrypt at rest (e.g. AES-GCM with a key from the secret manager) or store only a hash/handle server-side."
-    },
-    {
-     "path": "src/auth/session.ts",
-     "line": 22,
-     "severity": "major",
-     "title": "Concurrent refreshes can burn the refresh token",
-     "body": "Two parallel requests with an expired access token both call `oauth.refresh`. With refresh-token rotation the second call fails and the user is logged out. Use a per-sid in-flight promise map or a short Redis lock."
-    },
-    {
-     "path": "src/api/callback.ts",
-     "line": 11,
-     "severity": "major",
-     "title": "Unvalidated returnTo allows open redirect",
-     "body": "`saved.returnTo` comes from a query parameter set in `/api/login`. Validate it is a same-origin relative path (starts with `/` and not `//`)."
-    },
-    {
-     "path": "src/api/login.ts",
-     "line": 14,
-     "severity": "minor",
-     "title": "pkce cookie missing Secure and SameSite",
-     "body": "Add `secure: true, sameSite: \"lax\"` for consistency with the `sid` cookie."
-    },
-    {
-     "path": "src/auth/pkce.ts",
-     "line": 15,
-     "severity": "nit",
-     "title": "Use timing-safe comparison",
-     "body": "`===` on challenge strings is fine functionally but `safeEqual` from `util/crypto` is now available."
-    },
-    {
-     "path": "src/ui/SessionProvider.tsx",
-     "line": null,
-     "severity": "minor",
-     "title": "State update after unmount",
-     "body": "If the component unmounts while `fetch` is in flight, `setState` still runs. Use an `AbortController` and check it before updating state."
-    }
-   ]
-  }
- },
  "stats": {
   "ai_calls": 28,
   "cost_usd": 0.42,
@@ -3714,7 +3662,7 @@
    "outliers": [
     "src/api/login.ts"
    ],
-   "substitution": "withSession(h) \u2192 h"
+   "substitution": "withSession(h) → h"
   },
   {
    "id": "p2",
@@ -3788,5 +3736,207 @@
    "src/ui/SessionProvider.tsx",
    ".github/workflows/ci.yml"
   ]
- }
+ },
+ "reviews": {
+  "claude": {
+   "status": "done",
+   "error": null,
+   "model": "opus",
+   "duration_ms": 60481,
+   "cost_usd": 0.2539,
+   "tokens": null,
+   "result": {
+    "verdict": "request_changes",
+    "summary": "The OAuth/PKCE design is sound and well tested at unit level, but **I would not merge as-is**.\n\n- Tokens are stored unencrypted (critical).\n- Concurrent refresh handling can log users out.\n- `return_to` is an open redirect.\n\nThe rest are small polish items.",
+    "findings": [
+     {
+      "id": "claude-1",
+      "agent": "claude",
+      "path": "src/auth/token-store.ts",
+      "line": 13,
+      "end_line": null,
+      "side": "RIGHT",
+      "severity": "critical",
+      "title": "Refresh tokens stored unencrypted in Redis",
+      "body": "Tokens are `JSON.stringify`-ed straight into Redis. Anyone with read access to Redis can take over accounts for up to 14 days. Encrypt at rest (AES-GCM with a key from the secret manager) or store only a handle server-side.",
+      "suggestion": {
+       "replacement": "    await redis.set(`sess:${sid}`, await encrypt(JSON.stringify(s)), { EX: TTL });",
+       "start_line": 13,
+       "end_line": 13
+      },
+      "agreed_by": []
+     },
+     {
+      "id": "claude-2",
+      "agent": "claude",
+      "path": "src/auth/session.ts",
+      "line": 30,
+      "end_line": 32,
+      "side": "RIGHT",
+      "severity": "major",
+      "title": "Concurrent refreshes can burn the refresh token",
+      "body": "Two parallel requests with an expired access token both call `oauth.refresh`. With refresh-token rotation the second call fails and the user is logged out. Share one in-flight promise per session id.",
+      "suggestion": {
+       "replacement": "  let p = inflight.get(sid);\n  if (!p) { p = oauth.refresh(s.refreshToken).finally(() => inflight.delete(sid)); inflight.set(sid, p); }\n  const next = await p;\n  const updated = { ...s, ...next };\n  await tokenStore.set(sid, updated);",
+       "start_line": 30,
+       "end_line": 32
+      },
+      "agreed_by": [
+       "codex"
+      ]
+     },
+     {
+      "id": "claude-3",
+      "agent": "claude",
+      "path": "src/api/callback.ts",
+      "line": 11,
+      "end_line": null,
+      "side": "RIGHT",
+      "severity": "major",
+      "title": "Unvalidated returnTo allows open redirect",
+      "body": "`saved.returnTo` comes from a query parameter set in `/api/login`. Validate it is a same-origin relative path (starts with `/`, not `//`).",
+      "suggestion": {
+       "replacement": "  const res = redirect(safeReturnTo(saved.returnTo));",
+       "start_line": 11,
+       "end_line": 11
+      },
+      "agreed_by": []
+     },
+     {
+      "id": "claude-4",
+      "agent": "claude",
+      "path": "src/api/login.ts",
+      "line": 14,
+      "end_line": null,
+      "side": "RIGHT",
+      "severity": "minor",
+      "title": "pkce cookie missing Secure and SameSite",
+      "body": "Add `secure: true, sameSite: \"lax\"` for consistency with the `sid` cookie.",
+      "suggestion": {
+       "replacement": "  res.cookies.set('pkce', JSON.stringify({ verifier, state, returnTo }), { httpOnly: true, secure: true, sameSite: 'lax', maxAge: 600 });",
+       "start_line": 14,
+       "end_line": 14
+      },
+      "agreed_by": []
+     },
+     {
+      "id": "claude-5",
+      "agent": "claude",
+      "path": "src/auth/pkce.ts",
+      "line": 8,
+      "end_line": null,
+      "side": "RIGHT",
+      "severity": "nit",
+      "title": "Doc comment repeats the function name",
+      "body": "The comment adds nothing the signature does not say. Remove it.",
+      "suggestion": {
+       "replacement": "",
+       "start_line": 8,
+       "end_line": 8
+      },
+      "agreed_by": []
+     },
+     {
+      "id": "claude-6",
+      "agent": "claude",
+      "path": "src/ui/SessionProvider.tsx",
+      "line": null,
+      "end_line": null,
+      "side": "RIGHT",
+      "severity": "minor",
+      "title": "State update after unmount",
+      "body": "If the component unmounts while `fetch` is in flight, `setState` still runs. Use an `AbortController` and check it before updating state.",
+      "suggestion": null,
+      "agreed_by": []
+     },
+     {
+      "id": "claude-7",
+      "agent": "claude",
+      "path": "src/legacy/oldAuth.ts",
+      "line": 5,
+      "end_line": 6,
+      "side": "LEFT",
+      "severity": "major",
+      "title": "Removing the md5 helper drops the only password-migration hook",
+      "body": "`hashPassword` was the only place old md5 hashes could be recognised. Nothing in this PR re-hashes existing users on login, so legacy accounts will fail to sign in once this file is gone. Add a rehash-on-login path first.",
+      "suggestion": null,
+      "agreed_by": []
+     }
+    ]
+   }
+  },
+  "codex": {
+   "status": "done",
+   "error": null,
+   "model": null,
+   "duration_ms": 41233,
+   "cost_usd": null,
+   "tokens": 18420,
+   "result": {
+    "verdict": "comment",
+    "summary": "Mostly sound. The refresh path needs a guard against concurrent rotation, and `return_to` should be validated at the source.\n\nNo blocking issues in the PKCE helper.",
+    "findings": [
+     {
+      "id": "codex-1",
+      "agent": "codex",
+      "path": "src/auth/session.ts",
+      "line": 29,
+      "end_line": 32,
+      "side": "RIGHT",
+      "severity": "major",
+      "title": "Refresh race between concurrent requests",
+      "body": "`refreshSession` is not guarded: two requests that see the same expired token will both rotate it. The loser's token is invalidated server-side and its cookie becomes useless.",
+      "suggestion": null,
+      "agreed_by": [
+       "claude"
+      ]
+     },
+     {
+      "id": "codex-2",
+      "agent": "codex",
+      "path": "src/api/login.ts",
+      "line": 7,
+      "end_line": null,
+      "side": "RIGHT",
+      "severity": "minor",
+      "title": "return_to is accepted without validation",
+      "body": "The raw `return_to` is stored in the pkce cookie; validate it here as well so the callback never sees an absolute URL.",
+      "suggestion": null,
+      "agreed_by": []
+     },
+     {
+      "id": "codex-3",
+      "agent": "codex",
+      "path": "src/auth/pkce.ts",
+      "line": 16,
+      "end_line": 17,
+      "side": "RIGHT",
+      "severity": "nit",
+      "title": "Use a constant-time comparison for the challenge",
+      "body": "`===` on challenge strings leaks timing. `timingSafeEqual` makes the intent explicit.",
+      "suggestion": {
+       "replacement": "export function verifyChallenge(verifier: string, challenge: string): boolean {\n  const expected = Buffer.from(b64url(createHash('sha256').update(verifier).digest()));\n  const given = Buffer.from(challenge);\n  return expected.length === given.length && timingSafeEqual(expected, given);\n}",
+       "start_line": 15,
+       "end_line": 17
+      },
+      "agreed_by": []
+     }
+    ]
+   }
+  }
+ },
+ "review_agents": [
+  {
+   "id": "claude",
+   "label": "Claude Opus",
+   "available": true,
+   "reason": null
+  },
+  {
+   "id": "codex",
+   "label": "Codex",
+   "available": true,
+   "reason": null
+  }
+ ]
 }
