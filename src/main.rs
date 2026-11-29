@@ -3,6 +3,7 @@ mod analyze;
 mod app;
 mod diff;
 mod model;
+mod noise;
 mod provider;
 mod server;
 mod url;
@@ -28,7 +29,7 @@ struct Args {
     #[arg(long)]
     opus: bool,
     /// Maximum number of concurrent Haiku calls.
-    #[arg(long, default_value_t = 8)]
+    #[arg(long, default_value_t = 24)]
     concurrency: usize,
     #[arg(long, default_value = "haiku")]
     haiku_model: String,
@@ -78,7 +79,7 @@ async fn main() -> Result<()> {
     let page = format!("http://127.0.0.1:{}/", addr.port());
     eprintln!("vpr \u{2192} {page}");
 
-    let router = server::router(shared.clone());
+    let router = server::router(shared.clone(), addr.port());
     if let Some(u) = &args.url {
         shared.open(u)?;
     }
@@ -86,10 +87,16 @@ async fn main() -> Result<()> {
         open_browser(&page);
     }
 
+    let mut sigterm = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
+    let mut sighup = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::hangup())?;
     tokio::select! {
         r = axum::serve(listener, router) => { r?; }
         _ = tokio::signal::ctrl_c() => { eprintln!("\nvpr: bye"); }
+        _ = sigterm.recv() => { eprintln!("vpr: SIGTERM, shutting down"); }
+        _ = sighup.recv() => { eprintln!("vpr: SIGHUP, shutting down"); }
     }
     shared.shutdown();
+    // Give the aborted tasks a moment to drop (kill_on_drop reaps the `claude` children).
+    tokio::time::sleep(Duration::from_millis(150)).await;
     Ok(())
 }

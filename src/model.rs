@@ -66,6 +66,23 @@ impl Commit {
     }
 }
 
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub struct ThreadComment {
+    pub author: String,
+    pub body: String,
+    pub created_at: String,
+}
+
+/// An existing review thread (GitHub reviewThreads / Bitbucket inline comment chains).
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub struct Thread {
+    pub path: String,
+    pub line: Option<u32>,
+    pub resolved: bool,
+    pub outdated: bool,
+    pub comments: Vec<ThreadComment>,
+}
+
 #[derive(Serialize, Clone, Debug, Default)]
 pub struct Pr {
     pub provider: String,
@@ -88,6 +105,9 @@ pub struct Pr {
     pub commits: u64,
     pub commits_list: Vec<Commit>,
     pub comments: Vec<Comment>,
+    /// Head commit of the PR as reported by the host (not part of the v0.1 contract; additive).
+    pub head_sha: String,
+    pub threads: Vec<Thread>,
 }
 
 #[derive(Serialize, Clone, Copy, PartialEq, Eq, Debug)]
@@ -107,6 +127,13 @@ pub struct DiffLine {
 }
 
 #[derive(Serialize, Clone, Debug, PartialEq, Eq)]
+pub struct Noise {
+    /// "whitespace" | "moved" | "rename"
+    pub kind: String,
+    pub detail: String,
+}
+
+#[derive(Serialize, Clone, Debug, PartialEq, Eq)]
 pub struct Hunk {
     pub header: String,
     pub old_start: u32,
@@ -114,6 +141,7 @@ pub struct Hunk {
     pub new_start: u32,
     pub new_lines: u32,
     pub lines: Vec<DiffLine>,
+    pub noise: Option<Noise>,
 }
 
 #[derive(Serialize, Clone, Copy, PartialEq, Eq, Debug)]
@@ -157,6 +185,9 @@ pub struct FileDiff {
     pub hunks: Vec<Hunk>,
     pub truncated: bool,
     pub analysis: Option<Analysis>,
+    /// Share (0..1) of changed lines that sit in noisy hunks.
+    pub noise_ratio: f64,
+    pub untested: bool,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
@@ -165,6 +196,9 @@ pub struct Group {
     pub title: String,
     pub summary: String,
     pub files: Vec<String>,
+    /// Suggested reading order of `files` (definitions, uses, tests, docs); a permutation of `files`.
+    #[serde(default)]
+    pub file_order: Vec<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
@@ -240,6 +274,42 @@ pub struct CommitDetail {
     pub files: Vec<FileDiff>,
 }
 
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub struct Claim {
+    pub text: String,
+    pub status: String,
+    pub evidence: Vec<String>,
+}
+
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub struct Unmentioned {
+    pub summary: String,
+    pub paths: Vec<String>,
+}
+
+#[derive(Serialize, Clone, Debug, PartialEq, Default)]
+pub struct DescriptionCheck {
+    pub claims: Vec<Claim>,
+    pub unmentioned: Vec<Unmentioned>,
+}
+
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub struct SinceReview {
+    pub commit: String,
+    pub reviewed_at: String,
+    pub commits: Vec<String>,
+    pub files: Vec<String>,
+}
+
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub struct Pattern {
+    pub id: String,
+    pub label: String,
+    pub files: Vec<String>,
+    pub exemplar: String,
+    pub outliers: Vec<String>,
+}
+
 #[derive(Serialize, Clone, Debug, Default)]
 pub struct State {
     pub stage: Stage,
@@ -252,6 +322,9 @@ pub struct State {
     pub review: Review,
     pub stats: Stats,
     pub watch: Option<Watch>,
+    pub description_check: Option<DescriptionCheck>,
+    pub since_review: Option<SinceReview>,
+    pub patterns: Vec<Pattern>,
 }
 
 /// A PR as listed in the inbox.

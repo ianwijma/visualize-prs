@@ -168,6 +168,8 @@ impl Cur {
             hunks: self.hunks,
             truncated: false,
             analysis: None,
+            noise_ratio: 0.0,
+            untested: false,
         })
     }
 }
@@ -213,6 +215,7 @@ pub fn parse_unified(text: &str) -> Vec<FileDiff> {
                 new_start: ns,
                 new_lines: nl,
                 lines: Vec::new(),
+                noise: None,
             };
             let (mut ro, mut rn) = (ol, nl);
             let (mut o, mut n) = (os, ns);

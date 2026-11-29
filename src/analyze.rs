@@ -88,7 +88,7 @@ pub fn top_dir(path: &str) -> String {
     }
 }
 
-fn guess_kind(path: &str) -> &'static str {
+pub fn guess_kind(path: &str) -> &'static str {
     let e = ext(path);
     let p = path.to_ascii_lowercase();
     if p.contains("/test/") || p.contains("/tests/") || p.contains("__tests__") || p.starts_with("test/")
@@ -485,6 +485,25 @@ pub struct RawGroup {
     pub title: String,
     pub summary: String,
     pub files: Vec<String>,
+    pub file_order: Vec<String>,
+}
+
+/// `file_order` restricted to the group's files, deduplicated, with missing files appended.
+pub fn validate_file_order(order: &[String], files: &[String]) -> Vec<String> {
+    let members: HashSet<&str> = files.iter().map(|s| s.as_str()).collect();
+    let mut seen: HashSet<&str> = HashSet::new();
+    let mut out: Vec<String> = Vec::new();
+    for p in order {
+        if members.contains(p.as_str()) && seen.insert(p.as_str()) {
+            out.push(p.clone());
+        }
+    }
+    for p in files {
+        if seen.insert(p.as_str()) {
+            out.push(p.clone());
+        }
+    }
+    out
 }
 
 #[derive(Deserialize, Debug, Default)]
@@ -536,7 +555,8 @@ pub fn validate_graph(raw: RawGraph, paths: &[String]) -> Graph {
         }
         used_ids.insert(id.clone());
         let title = if g.title.trim().is_empty() { format!("Group {}", groups.len() + 1) } else { g.title.trim().to_string() };
-        groups.push(Group { id, title, summary: g.summary.trim().to_string(), files });
+        let file_order = validate_file_order(&g.file_order, &files);
+        groups.push(Group { id, title, summary: g.summary.trim().to_string(), files, file_order });
     }
 
     let strays: Vec<String> = paths.iter().filter(|p| !assigned.contains(*p)).cloned().collect();
@@ -552,6 +572,7 @@ pub fn validate_graph(raw: RawGraph, paths: &[String]) -> Graph {
             id,
             title: "Other".into(),
             summary: "Files not assigned to any other group.".into(),
+            file_order: strays.clone(),
             files: strays,
         });
     }
@@ -603,7 +624,7 @@ pub fn fallback_graph(files: &[FileDiff], hints: &[Hint]) -> Graph {
         } else {
             (format!("{d}/"), format!("{} files under {d}/.", fs.len()))
         };
-        groups.push(Group { id: format!("g{}", i + 1), title, summary, files: fs });
+        groups.push(Group { id: format!("g{}", i + 1), title, summary, file_order: fs.clone(), files: fs });
     }
     let review_order = groups.iter().map(|g| g.id.clone()).collect();
     Graph {
@@ -627,7 +648,21 @@ mod tests {
     }
 
     fn gr(id: &str, files: &[&str]) -> RawGroup {
-        RawGroup { id: id.into(), title: format!("T{id}"), summary: "s".into(), files: p(files) }
+        RawGroup { id: id.into(), title: format!("T{id}"), summary: "s".into(), files: p(files), file_order: vec![] }
+    }
+
+    #[test]
+    fn file_order_is_validated() {
+        let files = p(&["a", "b", "c"]);
+        assert_eq!(validate_file_order(&p(&["c", "ghost", "c", "a"]), &files), p(&["c", "a", "b"]));
+        assert_eq!(validate_file_order(&[], &files), files);
+        let raw = RawGraph {
+            groups: vec![RawGroup { id: "g1".into(), files: p(&["a", "b"]), file_order: p(&["b", "zzz"]), ..Default::default() }],
+            ..Default::default()
+        };
+        let g = validate_graph(raw, &p(&["a", "b", "c"]));
+        assert_eq!(g.groups[0].file_order, p(&["b", "a"]));
+        assert_eq!(g.groups[1].file_order, p(&["c"]));
     }
 
     #[test]

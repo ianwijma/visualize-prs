@@ -3,13 +3,13 @@
 
 use crate::model::*;
 use crate::url::{self, PrRef};
-use crate::{ai, analyze, provider};
+use crate::{ai, analyze, noise, provider};
 use anyhow::{anyhow, bail, Result};
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 use tokio::sync::{watch, Semaphore};
-use tokio::task::{JoinHandle, JoinSet};
+use tokio::task::{Id, JoinHandle, JoinSet};
 
 #[derive(Clone, Debug)]
 pub struct Opts {
@@ -134,8 +134,14 @@ impl Shared {
     }
 
     /// Switch to another PR: bump generation, drop in-flight work, start from scratch.
+    /// The tasks lock is held across bump + abort + spawn + store so two concurrent opens cannot
+    /// interleave and leave an old pipeline running.
     pub fn open(self: &Arc<Self>, url_str: &str) -> Result<u64> {
         let r = url::parse(url_str)?;
+        let mut t = self.tasks.lock().unwrap();
+        for h in [t.pipeline.take(), t.watcher.take(), t.review.take()].into_iter().flatten() {
+            h.abort();
+        }
         let gen = {
             let mut g = self.inner.write().unwrap();
             let gen = g.state.generation + 1;
@@ -151,13 +157,21 @@ impl Shared {
             g.commit_cache.clear();
             gen
         };
-        self.abort_tasks();
         eprintln!("vpr: [fetching] {}", r.canonical_url());
         self.tx.send_modify(|v| *v += 1);
         let me = self.clone();
-        let h = tokio::spawn(async move { me.pipeline(gen, r).await });
-        self.tasks.lock().unwrap().pipeline = Some(h);
+        t.pipeline = Some(tokio::spawn(async move { me.pipeline(gen, r).await }));
         Ok(gen)
+    }
+
+    /// Store a task handle only if its generation is still current (else kill it).
+    fn store_task(&self, gen: u64, h: JoinHandle<()>, slot: impl FnOnce(&mut Tasks, JoinHandle<()>)) {
+        let mut t = self.tasks.lock().unwrap();
+        if self.generation() == gen {
+            slot(&mut t, h);
+        } else {
+            h.abort();
+        }
     }
 
     async fn pipeline(self: Arc<Self>, gen: u64, r: PrRef) {
@@ -177,15 +191,28 @@ impl Shared {
         for f in files.iter_mut() {
             f.analysis = analyze::deterministic_analysis(f);
         }
+        noise::annotate_noise(&mut files);
+        let patterns = noise::find_patterns(&files);
+        let mut warnings: Vec<String> = Vec::new();
+        if files.is_empty() && pr.additions + pr.deletions > 0 {
+            warnings.push(format!(
+                "The diff came back empty although the PR reports +{}/-{} changed lines; nothing can be analysed or reviewed. \
+                 Try again, or check access to the repository.",
+                pr.additions, pr.deletions
+            ));
+        }
         let total = files.len() as u32;
         let pre_done = files.iter().filter(|f| f.analysis.is_some()).count() as u32;
-        let head = pr.commits_list.last().map(|c| c.sha.clone()).unwrap_or_default();
-        let watch = Watch { head_sha: head.clone(), latest_head_sha: head, new_commits: vec![], checked_at: now_iso() };
-        let (pr2, files2) = (pr.clone(), files.clone());
+        let head = if pr.head_sha.is_empty() { pr.commits_list.last().map(|c| c.sha.clone()).unwrap_or_default() } else { pr.head_sha.clone() };
+        let watch = Watch { head_sha: head.clone(), latest_head_sha: head.clone(), new_commits: vec![], checked_at: now_iso() };
+        let (pr2, files2, pats2) = (pr.clone(), files.clone(), patterns.clone());
+        let err0 = if warnings.is_empty() { None } else { Some(warnings.join("; ")) };
         if !self.update(gen, move |s| {
             s.pr = Some(pr2);
             s.files = files2;
             s.watch = Some(watch);
+            s.patterns = pats2;
+            s.error = err0;
             s.stage = Stage::Categorizing;
             s.progress = Progress {
                 done: pre_done,
@@ -197,104 +224,269 @@ impl Shared {
         }
         self.start_watcher(gen, r.clone());
 
+        let sem = Arc::new(Semaphore::new(self.opts.concurrency.max(1)));
+        // Everything that must not delay the graph runs here and updates the state itself.
+        let mut side: JoinSet<Side> = JoinSet::new();
+
+        // since your last review (GitHub only)
+        {
+            let (me, r2, head2) = (self.clone(), r.clone(), head.clone());
+            let paths: HashSet<String> = files.iter().map(|f| f.path.clone()).collect();
+            side.spawn(async move {
+                match provider::since_review(&r2, &head2, &paths).await {
+                    Ok(Some(sr)) => {
+                        me.update(gen, |s| s.since_review = Some(sr));
+                    }
+                    Ok(None) => {}
+                    Err(e) => eprintln!("vpr: since-review unavailable: {e:#}"),
+                }
+                Side::Other
+            });
+        }
+        // review-once pattern labels (Haiku, one call per cluster, biggest first)
+        for p in patterns.iter().take(MAX_LABELLED_PATTERNS) {
+            let Some(ex) = files.iter().find(|f| f.path == p.exemplar).cloned() else { continue };
+            let (me, pr2, p2, sem2, model) = (self.clone(), pr.clone(), p.clone(), sem.clone(), self.opts.haiku_model.clone());
+            side.spawn(async move {
+                let _permit = sem2.acquire_owned().await.ok();
+                match ai::pattern_label(&model, &pr2, &p2, std::slice::from_ref(&ex)).await {
+                    Ok((label, call)) => {
+                        me.update(gen, |s| {
+                            s.stats.ai_calls += 1;
+                            s.stats.cost_usd += call.cost;
+                            if let Some(p) = s.patterns.iter_mut().find(|p| p.id == p2.id) {
+                                p.label = label;
+                            }
+                        });
+                    }
+                    Err(e) => eprintln!("vpr: pattern label failed: {e:#}"),
+                }
+                Side::Other
+            });
+        }
+
         // ---- categorizing (Haiku)
-        let mut warnings: Vec<String> = Vec::new();
         let batches = make_batches(&files);
         let ctx = Arc::new(ai::pr_context(&pr));
-        let sem = Arc::new(Semaphore::new(self.opts.concurrency.max(1)));
-        let mut set: JoinSet<BatchOutcome> = JoinSet::new();
+        let mut haiku: JoinSet<BatchOutcome> = JoinSet::new();
+        let mut sizes: HashMap<Id, usize> = HashMap::new();
+        let ai_total: usize = batches.iter().map(|b| b.len()).sum();
         for batch in batches {
             let model = self.opts.haiku_model.clone();
             let ctx = ctx.clone();
             let sem = sem.clone();
+            let n = batch.len();
             let batch_files: Vec<(usize, FileDiff)> = batch.iter().map(|&i| (i, files[i].clone())).collect();
-            set.spawn(async move {
+            let h = haiku.spawn(async move {
                 let _permit = sem.acquire_owned().await.ok();
                 run_batch(&model, &ctx, batch_files).await
             });
+            sizes.insert(h.id(), n);
         }
+        drop(files);
+        let haiku_started = Instant::now();
+        let t_start = haiku_started;
         let mut done = pre_done;
+        let mut ai_done = 0usize;
         let mut failed = 0usize;
+        let mut crashed = 0usize;
         let mut first_err: Option<String> = None;
-        while let Some(res) = set.join_next().await {
-            let out = match res {
-                Ok(o) => o,
-                Err(e) => {
-                    warnings.push(format!("a Haiku task crashed: {e}"));
-                    continue;
+        let mut haiku_reported = false;
+        let mut sonnet_started = false;
+        let mut graph_shown = false;
+        let mut ready = false;
+
+        loop {
+            // Start Sonnet when Haiku is finished, or when >= 90% is done and 10s have passed.
+            let ready_enough = ai_total > 0 && ai_done * 10 >= ai_total * 9;
+            if !sonnet_started && (haiku.is_empty() || (ready_enough && haiku_started.elapsed() >= SONNET_EARLY_AFTER)) {
+                sonnet_started = true;
+                eprintln!("vpr: [timing] sonnet stage starts at {:.1}s ({ai_done}/{ai_total} haiku files done)", t_start.elapsed().as_secs_f64());
+                let Some((pr_now, files_now)) = self.snapshot_for(gen) else { return Ok(()) };
+                let pending = files_now.iter().filter(|f| f.analysis.is_none()).count();
+                if !self.update(gen, |s| {
+                    s.stage = Stage::Relating;
+                    s.progress = Progress {
+                        done: 0,
+                        total: 1,
+                        message: if pending > 0 {
+                            format!("Grouping files and finding relationships with Sonnet ({pending} files still being summarised)")
+                        } else {
+                            "Grouping files and finding relationships with Sonnet".into()
+                        },
+                    };
+                }) {
+                    return Ok(());
                 }
+                let model = self.opts.sonnet_model.clone();
+                {
+                    let (pr_g, files_g, model_g) = (pr_now.clone(), files_now.clone(), model.clone());
+                    side.spawn(async move {
+                        let hints = analyze::find_hints(&files_g);
+                        if files_g.is_empty() {
+                            return Side::Graph(Ok((Graph::default(), None)), hints, files_g);
+                        }
+                        let r = ai::sonnet(&model_g, &pr_g, &files_g, &hints).await.map(|(g, c)| (g, Some(c)));
+                        Side::Graph(r, hints, files_g)
+                    });
+                }
+                {
+                    let me = self.clone();
+                    side.spawn(async move {
+                        match ai::description_check(&model, &pr_now, &files_now).await {
+                            Ok(Some((dc, call))) => {
+                                me.update(gen, |s| {
+                                    s.stats.ai_calls += 1;
+                                    s.stats.cost_usd += call.cost;
+                                    s.description_check = Some(dc);
+                                });
+                            }
+                            Ok(None) => {}
+                            Err(e) => eprintln!("vpr: description check failed: {e:#}"),
+                        }
+                        Side::Other
+                    });
+                }
+            }
+
+            if haiku.is_empty() && !haiku_reported {
+                haiku_reported = true;
+                eprintln!("vpr: [timing] haiku done after {:.1}s ({ai_total} files via AI)", t_start.elapsed().as_secs_f64());
+                if crashed > 0 {
+                    warnings.push(format!("{crashed} Haiku task(s) crashed"));
+                }
+                if failed > 0 {
+                    warnings.push(format!(
+                        "Haiku analysis failed for {failed} file(s){}",
+                        first_err.clone().map(|e| format!(": {e}")).unwrap_or_default()
+                    ));
+                }
+            }
+            if graph_shown && haiku.is_empty() && !ready {
+                ready = true;
+                let err = if warnings.is_empty() { None } else { Some(warnings.join("; ")) };
+                if !self.update(gen, move |s| {
+                    s.stage = Stage::Ready;
+                    s.error = err;
+                    s.progress = Progress { done: 1, total: 1, message: "Ready".into() };
+                    refresh_untested(s);
+                }) {
+                    return Ok(());
+                }
+                if self.opts.auto_opus {
+                    let _ = self.start_review();
+                }
+            }
+            if sonnet_started && haiku.is_empty() && side.is_empty() {
+                break;
+            }
+
+            let wait = if !sonnet_started && ready_enough {
+                SONNET_EARLY_AFTER.saturating_sub(haiku_started.elapsed()).max(Duration::from_millis(10))
+            } else {
+                Duration::from_secs(3600)
             };
-            done += out.size as u32;
-            failed += out.failed;
-            if first_err.is_none() {
-                first_err = out.err.clone();
-            }
-            for (i, a) in &out.analyses {
-                files[*i].analysis = Some(a.clone());
-            }
-            let analyses = out.analyses;
-            let (calls, cost) = (out.calls, out.cost);
-            let current = self.update(gen, |s| {
-                for (i, a) in analyses {
-                    if let Some(f) = s.files.get_mut(i) {
-                        f.analysis = Some(a);
+            tokio::select! {
+                Some(res) = haiku.join_next_with_id(), if !haiku.is_empty() => {
+                    let out = match res {
+                        Ok((_, o)) => o,
+                        Err(e) => {
+                            // The task died (panic): still account for its files so progress completes.
+                            let n = sizes.get(&e.id()).copied().unwrap_or(0);
+                            crashed += 1;
+                            done += n as u32;
+                            ai_done += n;
+                            failed += n;
+                            let (d, graph) = (done, graph_shown);
+                            if !self.update(gen, |s| s.progress = haiku_progress(s.stage, graph, d, total)) {
+                                return Ok(());
+                            }
+                            continue;
+                        }
+                    };
+                    done += out.size as u32;
+                    ai_done += out.size;
+                    failed += out.failed;
+                    if first_err.is_none() {
+                        first_err = out.err.clone();
+                    }
+                    let analyses = out.analyses;
+                    let (calls, cost, d, graph) = (out.calls, out.cost, done, graph_shown);
+                    if !self.update(gen, |s| {
+                        for (i, a) in analyses {
+                            if let Some(f) = s.files.get_mut(i) {
+                                f.analysis = Some(a);
+                            }
+                        }
+                        s.stats.ai_calls += calls;
+                        s.stats.cost_usd += cost;
+                        s.progress = haiku_progress(s.stage, graph, d, total);
+                        if graph {
+                            refresh_untested(s);
+                        }
+                    }) {
+                        return Ok(());
                     }
                 }
-                s.stats.ai_calls += calls;
-                s.stats.cost_usd += cost;
-                s.progress = Progress { done, total, message: format!("Categorizing files with Haiku ({done}/{total})") };
-            });
-            if !current {
-                return Ok(());
-            }
-        }
-        if failed > 0 {
-            warnings.push(format!(
-                "Haiku analysis failed for {failed} file(s){}",
-                first_err.map(|e| format!(": {e}")).unwrap_or_default()
-            ));
-        }
-
-        // ---- relating (Sonnet)
-        if !self.update(gen, |s| {
-            s.stage = Stage::Relating;
-            s.progress = Progress { done: 0, total: 1, message: "Grouping files and finding relationships with Sonnet".into() };
-        }) {
-            return Ok(());
-        }
-        let hints = analyze::find_hints(&files);
-        let graph = if files.is_empty() {
-            Graph::default()
-        } else {
-            match ai::sonnet(&self.opts.sonnet_model, &pr, &files, &hints).await {
-                Ok((g, call)) => {
-                    let (c, d) = (call.cost, call.duration_ms);
-                    let _ = d;
-                    self.update(gen, |s| {
-                        s.stats.ai_calls += 1;
-                        s.stats.cost_usd += c;
-                    });
-                    g
+                Some(res) = side.join_next(), if !side.is_empty() => {
+                    if let Ok(Side::Graph(result, hints, files_used)) = res {
+                        let graph = match result {
+                            Ok((g, call)) => {
+                                if let Some(c) = call {
+                                    eprintln!("vpr: [timing] sonnet call {:.1}s (cli-reported), {:.1}s since start", c.duration_ms as f64 / 1000.0, t_start.elapsed().as_secs_f64());
+                                    self.update(gen, |s| {
+                                        s.stats.ai_calls += 1;
+                                        s.stats.cost_usd += c.cost;
+                                    });
+                                }
+                                g
+                            }
+                            Err(e) => {
+                                warnings.push(format!("Sonnet grouping failed, showing a fallback grouping by directory: {e:#}"));
+                                analyze::fallback_graph(&files_used, &hints)
+                            }
+                        };
+                        graph_shown = true;
+                        let err = if warnings.is_empty() { None } else { Some(warnings.join("; ")) };
+                        if !self.update(gen, move |s| {
+                            s.graph = Some(graph);
+                            s.error = err;
+                            refresh_untested(s);
+                        }) {
+                            return Ok(());
+                        }
+                    }
                 }
-                Err(e) => {
-                    warnings.push(format!("Sonnet grouping failed, showing a fallback grouping by directory: {e:#}"));
-                    analyze::fallback_graph(&files, &hints)
-                }
+                _ = tokio::time::sleep(wait) => {}
             }
-        };
-        let err = if warnings.is_empty() { None } else { Some(warnings.join("; ")) };
-        if !self.update(gen, move |s| {
-            s.graph = Some(graph);
-            s.stage = Stage::Ready;
-            s.error = err;
-            s.progress = Progress { done: 1, total: 1, message: "Ready".into() };
-        }) {
-            return Ok(());
-        }
-        if self.opts.auto_opus {
-            let _ = self.start_review();
         }
         Ok(())
+    }
+
+    /// PR + files of the current generation (None if the generation moved on).
+    fn snapshot_for(&self, gen: u64) -> Option<(Pr, Vec<FileDiff>)> {
+        let g = self.inner.read().unwrap();
+        if g.state.generation != gen {
+            return None;
+        }
+        Some((g.state.pr.clone()?, g.state.files.clone()))
+    }
+
+    /// Answer a question about the loaded PR (Haiku for a hunk, Sonnet otherwise).
+    pub async fn ask(self: &Arc<Self>, req: ai::AskReq) -> Result<ai::AskAnswer, ai::AskError> {
+        let (gen, pr, graph, files) = {
+            let g = self.inner.read().unwrap();
+            let Some(pr) = g.state.pr.clone() else {
+                return Err(ai::AskError::Bad("no PR is loaded yet".into()));
+            };
+            (g.state.generation, pr, g.state.graph.clone(), g.state.files.clone())
+        };
+        let (ans, call) = ai::ask(&self.opts.haiku_model, &self.opts.sonnet_model, &pr, graph.as_ref(), &files, &req).await?;
+        self.update(gen, |s| {
+            s.stats.ai_calls += 1;
+            s.stats.cost_usd += call.cost;
+        });
+        Ok(ans)
     }
 
     // ------------------------------------------------------------ Opus review
@@ -311,6 +503,9 @@ impl Shared {
             };
             if g.state.stage != Stage::Ready {
                 return Err("the PR analysis is not ready yet".into());
+            }
+            if g.state.files.is_empty() {
+                return Err("this PR has no changed files to review (the diff came back empty)".into());
             }
             g.state.review = Review { status: ReviewStatus::Running, error: None, result: None };
             (g.state.generation, pr, graph, g.state.files.clone())
@@ -338,7 +533,7 @@ impl Shared {
                 }
             }
         });
-        self.tasks.lock().unwrap().review = Some(h);
+        self.store_task(gen, h, |t, h| t.review = Some(h));
         Ok(())
     }
 
@@ -366,7 +561,8 @@ impl Shared {
             }
             (g.state.generation, r, full)
         };
-        let detail = provider::fetch_commit(&r, &full).await?;
+        let mut detail = provider::fetch_commit(&r, &full).await?;
+        noise::annotate_noise(&mut detail.files);
         let paths: Vec<String> = detail.files.iter().map(|f| f.path.clone()).collect();
         let d2 = detail.clone();
         let mut g = self.inner.write().unwrap();
@@ -400,7 +596,7 @@ impl Shared {
                 me.watch_once(gen, &r).await;
             }
         });
-        self.tasks.lock().unwrap().watcher = Some(h);
+        self.store_task(gen, h, |t, h| t.watcher = Some(h));
     }
 
     async fn watch_once(&self, gen: u64, r: &PrRef) {
@@ -450,13 +646,40 @@ pub fn apply_head_check(w: &mut Watch, analyzed: &HashSet<String>, hc: provider:
     }
 }
 
+/// Start the Sonnet stage this long after Haiku started once >= 90% of the Haiku work is done.
+const SONNET_EARLY_AFTER: Duration = Duration::from_secs(10);
+const MAX_LABELLED_PATTERNS: usize = 10;
+
+enum Side {
+    /// Sonnet result (or failure), the regex hints and the file snapshot it was based on.
+    Graph(Result<(Graph, Option<ai::Call>)>, Vec<analyze::Hint>, Vec<FileDiff>),
+    Other,
+}
+
+fn haiku_progress(stage: Stage, graph_shown: bool, done: u32, total: u32) -> Progress {
+    let message = if graph_shown {
+        format!("Finishing file analysis with Haiku ({done}/{total})")
+    } else if stage == Stage::Relating {
+        format!("Grouping with Sonnet; Haiku {done}/{total} files done")
+    } else {
+        format!("Categorizing files with Haiku ({done}/{total})")
+    };
+    Progress { done, total, message }
+}
+
+/// Recompute the deterministic `untested` flags from the current analyses and relationships.
+fn refresh_untested(s: &mut State) {
+    let rels = s.graph.as_ref().map(|g| g.relationships.clone()).unwrap_or_default();
+    noise::mark_untested(&mut s.files, &rels);
+}
+
 // ---------------------------------------------------------------- Haiku batching
 
-/// Group files needing AI into batches: big diffs alone, tiny ones together.
+/// Group files needing AI into batches: big diffs alone, only truly tiny ones together.
 pub fn make_batches(files: &[FileDiff]) -> Vec<Vec<usize>> {
-    const TINY: usize = 1500;
-    const MAX_FILES: usize = 5;
-    const MAX_CHARS: usize = 6000;
+    const TINY: usize = 500;
+    const MAX_FILES: usize = 3;
+    const MAX_CHARS: usize = 1200;
     let size = |f: &FileDiff| -> usize {
         f.hunks.iter().map(|h| h.header.len() + h.lines.iter().map(|l| l.text.len() + 1).sum::<usize>()).sum()
     };
@@ -468,7 +691,7 @@ pub fn make_batches(files: &[FileDiff]) -> Vec<Vec<usize>> {
             continue;
         }
         let sz = size(f);
-        if sz > TINY {
+        if sz >= TINY {
             batches.push(vec![i]);
             continue;
         }
@@ -503,9 +726,9 @@ async fn run_batch(model: &str, ctx: &str, files: Vec<(usize, FileDiff)>) -> Bat
             break;
         }
         let refs: Vec<&FileDiff> = remaining.iter().map(|(_, f)| f).collect();
-        out.calls += 1;
         match ai::haiku_batch(model, ctx, &refs).await {
             Ok((got, call)) => {
+                out.calls += 1;
                 out.cost += call.cost;
                 for (path, a) in got {
                     if let Some(pos) = remaining.iter().position(|(_, f)| f.path == path) {
@@ -517,7 +740,17 @@ async fn run_batch(model: &str, ctx: &str, files: Vec<(usize, FileDiff)>) -> Bat
                     out.err = Some("model omitted some files in its answer".into());
                 }
             }
-            Err(e) => out.err = Some(format!("{e:#}")),
+            Err(e) => {
+                // Only a process that actually ran counts as a call.
+                if e.ran {
+                    out.calls += 1;
+                    out.cost += e.cost;
+                }
+                out.err = Some(e.msg.clone());
+                if e.fatal {
+                    break;
+                }
+            }
         }
     }
     out.failed = remaining.len();
@@ -576,8 +809,9 @@ mod tests {
         }
         let files = parse_unified(&t);
         let b = make_batches(&files);
-        assert_eq!(b.len(), 3); // 5 tiny + 2 tiny + big alone
+        assert_eq!(b.len(), 4); // 3 + 3 + 1 tiny, big alone
         assert_eq!(b.iter().map(|x| x.len()).sum::<usize>(), 8);
         assert!(b.iter().any(|x| x == &vec![7]));
+        assert!(b.iter().all(|x| x.len() <= 3));
     }
 }

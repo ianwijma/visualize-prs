@@ -126,6 +126,8 @@ pub fn map_pr_view(v: &Value, r: &PrRef) -> Pr {
         commits: commits_list.len() as u64,
         commits_list,
         comments,
+        head_sha: s(v, &["headRefOid"]),
+        threads: Vec::new(),
     }
 }
 
@@ -193,19 +195,141 @@ pub fn files_from_api(files: &[Value]) -> Vec<FileDiff> {
     parsed
 }
 
+/// Add the "is gh installed/authenticated" hint only when the failure looks like a setup problem
+/// (spawn failure or auth error), not for a plain "PR not found".
+pub fn with_gh_hint(msg: &str) -> String {
+    let l = msg.to_ascii_lowercase();
+    let setup = l.contains("was not found in path")
+        || l.contains("failed to run")
+        || l.contains("gh auth login")
+        || l.contains("authentication")
+        || l.contains("not logged in")
+        || l.contains("bad credentials")
+        || l.contains("http 401")
+        || l.contains("gh_token");
+    if setup {
+        format!("{msg}\n(is `gh` installed and authenticated? try `gh auth status`)")
+    } else {
+        msg.to_string()
+    }
+}
+
+const THREADS_QUERY: &str = "query($owner:String!,$repo:String!,$n:Int!,$cursor:String){repository(owner:$owner,name:$repo){pullRequest(number:$n){reviewThreads(first:100,after:$cursor){pageInfo{hasNextPage endCursor}nodes{isResolved isOutdated path line originalLine comments(first:50){nodes{author{login} body createdAt}}}}}}}";
+
+/// Map GraphQL `reviewThreads.nodes` into [`Thread`]s.
+pub fn map_threads(nodes: &[Value]) -> Vec<Thread> {
+    nodes
+        .iter()
+        .filter_map(|t| {
+            let comments: Vec<ThreadComment> = t["comments"]["nodes"]
+                .as_array()?
+                .iter()
+                .map(|c| ThreadComment {
+                    author: s(c, &["author", "login"]),
+                    body: s(c, &["body"]),
+                    created_at: s(c, &["createdAt"]),
+                })
+                .collect();
+            if comments.is_empty() {
+                return None;
+            }
+            Some(Thread {
+                path: s(t, &["path"]),
+                line: t["line"].as_u64().or_else(|| t["originalLine"].as_u64()).map(|n| n as u32),
+                resolved: t["isResolved"].as_bool().unwrap_or(false),
+                outdated: t["isOutdated"].as_bool().unwrap_or(false),
+                comments,
+            })
+        })
+        .collect()
+}
+
+async fn fetch_threads(owner: &str, repo: &str, n: &str) -> Result<Vec<Thread>> {
+    let mut out = Vec::new();
+    let mut cursor: Option<String> = None;
+    for _ in 0..20 {
+        let q = format!("query={THREADS_QUERY}");
+        let (o, rp, nn) = (format!("owner={owner}"), format!("repo={repo}"), format!("n={n}"));
+        let mut args: Vec<&str> = vec!["api", "graphql", "-f", &q, "-f", &o, "-f", &rp, "-F", &nn];
+        let c;
+        if let Some(cur) = &cursor {
+            c = format!("cursor={cur}");
+            args.extend(["-f", &c]);
+        }
+        let text = run("gh", &args, None).await?;
+        let v = parse_json(&text, "graphql reviewThreads")?;
+        let rt = &v["data"]["repository"]["pullRequest"]["reviewThreads"];
+        if let Some(nodes) = rt["nodes"].as_array() {
+            out.extend(map_threads(nodes));
+        }
+        if rt["pageInfo"]["hasNextPage"].as_bool().unwrap_or(false) {
+            cursor = rt["pageInfo"]["endCursor"].as_str().map(String::from);
+            if cursor.is_none() {
+                break;
+            }
+        } else {
+            break;
+        }
+    }
+    Ok(out)
+}
+
+/// The authenticated user's latest submitted review: (commit_id, submitted_at).
+pub fn latest_review_of(reviews: &[Value], me: &str) -> Option<(String, String)> {
+    reviews
+        .iter()
+        .filter(|r| r["user"]["login"].as_str().map(|l| l.eq_ignore_ascii_case(me)).unwrap_or(false))
+        .filter(|r| r["state"].as_str() != Some("PENDING") && r["submitted_at"].is_string())
+        .max_by(|a, b| s(a, &["submitted_at"]).cmp(&s(b, &["submitted_at"])))
+        .map(|r| (s(r, &["commit_id"]), s(r, &["submitted_at"])))
+        .filter(|(c, _)| !c.is_empty())
+}
+
+/// Map a `compare` response onto the PR's files: commits since the review and files still in the PR.
+pub fn map_since_review(
+    commit: &str,
+    reviewed_at: &str,
+    compare: &Value,
+    pr_paths: &std::collections::HashSet<String>,
+) -> SinceReview {
+    let commits = compare["commits"]
+        .as_array()
+        .map(|a| a.iter().map(|c| s(c, &["sha"]).chars().take(7).collect::<String>()).collect())
+        .unwrap_or_default();
+    let files = compare["files"]
+        .as_array()
+        .map(|a| a.iter().map(|f| s(f, &["filename"])).filter(|p| pr_paths.contains(p)).collect())
+        .unwrap_or_default();
+    SinceReview { commit: commit.to_string(), reviewed_at: reviewed_at.to_string(), commits, files }
+}
+
+pub async fn since_review(r: &PrRef, head: &str, pr_paths: &std::collections::HashSet<String>) -> Result<Option<SinceReview>> {
+    let (owner, repo, n) = parts(r);
+    let me = run("gh", &["api", "user", "--jq", ".login"], None).await?;
+    let me = me.trim();
+    let reviews = api_list(&format!("repos/{owner}/{repo}/pulls/{n}/reviews")).await?;
+    let Some((commit, at)) = latest_review_of(&reviews, me) else { return Ok(None) };
+    if head.is_empty() || commit == head {
+        return Ok(None);
+    }
+    let out = run("gh", &["api", &format!("repos/{owner}/{repo}/compare/{commit}...{head}")], None).await?;
+    Ok(Some(map_since_review(&commit, &at, &parse_json(&out, "compare")?, pr_paths)))
+}
+
 pub async fn fetch(r: &PrRef) -> Result<Fetched> {
     let (owner, repo, n) = parts(r);
     let slug = format!("{owner}/{repo}");
     let commits_path = format!("repos/{owner}/{repo}/pulls/{n}/commits");
     let comments_path = format!("repos/{owner}/{repo}/pulls/{n}/comments");
-    let (view, diff, commits, rc) = tokio::join!(
+    let (view, diff, commits, rc, threads) = tokio::join!(
         run("gh", &["pr", "view", &n, "-R", &slug, "--json", VIEW_FIELDS], None),
         run("gh", &["pr", "diff", &n, "-R", &slug, "--color=never"], None),
         api_list(&commits_path),
         api_list(&comments_path),
+        fetch_threads(&owner, &repo, &n),
     );
 
-    let view = view.map_err(|e| anyhow!("{e}\n(is `gh` installed and authenticated? try `gh auth status`)"))?;
+    let view = view.map_err(|e| anyhow!("{}", with_gh_hint(&format!("{e}"))))?;
     let mut pr = map_pr_view(&parse_json(&view, "pr view")?, r);
 
     if let Ok(list) = commits {
@@ -219,6 +343,10 @@ pub async fn fetch(r: &PrRef) -> Result<Fetched> {
         pr.comments.extend(list.iter().map(map_review_comment));
     }
     pr.comments.sort_by(|a, b| a.created_at.cmp(&b.created_at));
+    match threads {
+        Ok(t) => pr.threads = t,
+        Err(e) => eprintln!("vpr: could not load review threads: {e:#}"),
+    }
 
     let files = match diff {
         Ok(text) => parse_unified(&text),
@@ -360,5 +488,59 @@ mod tests {
         let m = map_search(&v);
         assert_eq!(m[0].repo, "o/r");
         assert_eq!(m[0].number, 1);
+    }
+}
+
+#[cfg(test)]
+mod accel_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn gh_hint_only_for_setup_problems() {
+        let nf = "`gh pr view` failed: GraphQL: Could not resolve to a PullRequest with the number of 99. (repository.pullRequest)";
+        assert_eq!(with_gh_hint(nf), nf);
+        assert!(with_gh_hint("`gh` was not found in PATH; please install it").contains("gh auth status"));
+        assert!(with_gh_hint("`gh pr view` failed: To get started with GitHub CLI, please run:  gh auth login").contains("gh auth status"));
+    }
+
+    #[test]
+    fn maps_threads() {
+        let nodes = vec![
+            json!({"isResolved": true, "isOutdated": false, "path": "a.rs", "line": 12, "originalLine": 10,
+                   "comments": {"nodes": [{"author": {"login": "ann"}, "body": "hm", "createdAt": "t1"},
+                                          {"author": null, "body": "ok", "createdAt": "t2"}]}}),
+            json!({"isResolved": false, "isOutdated": true, "path": "b.rs", "line": null, "originalLine": 7,
+                   "comments": {"nodes": [{"author": {"login": "bob"}, "body": "x", "createdAt": "t3"}]}}),
+            json!({"path": "c.rs", "comments": {"nodes": []}}),
+        ];
+        let t = map_threads(&nodes);
+        assert_eq!(t.len(), 2);
+        assert_eq!((t[0].path.as_str(), t[0].line, t[0].resolved, t[0].outdated), ("a.rs", Some(12), true, false));
+        assert_eq!(t[0].comments[1].author, "");
+        assert_eq!((t[1].line, t[1].outdated), (Some(7), true));
+    }
+
+    #[test]
+    fn since_review_mapping() {
+        let reviews = vec![
+            json!({"user": {"login": "Me"}, "state": "COMMENTED", "submitted_at": "2026-01-01T00:00:00Z", "commit_id": "old1"}),
+            json!({"user": {"login": "me"}, "state": "APPROVED", "submitted_at": "2026-01-03T00:00:00Z", "commit_id": "abc1234567"}),
+            json!({"user": {"login": "me"}, "state": "PENDING", "submitted_at": null, "commit_id": "pending"}),
+            json!({"user": {"login": "other"}, "state": "APPROVED", "submitted_at": "2026-01-09T00:00:00Z", "commit_id": "zzz"}),
+        ];
+        let (c, at) = latest_review_of(&reviews, "me").unwrap();
+        assert_eq!((c.as_str(), at.as_str()), ("abc1234567", "2026-01-03T00:00:00Z"));
+        assert!(latest_review_of(&reviews, "nobody").is_none());
+
+        let compare = json!({
+            "commits": [{"sha": "1111111aaaa"}, {"sha": "2222222bbbb"}],
+            "files": [{"filename": "a.rs"}, {"filename": "not_in_pr.rs"}, {"filename": "b.rs"}]
+        });
+        let paths: std::collections::HashSet<String> = ["a.rs", "b.rs", "c.rs"].iter().map(|s| s.to_string()).collect();
+        let sr = map_since_review(&c, &at, &compare, &paths);
+        assert_eq!(sr.commit, "abc1234567");
+        assert_eq!(sr.commits, vec!["1111111", "2222222"]);
+        assert_eq!(sr.files, vec!["a.rs", "b.rs"]);
     }
 }

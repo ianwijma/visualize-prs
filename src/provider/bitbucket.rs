@@ -1,5 +1,7 @@
 //! Bitbucket Cloud provider: REST API 2.0 through `curl`.
-//! Auth from env: `BITBUCKET_TOKEN` (Bearer) or `BITBUCKET_USERNAME` + `BITBUCKET_APP_PASSWORD` (basic).
+//! Auth from env (first match wins): `BITBUCKET_EMAIL` + `BITBUCKET_API_TOKEN` (Atlassian API token,
+//! basic auth), `BITBUCKET_TOKEN` (Bearer; workspace/repository access tokens) or the legacy
+//! `BITBUCKET_USERNAME` + `BITBUCKET_APP_PASSWORD` (basic).
 
 use super::{run, s, u, Fetched, HeadCheck};
 use crate::diff::parse_unified;
@@ -7,6 +9,7 @@ use crate::model::*;
 use crate::url::PrRef;
 use anyhow::{anyhow, bail, Context, Result};
 use serde_json::Value;
+use std::collections::HashMap;
 
 const API: &str = "https://api.bitbucket.org";
 
@@ -22,7 +25,22 @@ fn env(name: &str) -> Option<String> {
 }
 
 pub fn has_credentials() -> bool {
-    env("BITBUCKET_TOKEN").is_some() || (env("BITBUCKET_USERNAME").is_some() && env("BITBUCKET_APP_PASSWORD").is_some())
+    env("BITBUCKET_TOKEN").is_some()
+        || (env("BITBUCKET_EMAIL").is_some() && env("BITBUCKET_API_TOKEN").is_some())
+        || (env("BITBUCKET_USERNAME").is_some() && env("BITBUCKET_APP_PASSWORD").is_some())
+}
+
+/// Percent-encode everything but unreserved characters (for query values).
+pub fn pct(s: &str) -> String {
+    let mut o = String::new();
+    for b in s.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+            o.push(b as char);
+        } else {
+            o.push_str(&format!("%{b:02X}"));
+        }
+    }
+    o
 }
 
 fn cfg_quote(v: &str) -> String {
@@ -31,7 +49,9 @@ fn cfg_quote(v: &str) -> String {
 
 /// curl config (fed on stdin so secrets never show up in `ps`).
 fn auth_config() -> String {
-    if let Some(t) = env("BITBUCKET_TOKEN") {
+    if let (Some(e), Some(t)) = (env("BITBUCKET_EMAIL"), env("BITBUCKET_API_TOKEN")) {
+        format!("user = \"{}:{}\"\n", cfg_quote(&e), cfg_quote(&t))
+    } else if let Some(t) = env("BITBUCKET_TOKEN") {
         format!("header = \"Authorization: Bearer {}\"\n", cfg_quote(&t))
     } else if let (Some(u), Some(p)) = (env("BITBUCKET_USERNAME"), env("BITBUCKET_APP_PASSWORD")) {
         format!("user = \"{}:{}\"\n", cfg_quote(&u), cfg_quote(&p))
@@ -66,7 +86,9 @@ async fn get_impl(url: String) -> Result<String> {
     match code {
         200..=299 => Ok(body.to_string()),
         401 | 403 => bail!(
-            "Bitbucket returned HTTP {code}: set BITBUCKET_TOKEN, or BITBUCKET_USERNAME + BITBUCKET_APP_PASSWORD (needs pull request read access)"
+            "Bitbucket returned HTTP {code}: set BITBUCKET_EMAIL + BITBUCKET_API_TOKEN (an Atlassian API token with Bitbucket read scopes, \
+             created at id.atlassian.com), or BITBUCKET_TOKEN (a workspace/repository access token); legacy BITBUCKET_USERNAME + \
+             BITBUCKET_APP_PASSWORD still works if your app password has not expired"
         ),
         404 => bail!("Bitbucket returned 404 for {url} (wrong URL, or no access: check your credentials)"),
         _ => bail!("Bitbucket returned HTTP {code} for {url}: {}", body.chars().take(300).collect::<String>()),
@@ -147,7 +169,88 @@ pub fn map_pr(v: &Value, r: &PrRef) -> Pr {
         commits: 0,
         commits_list: Vec::new(),
         comments: Vec::new(),
+        head_sha: s(v, &["source", "commit", "hash"]),
+        threads: Vec::new(),
     }
+}
+
+/// Best-effort review threads from inline comments: replies (by `parent.id`) join their root.
+pub fn map_threads(values: &[Value]) -> Vec<Thread> {
+    let live: Vec<&Value> = values
+        .iter()
+        .filter(|c| !c["deleted"].as_bool().unwrap_or(false) && !s(c, &["content", "raw"]).is_empty())
+        .collect();
+    let mut root_of: HashMap<u64, u64> = HashMap::new();
+    for c in &live {
+        let id = c["id"].as_u64().unwrap_or(0);
+        let root = c["parent"]["id"].as_u64().map(|p| *root_of.get(&p).unwrap_or(&p)).unwrap_or(id);
+        root_of.insert(id, root);
+    }
+    let mut order: Vec<u64> = Vec::new();
+    let mut by: HashMap<u64, Vec<&Value>> = HashMap::new();
+    for c in &live {
+        let root = root_of[&c["id"].as_u64().unwrap_or(0)];
+        by.entry(root).or_insert_with(|| {
+            order.push(root);
+            Vec::new()
+        })
+        .push(c);
+    }
+    let mut out = Vec::new();
+    for root in order {
+        let mut cs = by.remove(&root).unwrap_or_default();
+        cs.sort_by_key(|c| s(c, &["created_on"]));
+        let Some(first) = cs.iter().find(|c| c["id"].as_u64() == Some(root)).or(cs.first()) else { continue };
+        let Some(path) = first["inline"]["path"].as_str() else { continue };
+        let line = first["inline"]["to"].as_u64().or_else(|| first["inline"]["from"].as_u64()).map(|n| n as u32);
+        out.push(Thread {
+            path: path.to_string(),
+            line,
+            resolved: !first["resolution"].is_null(),
+            outdated: first["outdated"].as_bool().unwrap_or(false),
+            comments: cs
+                .iter()
+                .map(|c| ThreadComment { author: user_name(&c["user"]), body: s(c, &["content", "raw"]), created_at: s(c, &["created_on"]) })
+                .collect(),
+        });
+    }
+    out
+}
+
+/// Fallback when `/diff` fails: build file entries from `/diffstat` (no hunks, marked truncated).
+pub fn files_from_diffstat(values: &[Value]) -> Vec<FileDiff> {
+    values
+        .iter()
+        .filter_map(|v| {
+            let new = v["new"]["path"].as_str();
+            let old = v["old"]["path"].as_str();
+            let path = new.or(old)?.to_string();
+            let status = match v["status"].as_str().unwrap_or("modified") {
+                "added" => FileStatus::Added,
+                "removed" => FileStatus::Deleted,
+                "renamed" => FileStatus::Renamed,
+                _ => FileStatus::Modified,
+            };
+            let old_path = match (&status, old) {
+                (FileStatus::Renamed, Some(o)) if o != path => Some(o.to_string()),
+                _ => None,
+            };
+            let (a, d) = (u(v, "lines_added") as u32, u(v, "lines_removed") as u32);
+            Some(FileDiff {
+                path,
+                old_path,
+                status,
+                additions: a,
+                deletions: d,
+                binary: false,
+                hunks: Vec::new(),
+                truncated: a + d > 0,
+                analysis: None,
+                noise_ratio: 0.0,
+                untested: false,
+            })
+        })
+        .collect()
 }
 
 pub fn map_comments(values: &[Value]) -> Vec<Comment> {
@@ -188,15 +291,26 @@ pub fn map_commits(values: &[Value]) -> Vec<Commit> {
 pub async fn fetch(r: &PrRef) -> Result<Fetched> {
     let (ws, repo, id) = parts(r);
     let base = format!("{API}/2.0/repositories/{ws}/{repo}/pullrequests/{id}");
-    let (pr_v, diff, comments, commits) = tokio::join!(
+    let (pr_v, diff, comments, commits, stat) = tokio::join!(
         get_json(&base),
         get(&format!("{base}/diff")),
         get_paged(&format!("{base}/comments?pagelen=100")),
         get_paged(&format!("{base}/commits?pagelen=100")),
+        get_paged(&format!("{base}/diffstat?pagelen=100")),
     );
     let mut pr = map_pr(&pr_v?, r);
-    let files = parse_unified(&diff?);
+    let files = match diff {
+        Ok(text) => parse_unified(&text),
+        Err(first) => match stat {
+            Ok(values) => {
+                eprintln!("vpr: Bitbucket diff unavailable ({first:#}); using diffstat only");
+                files_from_diffstat(&values)
+            }
+            Err(e) => bail!("{first:#}\n(diffstat fallback also failed: {e:#})"),
+        },
+    };
     if let Ok(c) = comments {
+        pr.threads = map_threads(&c);
         pr.comments = map_comments(&c);
         pr.comments.sort_by(|a, b| a.created_at.cmp(&b.created_at));
     }
@@ -264,24 +378,61 @@ pub fn split_inbox(items: &[Value], my_uuid: &str) -> (Vec<InboxPr>, Vec<InboxPr
     (authored, review)
 }
 
+/// PRs from one repository that list `uuid` as a reviewer.
+async fn repo_review_requests(full_name: String, uuid: String) -> Result<Vec<Value>> {
+    let q = format!("reviewers.uuid=\"{uuid}\" AND state=\"OPEN\"");
+    let url = format!(
+        "{API}/2.0/repositories/{full_name}/pullrequests?q={}&fields={}&pagelen=50",
+        pct(&q),
+        pct("+values.reviewers")
+    );
+    let v = get_json(&url).await?;
+    Ok(v["values"].as_array().cloned().unwrap_or_default())
+}
+
+const MAX_INBOX_REPOS: usize = 30;
+
 pub async fn inbox() -> Inbox {
     let mut out = Inbox::default();
     if !has_credentials() {
         return out;
     }
-    let res: Result<(Vec<InboxPr>, Vec<InboxPr>)> = async {
+    let res: Result<(Vec<InboxPr>, Vec<InboxPr>, Vec<String>)> = async {
         let ws = env("BITBUCKET_WORKSPACE").ok_or_else(|| anyhow!("BITBUCKET_WORKSPACE is not set"))?;
         let me = get_json(&format!("{API}/2.0/user")).await?;
         let uuid = s(&me, &["uuid"]);
-        let enc = uuid.replace('{', "%7B").replace('}', "%7D");
-        let items = get_paged(&format!("{API}/2.0/workspaces/{ws}/pullrequests/{enc}?state=OPEN&pagelen=50")).await?;
-        Ok(split_inbox(&items, &uuid))
+        let enc = pct(&uuid);
+        // `/workspaces/{ws}/pullrequests/{uuid}` lists the PRs *authored* by the user.
+        let authored = get_paged(&format!("{API}/2.0/workspaces/{ws}/pullrequests/{enc}?state=OPEN&pagelen=50")).await?;
+        let (authored, _) = split_inbox(&authored, &uuid);
+        // Review requests: per repository the user is a member of (recently updated first).
+        let repos = get_json(&format!(
+            "{API}/2.0/repositories/{ws}?role=member&sort=-updated_on&pagelen={MAX_INBOX_REPOS}&fields={}",
+            pct("values.full_name")
+        ))
+        .await?;
+        let names: Vec<String> = repos["values"]
+            .as_array()
+            .map(|a| a.iter().filter_map(|r| r["full_name"].as_str().map(String::from)).take(MAX_INBOX_REPOS).collect())
+            .unwrap_or_default();
+        let results = futures_util::future::join_all(names.iter().map(|n| repo_review_requests(n.clone(), uuid.clone()))).await;
+        let mut review = Vec::new();
+        let mut errs = Vec::new();
+        for (n, r) in names.iter().zip(results) {
+            match r {
+                Ok(items) => review.extend(items.iter().filter(|p| s(p, &["author", "uuid"]) != uuid).map(map_inbox_item)),
+                Err(e) => errs.push(format!("Bitbucket {n}: {e}")),
+            }
+        }
+        Ok((authored, review, errs))
     }
     .await;
     match res {
-        Ok((a, r)) => {
+        Ok((a, r, errs)) => {
             out.authored = a;
             out.review_requested = r;
+            // Per-repo failures are usually permission noise; surface at most a couple.
+            out.errors.extend(errs.into_iter().take(2));
         }
         Err(e) => out.errors.push(format!("Bitbucket: {e}")),
     }
@@ -370,5 +521,39 @@ mod tests {
     #[test]
     fn config_quoting() {
         assert_eq!(cfg_quote("a\"b\\c"), "a\\\"b\\\\c");
+    }
+
+    #[test]
+    fn diffstat_fallback() {
+        let v = vec![
+            json!({"status": "modified", "lines_added": 3, "lines_removed": 1, "old": {"path": "a.rs"}, "new": {"path": "a.rs"}}),
+            json!({"status": "renamed", "lines_added": 0, "lines_removed": 0, "old": {"path": "b.rs"}, "new": {"path": "c.rs"}}),
+            json!({"status": "removed", "lines_added": 0, "lines_removed": 9, "old": {"path": "d.rs"}, "new": null}),
+        ];
+        let f = files_from_diffstat(&v);
+        assert_eq!(f.len(), 3);
+        assert!(f[0].truncated && f[0].additions == 3 && f[0].deletions == 1);
+        assert_eq!((f[1].path.as_str(), f[1].old_path.as_deref(), f[1].truncated), ("c.rs", Some("b.rs"), false));
+        assert_eq!((f[2].path.as_str(), f[2].status), ("d.rs", FileStatus::Deleted));
+    }
+
+    #[test]
+    fn encodes_query() {
+        assert_eq!(pct("a b\"{x}\"=+"), "a%20b%22%7Bx%7D%22%3D%2B");
+    }
+
+    #[test]
+    fn threads_from_inline_comments() {
+        let cs = vec![
+            json!({"id": 1, "content": {"raw": "root"}, "user": {"display_name": "A"}, "created_on": "t1", "inline": {"path": "x.rs", "to": 4}}),
+            json!({"id": 2, "content": {"raw": "reply"}, "user": {"display_name": "B"}, "created_on": "t2", "parent": {"id": 1}, "inline": {"path": "x.rs", "to": 4}}),
+            json!({"id": 3, "content": {"raw": "reply2"}, "user": {"display_name": "A"}, "created_on": "t3", "parent": {"id": 2}, "inline": {"path": "x.rs", "to": 4}}),
+            json!({"id": 4, "content": {"raw": "general"}, "user": {"display_name": "C"}, "created_on": "t4"}),
+            json!({"id": 5, "content": {"raw": "other"}, "user": {"display_name": "C"}, "created_on": "t5", "inline": {"path": "y.rs", "from": 9, "to": null}}),
+        ];
+        let t = map_threads(&cs);
+        assert_eq!(t.len(), 2);
+        assert_eq!((t[0].path.as_str(), t[0].line, t[0].comments.len()), ("x.rs", Some(4), 3));
+        assert_eq!((t[1].path.as_str(), t[1].line), ("y.rs", Some(9)));
     }
 }

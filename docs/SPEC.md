@@ -30,7 +30,10 @@ vpr [url] [--port N] [--no-open] [--opus] [--concurrency N] [--haiku-model M] [-
   - `gh pr diff <n> -R owner/repo` → unified diff (parse it; this is the source of hunks).
     If it fails because the diff is too large, fall back to `gh api repos/o/r/pulls/n/files --paginate` and use each file's `patch`.
 - **Bitbucket Cloud**: REST API 2.0 via `curl` (or a Rust HTTP client).
-  Auth from env: `BITBUCKET_TOKEN` (Bearer) or `BITBUCKET_USERNAME` + `BITBUCKET_APP_PASSWORD` (basic).
+  Auth from env, first match wins: `BITBUCKET_EMAIL` + `BITBUCKET_API_TOKEN` (Atlassian API token, basic auth with the
+  Atlassian account email; Atlassian replaced app passwords with API tokens), `BITBUCKET_TOKEN` (Bearer, for
+  workspace/repository access tokens) or the legacy `BITBUCKET_USERNAME` + `BITBUCKET_APP_PASSWORD` (basic).
+  If `/diff` fails, the file list falls back to `/diffstat` (entries without hunks, marked `truncated`).
   Endpoints: `/2.0/repositories/{ws}/{repo}/pullrequests/{id}`, `.../diff` (unified diff), `.../diffstat`, `.../comments`.
   Map into the same `Pr` model.
 - Errors (gh missing, not authed, 404) must surface clearly in the terminal and in the UI.
@@ -44,7 +47,11 @@ claude -p --model <m> --output-format json --no-session-persistence --tools "" \
 ```
 with the user content passed on **stdin** (not argv, diffs are large). Parse stdout JSON, read
 `.structured_output` (fallback: parse `.result` as JSON), check `.is_error`. Record `total_cost_usd`
-and `duration_ms` into stats. Run calls with bounded concurrency (default 8) using tokio.
+and `duration_ms` into stats. Run calls with bounded concurrency (default 24) using tokio. The `--json-schema` flag costs a
+second model turn, so the Haiku calls (per-file, pattern labels, hunk questions) omit it: the schema is spelled out in the
+system prompt, `.result` is parsed (code fences stripped), validated with serde and retried once. Sonnet and Opus keep
+`--json-schema`. Haiku calls time out after 45s; fatal errors (missing binary, auth) are not retried. Children die with vpr
+(`PR_SET_PDEATHSIG` on Linux, `kill_on_drop` everywhere; SIGINT/SIGTERM/SIGHUP all shut down cleanly).
 These flags keep each call small (~1.5k tokens of overhead) and fast (~1.5s for Haiku). Verified working.
 
 1. **Haiku, per file** (batched: ~1 file per call, or several tiny files per call; truncate a file's
@@ -75,7 +82,11 @@ All state is in memory (`Arc<RwLock<AppState>>`). The frontend is embedded in th
 - `GET /` → `web/index.html`; `GET /assets/*` → other embedded web files.
 - `GET /api/state` → the full `State` JSON below (frontend polls every 1s until `stage == "ready"` and no
   review is running; an SSE endpoint `GET /api/events` that emits `state` on change is a nice-to-have).
-- `POST /api/review` → starts the Opus review (idempotent while running). Returns 202.
+- `POST /api/review` → starts the Opus review (idempotent while running). Returns 202; 409 with `{error}` when the analysis
+  is not ready or the PR has no files (an empty diff also sets a warning in `state.error`).
+- **Access control** (middleware on every route): the `Host` header must be `127.0.0.1:<port>` or `localhost:<port>`
+  (403 otherwise), an `Origin` header, when present, must be `http://127.0.0.1:<port>` or `http://localhost:<port>` (403),
+  and every POST needs `Content-Type: application/json` (415), even those without a body.
 - `POST /api/open` body `{ "url": "..." }` → switch to another PR: cancel/ignore in-flight work for the old PR
   (bump a generation counter; results from stale generations are dropped), reset state, start the pipeline
   from scratch for the new URL. Returns 202. The page URL should reflect the PR (`/?pr=<url>`) so it's shareable
@@ -84,8 +95,9 @@ All state is in memory (`Arc<RwLock<AppState>>`). The frontend is embedded in th
   `InboxPr = { provider, url, repo, number, title, author, draft, updated_at, additions?, deletions? }`.
   GitHub: `gh search prs --author=@me --state=open --json ...` and `gh search prs --review-requested=@me --state=open --json ...`
   (limit 50 each). Bitbucket (only if credentials are set): `GET /2.0/user` then
-  `GET /2.0/workspaces/{ws}/pullrequests/{uuid}` for `BITBUCKET_WORKSPACE`, splitting authored vs. reviewer;
-  best-effort, failures go into `errors`. Fetched on request, kept in memory only.
+  `GET /2.0/workspaces/{ws}/pullrequests/{uuid}` for `BITBUCKET_WORKSPACE` (authored PRs); "Needs my review" comes from
+  `GET /2.0/repositories/{ws}?role=member` (30 most recently updated repos) and, per repo, concurrently,
+  `/pullrequests?q=reviewers.uuid="{uuid}" AND state="OPEN"&fields=+values.reviewers`; best-effort, failures go into `errors`. Fetched on request, kept in memory only.
 
 ### Opus review = private suggestions
 
@@ -265,3 +277,16 @@ keyboard shortcut. No new default-open panels, no modals, no default-on noise. A
 10. **Review time estimate** (deterministic, frontend): non-noise changed lines × kind weight (code 1.0, test 0.5,
    docs 0.35, config 0.5, generated/asset 0) × risk (high 1.5, medium 1.2) ÷ ~40 lines/min. Shown in the group
    panel and as "~25 min left" in the header, shrinking as files are marked viewed.
+
+### Implementation notes (v0.2 backend)
+
+- `POST /api/ask` returns 400 for a malformed scope/empty question, 502 when the model fails.
+- Extra fields beyond the contract: `pr.head_sha`, `group.file_order` (item 6), `hunk.noise`, `file.noise_ratio`,
+  `file.untested`, `state.description_check`, `state.since_review`, `state.patterns`, `pr.threads`.
+- Pipeline timing: Haiku calls run at concurrency 24 (only diffs < 500 chars are batched, max 3 per call). The Sonnet
+  stage (grouping + description check) starts once all Haiku calls finished, or once >= 90% finished and 10s passed;
+  files without a summary go to Sonnet as path + stats and fill in afterwards. `state.graph` appears as soon as Sonnet
+  returns; `stage` becomes `ready` when both the graph and all Haiku calls are done. Pattern fingerprints, noise and
+  `untested` are deterministic (`src/noise.rs`); pattern labels are one Haiku call per cluster (10 biggest clusters).
+- Patterns: a cluster's exemplar is a file with the most common fingerprint; every member whose fingerprint differs from
+  the exemplar's is listed in `outliers`.
