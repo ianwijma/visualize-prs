@@ -387,6 +387,7 @@ async function poll() {
 function vprRestarted() {
   pin = null; foreign = null; pendingOpen = null;
   toast('vpr restarted, the session is empty', true);
+  try { const q = new URLSearchParams(location.search); q.delete('pr'); history.replaceState(null, '', q.toString() ? '?' + q : location.pathname); } catch (e) { /* ignore */ }
   sessionData = null; inbox = null; inboxLoading = false;
   ui.landingSeen = false; ui.drawer = false;
   resub();
@@ -2292,9 +2293,10 @@ function renderDiff() {
   })();
   const fp = isCommit ? f : (f || pf); // a commit view shows the commit's own stats, never the PR's
   const isMdFile = f && /\.(md|mdx|markdown)$/i.test(f.path);
+  const tinyPr = !isCommit && (S.files || []).length <= 3;
   const inCommit = !isCommit && ui.commit && (commitFiles(cl.find((x) => x.sha === ui.commit)) || []).includes(d.path);
   el.innerHTML = `<div class="dv-head">
-    <button class="btn mapbtn${d.tiny ? ' sm' : ''}" data-act="closeDiff" title="Back to the map (Esc)">${ic('arrow-left')} ${d.tiny ? 'Map' : 'Back to map'} <span class="kbd">Esc</span></button>
+    <button class="btn mapbtn${tinyPr ? ' sm' : ''}" data-act="closeDiff" title="Back to the map (Esc)">${ic('arrow-left')} ${tinyPr ? 'Map' : 'Back to map'} <span class="kbd">Esc</span></button>
     <div class="ttl"><div class="crumb"><a ${RB} data-act="closeDiff">PR #${esc(S.pr.number)}</a>${isCommit ? ` / commit <code>${esc(c ? c.short_sha : d.commit.slice(0, 7))}</code>${c ? ' — ' + esc((c.message || '').split('\n')[0]) : ''}` : g ? ` / ${g.n}. ${esc(g.title)}` : ''}${paths.length ? ` &middot; file ${idx + 1} of ${paths.length}` : ''}</div>
       <div class="fp">${fp && fp.old_path ? `<span style="color:var(--text-faint)">${esc(fp.old_path)} ${ic('arrow-right')} </span>` : ''}${esc(d.path || '')}</div></div>
     ${fp ? `<span class="chip ${fp.status === 'added' ? 'ok' : fp.status === 'deleted' ? 'danger' : fp.status === 'renamed' ? 'accent' : ''}">${esc(fp.status)}</span><span class="stat"><span class="add">+${num(fp.additions)}</span> <span class="del">&minus;${num(fp.deletions)}</span></span>` : ''}
