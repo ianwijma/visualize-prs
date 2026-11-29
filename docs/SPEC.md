@@ -5,8 +5,8 @@ Claude through the user's own `claude` CLI login, and opens a local web page tha
 mind map: PR → groups → files, with relationship edges between files. Clicking a node shows its AI
 summary; diving into a node shows the actual diff.
 
-No persistent storage. Every run starts from scratch, everything lives in memory for the lifetime of
-the process. No caches, no migrations.
+Nothing is written to disk; within one run, analysed PRs are kept in memory until vpr exits. A new `vpr`
+run starts from scratch. No caches on disk, no migrations.
 
 ## CLI
 
@@ -87,14 +87,27 @@ All state is in memory (`Arc<RwLock<AppState>>`). The frontend is embedded in th
 - **Access control** (middleware on every route): the `Host` header must be `127.0.0.1:<port>` or `localhost:<port>`
   (403 otherwise), an `Origin` header, when present, must be `http://127.0.0.1:<port>` or `http://localhost:<port>` (403),
   and every POST needs `Content-Type: application/json` (415), even those without a body.
-- `POST /api/open` body `{ "url": "..." }` → switch to another PR: cancel/ignore in-flight work for the old PR
-  (bump a generation counter; results from stale generations are dropped), reset state, start the pipeline
-  from scratch for the new URL. Returns 202. The page URL should reflect the PR (`/?pr=<url>`) so it's shareable
-  within the session.
-- `GET /api/inbox` → `{ "authored": [InboxPr], "review_requested": [InboxPr], "errors": [string] }` where
-  `InboxPr = { provider, url, repo, number, title, author, draft, updated_at, additions?, deletions? }`.
-  GitHub: `gh search prs --author=@me --state=open --json ...` and `gh search prs --review-requested=@me --state=open --json ...`
-  (limit 50 each). Bitbucket (only if credentials are set): `GET /2.0/user` then
+- `POST /api/open` body `{ "url": "...", "refresh"?: bool }` → switch the active PR. Returns 202 `{ generation }`.
+  **Session cache**: every PR opened in this run keeps its state (files, analysis, graph, Opus review, stats, commit
+  cache) in memory, keyed by the normalized PR URL, until vpr exits. Opening a URL that already has a state makes it
+  active instantly (no refetch, no re-analysis; its review is kept and its watcher restarts); otherwise the pipeline
+  starts. A previous attempt that failed during fetching is retried rather than replayed. `refresh: true`
+  ("Re-analyze") discards that URL's state (aborting its tasks) and recomputes from scratch.
+  Background work for a PR that is no longer active (analysis, Opus review) keeps running to completion and writes only
+  into its own slot; only the active PR is watched for new commits. `state.generation` is a client-visible counter that
+  is bumped on every `/api/open` (including cached switches), so the client resets its view; `/api/state` and
+  `/api/events` always describe the active PR. `/api/review`, `/api/ask`, `/api/commit/<sha>` act on the active PR.
+  The page URL should reflect the PR (`/?pr=<url>`) so it's shareable within the session.
+- `GET /api/session` → `[SessionPr]`, newest-opened first, one per PR in the session cache:
+  `SessionPr = { url, title, number, repo, provider, stage, review_status, files, additions, deletions, active }`
+  (`stage` as in State; `review_status` is `idle|running|done|error`; `title` falls back to `owner/repo#n` before the
+  PR is fetched; `files` is the changed-file count once fetched, else 0). The same array is returned as
+  `session` in `GET /api/inbox`.
+- `GET /api/inbox` → `{ "authored": [InboxPr], "review_requested": [InboxPr], "session": [SessionPr], "errors": [string] }` where
+  `InboxPr = { provider, url, repo, number, title, author, draft, updated_at, additions?, deletions?, changed_files? }`
+  (the size fields are omitted when unknown, always for Bitbucket).
+  GitHub: one `gh api graphql` search per list (`is:pr is:open author:@me` and `is:pr is:open review-requested:@me`,
+  `sort:updated-desc`, first 50), selecting `additions deletions changedFiles` besides the basic fields. Bitbucket (only if credentials are set): `GET /2.0/user` then
   `GET /2.0/workspaces/{ws}/pullrequests/{uuid}` for `BITBUCKET_WORKSPACE` (authored PRs); "Needs my review" comes from
   `GET /2.0/repositories/{ws}?role=member` (30 most recently updated repos) and, per repo, concurrently,
   `/pullrequests?q=reviewers.uuid="{uuid}" AND state="OPEN"&fields=+values.reviewers`; best-effort, failures go into `errors`. Fetched on request, kept in memory only.
@@ -111,7 +124,7 @@ labels the review clearly as "Private — not posted".
 ```jsonc
 {
   "stage": "idle" | "fetching" | "categorizing" | "relating" | "ready" | "error",
-  "generation": 1,           // increments on every /api/open
+  "generation": 1,           // increments on every /api/open (also cached switches)
   "progress": { "done": 12, "total": 43, "message": "Categorizing files with Haiku (12/43)" },
   "error": null | "string",
   "pr": null | {
@@ -218,7 +231,7 @@ README.md
   Bitbucket: PR `source.commit.hash`). State gets `"watch": { "head_sha": "...", "latest_head_sha": "...", "new_commits": [Commit], "checked_at": "..." }`.
   When `new_commits` is non-empty the frontend shows a prominent banner ("2 new commits pushed — re-analyze")
   plus a browser Notification (request permission on first user interaction; fall back to banner + title badge
-  `(2) vpr`). "Re-analyze" calls `POST /api/open` with the same URL (everything recomputed from scratch, no storage).
+  `(2) vpr`). "Re-analyze" calls `POST /api/open` with `{url, refresh: true}` (that PR is recomputed from scratch, replacing its in-memory state).
   New commits are also listed in the commit timeline marked "new — not analyzed yet".
 
 ## Review accelerators (v0.2)

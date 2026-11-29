@@ -9,7 +9,6 @@ pub enum PrRef {
 }
 
 impl PrRef {
-    #[allow(dead_code)]
     pub fn provider(&self) -> &'static str {
         match self {
             PrRef::GitHub { .. } => "github",
@@ -17,11 +16,18 @@ impl PrRef {
         }
     }
 
-    #[allow(dead_code)]
     pub fn number(&self) -> u64 {
         match self {
             PrRef::GitHub { number, .. } => *number,
             PrRef::Bitbucket { id, .. } => *id,
+        }
+    }
+
+    /// `owner/repo` (workspace/repo on Bitbucket).
+    pub fn repo_slug(&self) -> String {
+        match self {
+            PrRef::GitHub { owner, repo, .. } => format!("{owner}/{repo}"),
+            PrRef::Bitbucket { workspace, repo, .. } => format!("{workspace}/{repo}"),
         }
     }
 

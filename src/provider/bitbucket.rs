@@ -361,6 +361,7 @@ pub fn map_inbox_item(p: &Value) -> InboxPr {
         updated_at: s(p, &["updated_on"]),
         additions: None,
         deletions: None,
+        changed_files: None,
     }
 }
 

@@ -4,7 +4,7 @@ Visualize a GitHub or Bitbucket Cloud pull request as an AI-annotated mind map: 
 relationship edges between files. Click a node for a summary, dive in for the diff, step through commits,
 and optionally get a private Opus review.
 
-Nothing is stored (everything lives in memory for the life of the process) and nothing is ever posted to the PR.
+Nothing is written to disk and nothing is ever posted to the PR; within one run, analysed PRs are kept in memory until vpr exits.
 vpr only reads from GitHub/Bitbucket and talks to your own `claude` CLI login.
 
 ## Install
@@ -27,6 +27,27 @@ Options: `--port N` (default random), `--no-open`, `--opus` (run the Opus review
 vpr starts a server on `127.0.0.1`, prints `vpr → http://127.0.0.1:PORT/`, opens your browser and works in
 the background (stage changes are printed to stderr). Ctrl-C quits. While the page is open, the PR head is
 polled every 60s and a banner appears when new commits are pushed.
+
+## Workflow
+
+1. Start on the landing page / inbox (your authored PRs and PRs waiting for your review, with their size) or pass a URL.
+2. Wait for the map: PR, groups, files. It fills in while the analysis runs.
+3. Press **Start review** and walk the files with `j`/`k`. `v` marks a file reviewed, `e` explains the current
+   hunk, `?` asks a question about it. Notes attach to line numbers. `h` shows all shortcuts.
+4. Optionally run the **Opus review** (button, or `--opus`). It is private: shown only to you, never posted anywhere.
+   Findings can be copied as comment text.
+
+Switching PRs is instant for PRs already opened in this run: each analysed PR (map and Opus review) stays in memory until you quit vpr, and a PR still being analysed keeps working in the background.
+"This session" in the inbox lists them. **Re-analyze** discards that PR's result and recomputes it. Nothing is persisted:
+a new `vpr` run starts from scratch.
+
+Typical time and cost (Haiku + Sonnet, via your `claude` login):
+
+| PR size | Time | Cost |
+|---|---|---|
+| ~22 files | ~36s | ~$0.15 |
+| 150 to 200 files | ~70 to 80s | ~$0.40 to $0.50 |
+| Opus review (on demand) | ~40s to 3 min | ~$0.15 to $1 |
 
 ## Requirements
 

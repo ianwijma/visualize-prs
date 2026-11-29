@@ -81,6 +81,7 @@ pub fn router(app: App, port: u16) -> Router {
         .route("/api/open", post(open))
         .route("/api/ask", post(ask))
         .route("/api/inbox", get(inbox))
+        .route("/api/session", get(session))
         .route("/api/commit/{sha}", get(commit))
         .with_state(app)
         .layer(middleware::from_fn_with_state(Guard::new(port), guard))
@@ -144,10 +145,12 @@ async fn review(State(app): State<App>) -> Response {
 #[derive(Deserialize)]
 struct OpenReq {
     url: String,
+    #[serde(default)]
+    refresh: bool,
 }
 
 async fn open(State(app): State<App>, Json(req): Json<OpenReq>) -> Response {
-    match app.open(&req.url) {
+    match app.open(&req.url, req.refresh) {
         Ok(gen) => (StatusCode::ACCEPTED, Json(json!({"generation": gen}))).into_response(),
         Err(e) => (StatusCode::BAD_REQUEST, Json(json!({"error": format!("{e:#}")}))).into_response(),
     }
@@ -161,8 +164,15 @@ async fn ask(State(app): State<App>, Json(req): Json<crate::ai::AskReq>) -> Resp
     }
 }
 
-async fn inbox() -> Response {
-    Json(crate::provider::inbox().await).into_response()
+async fn inbox(State(app): State<App>) -> Response {
+    let inbox = crate::provider::inbox().await;
+    let mut v = serde_json::to_value(&inbox).unwrap_or_else(|_| json!({}));
+    v["session"] = json!(app.session());
+    Json(v).into_response()
+}
+
+async fn session(State(app): State<App>) -> Response {
+    Json(app.session()).into_response()
 }
 
 async fn commit(State(app): State<App>, Path(sha): Path<String>) -> Response {

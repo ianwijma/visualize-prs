@@ -399,26 +399,31 @@ pub fn map_search(v: &Value) -> Vec<InboxPr> {
                     author: s(p, &["author", "login"]),
                     draft: p["isDraft"].as_bool().unwrap_or(false),
                     updated_at: s(p, &["updatedAt"]),
-                    additions: None,
-                    deletions: None,
+                    additions: p["additions"].as_u64(),
+                    deletions: p["deletions"].as_u64(),
+                    changed_files: p["changedFiles"].as_u64(),
                 })
                 .collect()
         })
         .unwrap_or_default()
 }
 
+/// One GraphQL search per list; unlike `gh search prs` it returns the size of each PR.
+fn inbox_query(search: &str) -> String {
+    format!(
+        "query {{ search(query: \"{search} sort:updated-desc\", type: ISSUE, first: 50) {{ nodes {{ ... on PullRequest {{ \
+         number title url isDraft updatedAt additions deletions changedFiles author {{ login }} repository {{ nameWithOwner }} }} }} }} }}"
+    )
+}
+
 pub async fn inbox() -> Inbox {
-    const FIELDS: &str = "number,title,author,isDraft,updatedAt,url,repository";
-    let q = |flag: &'static str| async move {
-        let out = run(
-            "gh",
-            &["search", "prs", flag, "--state=open", "--limit", "50", "--json", FIELDS],
-            None,
-        )
-        .await?;
-        Ok::<_, anyhow::Error>(map_search(&parse_json(&out, "search")?))
+    let q = |search: &'static str| async move {
+        let query = inbox_query(search);
+        let out = run("gh", &["api", "graphql", "-f", &format!("query={query}")], None).await?;
+        let v = parse_json(&out, "search")?;
+        Ok::<_, anyhow::Error>(map_search(&v["data"]["search"]["nodes"]))
     };
-    let (a, b) = tokio::join!(q("--author=@me"), q("--review-requested=@me"));
+    let (a, b) = tokio::join!(q("is:pr is:open author:@me"), q("is:pr is:open review-requested:@me"));
     let mut inbox = Inbox::default();
     match a {
         Ok(v) => inbox.authored = v,
@@ -488,10 +493,14 @@ mod tests {
     #[test]
     fn maps_search() {
         let v = json!([{"number": 1, "title": "t", "author": {"login": "a"}, "isDraft": false,
-            "updatedAt": "u", "url": "https://github.com/o/r/pull/1", "repository": {"nameWithOwner": "o/r"}}]);
+            "updatedAt": "u", "url": "https://github.com/o/r/pull/1", "repository": {"nameWithOwner": "o/r"},
+            "additions": 5, "deletions": 2, "changedFiles": 3}, {"number": 2}]);
         let m = map_search(&v);
         assert_eq!(m[0].repo, "o/r");
         assert_eq!(m[0].number, 1);
+        assert_eq!((m[0].additions, m[0].deletions, m[0].changed_files), (Some(5), Some(2), Some(3)));
+        assert_eq!(m[1].changed_files, None);
+        assert!(inbox_query("is:pr author:@me").contains("changedFiles"));
     }
 }
 

@@ -81,7 +81,7 @@ async fn main() -> Result<()> {
 
     let router = server::router(shared.clone(), addr.port());
     if let Some(u) = &args.url {
-        shared.open(u)?;
+        shared.open(u, false)?;
     }
     if !args.no_open {
         open_browser(&page);

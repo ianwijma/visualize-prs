@@ -6,7 +6,7 @@ use crate::url::{self, PrRef};
 use crate::{ai, analyze, noise, provider};
 use anyhow::{anyhow, bail, Result};
 use std::collections::{HashMap, HashSet};
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 use tokio::sync::{watch, Semaphore};
 use tokio::task::{Id, JoinHandle, JoinSet};
@@ -21,13 +21,126 @@ pub struct Opts {
     pub watch_interval: Duration,
 }
 
-#[derive(Default)]
-pub struct AppState {
+/// One analysed (or in-progress) PR, kept in memory for the lifetime of the process.
+pub struct Slot {
+    /// Unique and never reused: background tasks address their own slot by this id, so a task of a
+    /// discarded (refreshed) PR can never write into its replacement or into the active PR.
+    id: u64,
     pub state: State,
     started: Option<Instant>,
     finished_ms: Option<u64>,
-    pr_ref: Option<PrRef>,
+    pr_ref: PrRef,
     commit_cache: HashMap<String, CommitDetail>,
+    tasks: Tasks,
+    /// Last time this slot was made active (orders the session list, most recent first).
+    seq: u64,
+}
+
+impl Slot {
+    fn new(id: u64, r: PrRef) -> Slot {
+        Slot {
+            id,
+            state: State {
+                stage: Stage::Fetching,
+                progress: Progress { done: 0, total: 0, message: format!("Fetching {}", r.canonical_url()) },
+                ..State::default()
+            },
+            started: Some(Instant::now()),
+            finished_ms: None,
+            pr_ref: r,
+            commit_cache: HashMap::new(),
+            tasks: Tasks::default(),
+            seq: 0,
+        }
+    }
+
+    fn snapshot(&self, generation: u64) -> State {
+        let mut s = self.state.clone();
+        s.generation = generation;
+        s.stats.elapsed_ms = match (self.finished_ms, self.started) {
+            (Some(ms), _) => ms,
+            (None, Some(t)) => t.elapsed().as_millis() as u64,
+            _ => 0,
+        };
+        s
+    }
+
+    fn summary(&self, active: bool) -> SessionPr {
+        let pr = self.state.pr.as_ref();
+        let repo = self.pr_ref.repo_slug();
+        let number = self.pr_ref.number();
+        SessionPr {
+            url: self.pr_ref.canonical_url(),
+            title: pr.map(|p| p.title.clone()).filter(|t| !t.is_empty()).unwrap_or_else(|| format!("{repo}#{number}")),
+            number,
+            repo,
+            provider: self.pr_ref.provider().to_string(),
+            stage: self.state.stage,
+            review_status: self.state.review.status,
+            files: self.state.files.len() as u64,
+            additions: pr.map(|p| p.additions).unwrap_or(0),
+            deletions: pr.map(|p| p.deletions).unwrap_or(0),
+            active,
+        }
+    }
+}
+
+/// All PRs of this run plus which one the page is showing.
+#[derive(Default)]
+pub struct AppState {
+    slots: HashMap<String, Slot>,
+    active: Option<String>,
+    /// Client-visible generation: bumped on every switch (`/api/open`), so the page resets its view.
+    generation: u64,
+    next_id: u64,
+    next_seq: u64,
+}
+
+impl AppState {
+    fn slot_by_id(&mut self, id: u64) -> Option<&mut Slot> {
+        self.slots.values_mut().find(|s| s.id == id)
+    }
+
+    fn active_slot(&self) -> Option<&Slot> {
+        self.active.as_ref().and_then(|k| self.slots.get(k))
+    }
+
+    fn is_active(&self, id: u64) -> bool {
+        self.active_slot().is_some_and(|s| s.id == id)
+    }
+
+    /// Insert a fresh slot for `r` (callers remove any old one first).
+    fn new_slot(&mut self, r: &PrRef) -> u64 {
+        self.next_id += 1;
+        let id = self.next_id;
+        self.slots.insert(r.canonical_url(), Slot::new(id, r.clone()));
+        id
+    }
+
+    /// Make `key` the active PR and bump the generation. Aborts the previous watcher.
+    /// Returns whether the new slot needs its watcher (re)started.
+    fn activate(&mut self, key: &str) -> bool {
+        if self.active.as_deref() != Some(key) {
+            if let Some(old) = self.active.as_ref().and_then(|k| self.slots.get_mut(k)) {
+                if let Some(h) = old.tasks.watcher.take() {
+                    h.abort();
+                }
+            }
+        }
+        self.generation += 1;
+        self.next_seq += 1;
+        let seq = self.next_seq;
+        self.active = Some(key.to_string());
+        let slot = self.slots.get_mut(key).expect("slot exists");
+        slot.seq = seq;
+        slot.state.watch.is_some() && slot.tasks.watcher.as_ref().is_none_or(|h| h.is_finished())
+    }
+
+    fn session(&self) -> Vec<SessionPr> {
+        let mut v: Vec<&Slot> = self.slots.values().collect();
+        v.sort_by_key(|s| std::cmp::Reverse(s.seq));
+        v.into_iter().map(|s| s.summary(self.is_active(s.id))).collect()
+    }
 }
 
 #[derive(Default)]
@@ -37,11 +150,18 @@ struct Tasks {
     review: Option<JoinHandle<()>>,
 }
 
+impl Tasks {
+    fn abort_all(&mut self) {
+        for h in [self.pipeline.take(), self.watcher.take(), self.review.take()].into_iter().flatten() {
+            h.abort();
+        }
+    }
+}
+
 pub struct Shared {
     inner: RwLock<AppState>,
     tx: watch::Sender<u64>,
     pub opts: Opts,
-    tasks: Mutex<Tasks>,
 }
 
 pub fn now_iso() -> String {
@@ -65,126 +185,134 @@ pub fn now_iso() -> String {
 impl Shared {
     pub fn new(opts: Opts) -> Arc<Shared> {
         let (tx, _rx) = watch::channel(0u64);
-        Arc::new(Shared { inner: RwLock::new(AppState::default()), tx, opts, tasks: Mutex::new(Tasks::default()) })
+        Arc::new(Shared { inner: RwLock::new(AppState::default()), tx, opts })
     }
 
     pub fn subscribe(&self) -> watch::Receiver<u64> {
         self.tx.subscribe()
     }
 
+    /// The active PR's state (or an empty idle state before anything was opened).
     pub fn snapshot(&self) -> State {
         let g = self.inner.read().unwrap();
-        let mut s = g.state.clone();
-        s.stats.elapsed_ms = match (g.finished_ms, g.started) {
-            (Some(ms), _) => ms,
-            (None, Some(t)) => t.elapsed().as_millis() as u64,
-            _ => 0,
-        };
-        s
-    }
-
-    pub fn generation(&self) -> u64 {
-        self.inner.read().unwrap().state.generation
-    }
-
-    /// Apply `f` only if `gen` is still current. Returns whether it was applied.
-    fn update(&self, gen: u64, f: impl FnOnce(&mut State)) -> bool {
-        let mut g = self.inner.write().unwrap();
-        if g.state.generation != gen {
-            return false;
+        match g.active_slot() {
+            Some(s) => s.snapshot(g.generation),
+            None => State { generation: g.generation, ..State::default() },
         }
-        let before = g.state.stage;
-        f(&mut g.state);
-        let after = g.state.stage;
-        if matches!(after, Stage::Ready | Stage::Error) && g.finished_ms.is_none() {
-            g.finished_ms = g.started.map(|t| t.elapsed().as_millis() as u64);
+    }
+
+    /// Every PR analysed (or being analysed) in this run, most recently opened first.
+    pub fn session(&self) -> Vec<SessionPr> {
+        self.inner.read().unwrap().session()
+    }
+
+    /// Apply `f` to the slot `id` (active or not). Returns false if the slot was discarded.
+    fn update(&self, id: u64, f: impl FnOnce(&mut State)) -> bool {
+        let mut g = self.inner.write().unwrap();
+        let active = g.is_active(id);
+        let Some(slot) = g.slot_by_id(id) else {
+            return false;
+        };
+        let before = slot.state.stage;
+        f(&mut slot.state);
+        let after = slot.state.stage;
+        if matches!(after, Stage::Ready | Stage::Error) && slot.finished_ms.is_none() {
+            slot.finished_ms = slot.started.map(|t| t.elapsed().as_millis() as u64);
         }
         if before != after {
+            let st = &slot.state;
             let msg = match after {
-                Stage::Error => g.state.error.clone().unwrap_or_default(),
+                Stage::Error => st.error.clone().unwrap_or_default(),
                 Stage::Ready => {
-                    let s = &g.state.stats;
+                    let s = &st.stats;
                     format!(
                         "{} files, {} AI calls, ${:.3}, {:.1}s{}",
-                        g.state.files.len(),
+                        st.files.len(),
                         s.ai_calls,
                         s.cost_usd,
-                        g.finished_ms.unwrap_or(0) as f64 / 1000.0,
-                        g.state.error.as_ref().map(|e| format!(" (warning: {e})")).unwrap_or_default()
+                        slot.finished_ms.unwrap_or(0) as f64 / 1000.0,
+                        st.error.as_ref().map(|e| format!(" (warning: {e})")).unwrap_or_default()
                     )
                 }
-                _ => g.state.progress.message.clone(),
+                _ => st.progress.message.clone(),
             };
-            eprintln!("vpr: [{}] {}", after.as_str(), msg);
+            let tag = if active { String::new() } else { format!(" (background {})", slot.pr_ref.canonical_url()) };
+            eprintln!("vpr: [{}] {}{}", after.as_str(), msg, tag);
         }
         drop(g);
-        self.tx.send_modify(|v| *v += 1);
+        if active || before != after {
+            self.tx.send_modify(|v| *v += 1);
+        }
         true
     }
 
-    fn abort_tasks(&self) {
-        let mut t = self.tasks.lock().unwrap();
-        for h in [t.pipeline.take(), t.watcher.take(), t.review.take()].into_iter().flatten() {
-            h.abort();
-        }
-    }
-
+    /// Stop the watcher and everything in flight. Called on exit.
     pub fn shutdown(&self) {
-        self.abort_tasks();
+        let mut g = self.inner.write().unwrap();
+        for s in g.slots.values_mut() {
+            s.tasks.abort_all();
+        }
     }
 
-    /// Switch to another PR: bump generation, drop in-flight work, start from scratch.
-    /// The tasks lock is held across bump + abort + spawn + store so two concurrent opens cannot
-    /// interleave and leave an old pipeline running.
-    pub fn open(self: &Arc<Self>, url_str: &str) -> Result<u64> {
+    /// Switch to another PR. A PR already analysed (or still being analysed) in this run becomes active
+    /// instantly with its state intact; otherwise the pipeline starts. `refresh` discards the cached
+    /// state of that URL first and recomputes. The generation is bumped either way.
+    /// Work for other PRs keeps running in the background; only the active PR is watched.
+    pub fn open(self: &Arc<Self>, url_str: &str, refresh: bool) -> Result<u64> {
         let r = url::parse(url_str)?;
-        let mut t = self.tasks.lock().unwrap();
-        for h in [t.pipeline.take(), t.watcher.take(), t.review.take()].into_iter().flatten() {
-            h.abort();
+        let key = r.canonical_url();
+        let mut g = self.inner.write().unwrap();
+        if let Some(old) = g.slots.get(&key) {
+            // A fetch that failed outright has nothing worth keeping: retry instead of replaying the error.
+            let failed_early = old.state.stage == Stage::Error && old.state.pr.is_none();
+            if refresh || failed_early {
+                if let Some(mut old) = g.slots.remove(&key) {
+                    old.tasks.abort_all();
+                }
+            }
         }
-        let gen = {
-            let mut g = self.inner.write().unwrap();
-            let gen = g.state.generation + 1;
-            g.state = State {
-                stage: Stage::Fetching,
-                generation: gen,
-                progress: Progress { done: 0, total: 0, message: format!("Fetching {}", r.canonical_url()) },
-                ..State::default()
-            };
-            g.started = Some(Instant::now());
-            g.finished_ms = None;
-            g.pr_ref = Some(r.clone());
-            g.commit_cache.clear();
-            gen
-        };
-        eprintln!("vpr: [fetching] {}", r.canonical_url());
-        self.tx.send_modify(|v| *v += 1);
-        let me = self.clone();
-        t.pipeline = Some(tokio::spawn(async move { me.pipeline(gen, r).await }));
-        Ok(gen)
-    }
-
-    /// Store a task handle only if its generation is still current (else kill it).
-    fn store_task(&self, gen: u64, h: JoinHandle<()>, slot: impl FnOnce(&mut Tasks, JoinHandle<()>)) {
-        let mut t = self.tasks.lock().unwrap();
-        if self.generation() == gen {
-            slot(&mut t, h);
+        let sid;
+        if g.slots.contains_key(&key) {
+            let restart_watcher = g.activate(&key);
+            sid = g.generation;
+            if restart_watcher {
+                self.start_watcher_locked(&mut g, &key);
+            }
+            eprintln!("vpr: [switch] {key} (cached)");
         } else {
-            h.abort();
+            let id = g.new_slot(&r);
+            g.activate(&key);
+            sid = g.generation;
+            eprintln!("vpr: [fetching] {key}");
+            let me = self.clone();
+            let h = tokio::spawn(async move { me.pipeline(id, r).await });
+            g.slots.get_mut(&key).expect("slot exists").tasks.pipeline = Some(h);
+        }
+        drop(g);
+        self.tx.send_modify(|v| *v += 1);
+        Ok(sid)
+    }
+
+    /// Store a task handle only if its slot still exists (else kill it).
+    fn store_task(&self, id: u64, h: JoinHandle<()>, slot: impl FnOnce(&mut Tasks, JoinHandle<()>)) {
+        let mut g = self.inner.write().unwrap();
+        match g.slot_by_id(id) {
+            Some(s) => slot(&mut s.tasks, h),
+            None => h.abort(),
         }
     }
 
-    async fn pipeline(self: Arc<Self>, gen: u64, r: PrRef) {
-        if let Err(e) = self.run_pipeline(gen, &r).await {
+    async fn pipeline(self: Arc<Self>, sid: u64, r: PrRef) {
+        if let Err(e) = self.run_pipeline(sid, &r).await {
             let msg = format!("{e:#}");
-            self.update(gen, |s| {
+            self.update(sid, |s| {
                 s.stage = Stage::Error;
                 s.error = Some(msg);
             });
         }
     }
 
-    async fn run_pipeline(self: &Arc<Self>, gen: u64, r: &PrRef) -> Result<()> {
+    async fn run_pipeline(self: &Arc<Self>, sid: u64, r: &PrRef) -> Result<()> {
         // ---- fetching
         let fetched = provider::fetch(r).await?;
         let provider::Fetched { pr, mut files } = fetched;
@@ -208,7 +336,7 @@ impl Shared {
         let watch = Watch { head_sha: head.clone(), latest_head_sha: head.clone(), new_commits: vec![], checked_at: now_iso() };
         let (pr2, files2, pats2) = (pr.clone(), files.clone(), patterns.clone());
         let err0 = if warnings.is_empty() { None } else { Some(warnings.join("; ")) };
-        if !self.update(gen, move |s| {
+        if !self.update(sid, move |s| {
             s.pr = Some(pr2);
             s.files = files2;
             s.watch = Some(watch);
@@ -223,7 +351,7 @@ impl Shared {
         }) {
             return Ok(());
         }
-        self.start_watcher(gen, r.clone());
+        self.start_watcher(sid);
 
         let sem = Arc::new(Semaphore::new(self.opts.concurrency.max(1)));
         // Everything that must not delay the graph runs here and updates the state itself.
@@ -236,7 +364,7 @@ impl Shared {
             side.spawn(async move {
                 match provider::since_review(&r2, &head2, &paths).await {
                     Ok(Some(sr)) => {
-                        me.update(gen, |s| s.since_review = Some(sr));
+                        me.update(sid, |s| s.since_review = Some(sr));
                     }
                     Ok(None) => {}
                     Err(e) => eprintln!("vpr: since-review unavailable: {e:#}"),
@@ -252,7 +380,7 @@ impl Shared {
                 let _permit = sem2.acquire_owned().await.ok();
                 match ai::pattern_label(&model, &pr2, &p2, std::slice::from_ref(&ex)).await {
                     Ok((label, call)) => {
-                        me.update(gen, |s| {
+                        me.update(sid, |s| {
                             s.stats.ai_calls += 1;
                             s.stats.cost_usd += call.cost;
                             if let Some(p) = s.patterns.iter_mut().find(|p| p.id == p2.id) {
@@ -303,9 +431,9 @@ impl Shared {
             if !sonnet_started && (haiku.is_empty() || (ready_enough && haiku_started.elapsed() >= SONNET_EARLY_AFTER)) {
                 sonnet_started = true;
                 eprintln!("vpr: [timing] sonnet stage starts at {:.1}s ({ai_done}/{ai_total} haiku files done)", t_start.elapsed().as_secs_f64());
-                let Some((pr_now, files_now)) = self.snapshot_for(gen) else { return Ok(()) };
+                let Some((pr_now, files_now)) = self.snapshot_for(sid) else { return Ok(()) };
                 let pending = files_now.iter().filter(|f| f.analysis.is_none()).count();
-                if !self.update(gen, |s| {
+                if !self.update(sid, |s| {
                     s.stage = Stage::Relating;
                     s.progress = Progress {
                         done: 0,
@@ -336,7 +464,7 @@ impl Shared {
                     side.spawn(async move {
                         match ai::description_check(&model, &pr_now, &files_now).await {
                             Ok(Some((dc, call))) => {
-                                me.update(gen, |s| {
+                                me.update(sid, |s| {
                                     s.stats.ai_calls += 1;
                                     s.stats.cost_usd += call.cost;
                                     s.description_check = Some(dc);
@@ -366,7 +494,7 @@ impl Shared {
             if graph_shown && haiku.is_empty() && !ready {
                 ready = true;
                 let err = if warnings.is_empty() { None } else { Some(warnings.join("; ")) };
-                if !self.update(gen, move |s| {
+                if !self.update(sid, move |s| {
                     s.stage = Stage::Ready;
                     s.error = err;
                     s.progress = Progress { done: 1, total: 1, message: "Ready".into() };
@@ -375,7 +503,7 @@ impl Shared {
                     return Ok(());
                 }
                 if self.opts.auto_opus {
-                    let _ = self.start_review();
+                    let _ = self.start_review_for(sid);
                 }
             }
             if sonnet_started && haiku.is_empty() && side.is_empty() {
@@ -399,7 +527,7 @@ impl Shared {
                             ai_done += n;
                             failed += n;
                             let (d, graph) = (done, graph_shown);
-                            if !self.update(gen, |s| s.progress = haiku_progress(s.stage, graph, d, total)) {
+                            if !self.update(sid, |s| s.progress = haiku_progress(s.stage, graph, d, total)) {
                                 return Ok(());
                             }
                             continue;
@@ -413,7 +541,7 @@ impl Shared {
                     }
                     let analyses = out.analyses;
                     let (calls, cost, d, graph) = (out.calls, out.cost, done, graph_shown);
-                    if !self.update(gen, |s| {
+                    if !self.update(sid, |s| {
                         for (i, a) in analyses {
                             if let Some(f) = s.files.get_mut(i) {
                                 f.analysis = Some(a);
@@ -435,7 +563,7 @@ impl Shared {
                             Ok((g, call)) => {
                                 if let Some(c) = call {
                                     eprintln!("vpr: [timing] sonnet call {:.1}s (cli-reported), {:.1}s since start", c.duration_ms as f64 / 1000.0, t_start.elapsed().as_secs_f64());
-                                    self.update(gen, |s| {
+                                    self.update(sid, |s| {
                                         s.stats.ai_calls += 1;
                                         s.stats.cost_usd += c.cost;
                                     });
@@ -449,7 +577,7 @@ impl Shared {
                         };
                         graph_shown = true;
                         let err = if warnings.is_empty() { None } else { Some(warnings.join("; ")) };
-                        if !self.update(gen, move |s| {
+                        if !self.update(sid, move |s| {
                             s.graph = Some(graph);
                             s.error = err;
                             refresh_untested(s);
@@ -464,26 +592,27 @@ impl Shared {
         Ok(())
     }
 
-    /// PR + files of the current generation (None if the generation moved on).
-    fn snapshot_for(&self, gen: u64) -> Option<(Pr, Vec<FileDiff>)> {
-        let g = self.inner.read().unwrap();
-        if g.state.generation != gen {
-            return None;
-        }
-        Some((g.state.pr.clone()?, g.state.files.clone()))
+    /// PR + files of slot `id` (None if it was discarded).
+    fn snapshot_for(&self, id: u64) -> Option<(Pr, Vec<FileDiff>)> {
+        let mut g = self.inner.write().unwrap();
+        let s = g.slot_by_id(id)?;
+        Some((s.state.pr.clone()?, s.state.files.clone()))
     }
 
     /// Answer a question about the loaded PR (Haiku for a hunk, Sonnet otherwise).
     pub async fn ask(self: &Arc<Self>, req: ai::AskReq) -> Result<ai::AskAnswer, ai::AskError> {
-        let (gen, pr, graph, files) = {
+        let (sid, pr, graph, files) = {
             let g = self.inner.read().unwrap();
-            let Some(pr) = g.state.pr.clone() else {
+            let Some(slot) = g.active_slot() else {
                 return Err(ai::AskError::Bad("no PR is loaded yet".into()));
             };
-            (g.state.generation, pr, g.state.graph.clone(), g.state.files.clone())
+            let Some(pr) = slot.state.pr.clone() else {
+                return Err(ai::AskError::Bad("no PR is loaded yet".into()));
+            };
+            (slot.id, pr, slot.state.graph.clone(), slot.state.files.clone())
         };
         let (ans, call) = ai::ask(&self.opts.haiku_model, &self.opts.sonnet_model, &pr, graph.as_ref(), &files, &req).await?;
-        self.update(gen, |s| {
+        self.update(sid, |s| {
             s.stats.ai_calls += 1;
             s.stats.cost_usd += call.cost;
         });
@@ -492,24 +621,36 @@ impl Shared {
 
     // ------------------------------------------------------------ Opus review
 
-    /// Start the Opus review. Idempotent while running.
+    /// Start the Opus review of the active PR. Idempotent while running.
     pub fn start_review(self: &Arc<Self>) -> Result<(), String> {
-        let (gen, pr, graph, files) = {
+        let id = self.inner.read().unwrap().active_slot().map(|s| s.id);
+        match id {
+            Some(id) => self.start_review_for(id),
+            None => Err("the PR analysis is not ready yet".into()),
+        }
+    }
+
+    /// Start the Opus review for slot `id` (which need not be the active one).
+    fn start_review_for(self: &Arc<Self>, id: u64) -> Result<(), String> {
+        let (sid, pr, graph, files) = {
             let mut g = self.inner.write().unwrap();
-            if g.state.review.status == ReviewStatus::Running {
-                return Ok(());
-            }
-            let (Some(pr), Some(graph)) = (g.state.pr.clone(), g.state.graph.clone()) else {
+            let Some(slot) = g.slot_by_id(id) else {
                 return Err("the PR analysis is not ready yet".into());
             };
-            if g.state.stage != Stage::Ready {
+            if slot.state.review.status == ReviewStatus::Running {
+                return Ok(());
+            }
+            let (Some(pr), Some(graph)) = (slot.state.pr.clone(), slot.state.graph.clone()) else {
+                return Err("the PR analysis is not ready yet".into());
+            };
+            if slot.state.stage != Stage::Ready {
                 return Err("the PR analysis is not ready yet".into());
             }
-            if g.state.files.is_empty() {
+            if slot.state.files.is_empty() {
                 return Err("this PR has no changed files to review (the diff came back empty)".into());
             }
-            g.state.review = Review { status: ReviewStatus::Running, error: None, result: None };
-            (g.state.generation, pr, graph, g.state.files.clone())
+            slot.state.review = Review { status: ReviewStatus::Running, error: None, result: None };
+            (slot.id, pr, graph, slot.state.files.clone())
         };
         self.tx.send_modify(|v| *v += 1);
         eprintln!("vpr: [review] Opus review started");
@@ -520,7 +661,7 @@ impl Shared {
             match ai::opus(&model, &pr, &graph, &files).await {
                 Ok((result, call)) => {
                     let n = result.findings.len();
-                    me.update(gen, |s| {
+                    me.update(sid, |s| {
                         s.stats.ai_calls += 1;
                         s.stats.cost_usd += call.cost;
                         s.review = Review { status: ReviewStatus::Done, error: None, result: Some(result) };
@@ -530,11 +671,11 @@ impl Shared {
                 Err(e) => {
                     let msg = format!("{e:#}");
                     eprintln!("vpr: [review] failed: {msg}");
-                    me.update(gen, |s| s.review = Review { status: ReviewStatus::Error, error: Some(msg), result: None });
+                    me.update(sid, |s| s.review = Review { status: ReviewStatus::Error, error: Some(msg), result: None });
                 }
             }
         });
-        self.store_task(gen, h, |t, h| t.review = Some(h));
+        self.store_task(sid, h, |t, h| t.review = Some(h));
         Ok(())
     }
 
@@ -545,31 +686,32 @@ impl Shared {
             bail!("invalid commit sha");
         }
         let sha = sha.to_ascii_lowercase();
-        let (gen, r, full) = {
+        let (sid, r, full) = {
             let g = self.inner.read().unwrap();
-            let r = g.pr_ref.clone().ok_or_else(|| anyhow!("no PR is loaded"))?;
-            let known = g
+            let slot = g.active_slot().ok_or_else(|| anyhow!("no PR is loaded"))?;
+            let known = slot
                 .state
                 .pr
                 .iter()
                 .flat_map(|p| p.commits_list.iter())
-                .chain(g.state.watch.iter().flat_map(|w| w.new_commits.iter()))
+                .chain(slot.state.watch.iter().flat_map(|w| w.new_commits.iter()))
                 .find(|c| c.sha.to_ascii_lowercase().starts_with(&sha))
                 .map(|c| c.sha.clone());
             let full = known.unwrap_or(sha.clone());
-            if let Some(d) = g.commit_cache.get(&full) {
+            if let Some(d) = slot.commit_cache.get(&full) {
                 return Ok(d.clone());
             }
-            (g.state.generation, r, full)
+            (slot.id, slot.pr_ref.clone(), full)
         };
         let mut detail = provider::fetch_commit(&r, &full).await?;
         noise::annotate_noise(&mut detail.files);
         let paths: Vec<String> = detail.files.iter().map(|f| f.path.clone()).collect();
         let d2 = detail.clone();
         let mut g = self.inner.write().unwrap();
-        if g.state.generation == gen {
-            g.commit_cache.insert(full.clone(), d2);
-            let st = &mut g.state;
+        let active = g.is_active(sid);
+        if let Some(slot) = g.slot_by_id(sid) {
+            slot.commit_cache.insert(full.clone(), d2);
+            let st = &mut slot.state;
             let in_pr = st.pr.iter_mut().flat_map(|p| p.commits_list.iter_mut());
             let in_new = st.watch.iter_mut().flat_map(|w| w.new_commits.iter_mut());
             for c in in_pr.chain(in_new) {
@@ -578,38 +720,53 @@ impl Shared {
                 }
             }
             drop(g);
-            self.tx.send_modify(|v| *v += 1);
+            if active {
+                self.tx.send_modify(|v| *v += 1);
+            }
         }
         Ok(detail)
     }
 
     // ------------------------------------------------------------ new-commit watch
 
-    fn start_watcher(self: &Arc<Self>, gen: u64, r: PrRef) {
-        let me = self.clone();
-        let interval = self.opts.watch_interval;
-        let h = tokio::spawn(async move {
-            loop {
-                tokio::time::sleep(interval).await;
-                if me.generation() != gen {
-                    return;
-                }
-                me.watch_once(gen, &r).await;
-            }
-        });
-        self.store_task(gen, h, |t, h| t.watcher = Some(h));
+    /// Start the head watcher for slot `id`, only if it is the active PR.
+    fn start_watcher(self: &Arc<Self>, id: u64) {
+        let mut g = self.inner.write().unwrap();
+        let key = match g.active_slot() {
+            Some(s) if s.id == id => s.pr_ref.canonical_url(),
+            _ => return,
+        };
+        self.start_watcher_locked(&mut g, &key);
     }
 
-    async fn watch_once(&self, gen: u64, r: &PrRef) {
+    fn start_watcher_locked(self: &Arc<Self>, g: &mut AppState, key: &str) {
+        let Some(slot) = g.slots.get_mut(key) else { return };
+        if let Some(h) = slot.tasks.watcher.take() {
+            h.abort();
+        }
+        let (me, id, r) = (self.clone(), slot.id, slot.pr_ref.clone());
+        let interval = self.opts.watch_interval;
+        slot.tasks.watcher = Some(tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(interval).await;
+                if !me.inner.read().unwrap().is_active(id) {
+                    return;
+                }
+                me.watch_once(id, &r).await;
+            }
+        }));
+    }
+
+    async fn watch_once(&self, sid: u64, r: &PrRef) {
         let known = {
-            let g = self.inner.read().unwrap();
-            match &g.state.watch {
+            let mut g = self.inner.write().unwrap();
+            match g.slot_by_id(sid).and_then(|s| s.state.watch.as_ref()) {
                 Some(w) => w.head_sha.clone(),
                 None => return,
             }
         };
         let Ok(hc) = provider::check_head(r, &known).await else { return };
-        self.update(gen, |s| {
+        self.update(sid, |s| {
             let analyzed: HashSet<String> =
                 s.pr.iter().flat_map(|p| p.commits_list.iter()).map(|c| c.sha.clone()).collect();
             if let Some(w) = s.watch.as_mut() {
@@ -797,6 +954,90 @@ mod tests {
         let hc = provider::HeadCheck { head_sha: "aaaaaaa1".into(), commits: vec![c("aaaaaaa1")] };
         apply_head_check(&mut w, &analyzed, hc, "t3".into());
         assert_eq!(w.new_commits.len(), 1);
+    }
+
+    fn test_shared() -> Arc<Shared> {
+        Shared::new(Opts {
+            concurrency: 1,
+            haiku_model: "h".into(),
+            sonnet_model: "s".into(),
+            opus_model: "o".into(),
+            auto_opus: false,
+            watch_interval: Duration::from_secs(60),
+        })
+    }
+
+    fn gh(n: u64) -> PrRef {
+        PrRef::GitHub { owner: "o".into(), repo: "r".into(), number: n }
+    }
+
+    /// Create + activate a slot the way `open` does, without spawning a pipeline.
+    fn add(sh: &Shared, n: u64) -> u64 {
+        let mut g = sh.inner.write().unwrap();
+        let id = g.new_slot(&gh(n));
+        g.activate(&gh(n).canonical_url());
+        id
+    }
+
+    #[test]
+    fn session_switch_keeps_cached_state_and_bumps_generation() {
+        let sh = test_shared();
+        let a = add(&sh, 1);
+        assert!(sh.update(a, |s| {
+            s.stage = Stage::Ready;
+            s.stats.cost_usd = 0.5;
+        }));
+        let g1 = sh.snapshot().generation;
+        let _b = add(&sh, 2);
+        let snap = sh.snapshot();
+        assert_eq!(snap.stage, Stage::Fetching);
+        assert!(snap.generation > g1);
+        // switch back to A: instantly Ready with the same stats, generation bumped again
+        {
+            let mut g = sh.inner.write().unwrap();
+            g.activate(&gh(1).canonical_url());
+        }
+        let back = sh.snapshot();
+        assert_eq!(back.stage, Stage::Ready);
+        assert_eq!(back.stats.cost_usd, 0.5);
+        assert!(back.generation > snap.generation);
+        let sess = sh.session();
+        assert_eq!(sess.len(), 2);
+        assert_eq!(sess[0].number, 1); // most recently opened first
+        assert!(sess[0].active && !sess[1].active);
+    }
+
+    #[test]
+    fn background_tasks_write_to_their_own_slot() {
+        let sh = test_shared();
+        let a = add(&sh, 1);
+        let b = add(&sh, 2); // B is active
+        assert!(sh.update(a, |s| s.stage = Stage::Ready));
+        assert_eq!(sh.snapshot().stage, Stage::Fetching); // active (B) untouched
+        assert!(sh.update(b, |s| s.error = Some("x".into())));
+        let sess = sh.session();
+        let sa = sess.iter().find(|s| s.number == 1).unwrap();
+        let sb = sess.iter().find(|s| s.number == 2).unwrap();
+        assert_eq!(sa.stage, Stage::Ready);
+        assert_eq!(sb.stage, Stage::Fetching);
+        assert!(!sh.update(999, |_| {}));
+    }
+
+    #[test]
+    fn refresh_discards_old_slot_and_its_tasks_cannot_write() {
+        let sh = test_shared();
+        let a = add(&sh, 1);
+        sh.update(a, |s| s.stage = Stage::Ready);
+        {
+            let mut g = sh.inner.write().unwrap();
+            g.slots.remove(&gh(1).canonical_url());
+        }
+        let a2 = add(&sh, 1);
+        assert_ne!(a, a2);
+        assert!(!sh.update(a, |s| s.stage = Stage::Error)); // stale task: dropped
+        assert_eq!(sh.snapshot().stage, Stage::Fetching);
+        assert!(sh.update(a2, |s| s.stage = Stage::Categorizing));
+        assert_eq!(sh.session().len(), 1);
     }
 
     #[test]

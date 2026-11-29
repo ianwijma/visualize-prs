@@ -358,6 +358,8 @@ pub struct InboxPr {
     pub additions: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub deletions: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub changed_files: Option<u64>,
 }
 
 #[derive(Serialize, Clone, Debug, Default)]
@@ -365,4 +367,21 @@ pub struct Inbox {
     pub authored: Vec<InboxPr>,
     pub review_requested: Vec<InboxPr>,
     pub errors: Vec<String>,
+}
+
+/// One PR kept in the in-memory session (`GET /api/session`).
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub struct SessionPr {
+    pub url: String,
+    pub title: String,
+    pub number: u64,
+    pub repo: String,
+    pub provider: String,
+    pub stage: Stage,
+    pub review_status: ReviewStatus,
+    pub files: u64,
+    pub additions: u64,
+    pub deletions: u64,
+    /// Whether this is the PR the page is currently showing.
+    pub active: bool,
 }
