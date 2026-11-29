@@ -5,7 +5,7 @@
 /* ------------------------------------------------------------------ helpers */
 const $ = (id) => document.getElementById(id);
 const qs = new URLSearchParams(location.search);
-const MOCK = qs.get('mock'); // '1' | 'progress' | 'watch' | 'idle' | null
+const MOCK = qs.get('mock'); // '1' | 'big' | 'real' | 'progress' | 'watch' | 'idle' | null
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const basename = (p) => p.split('/').pop();
 const dirname = (p) => (p.includes('/') ? p.slice(0, p.lastIndexOf('/')) : '');
@@ -89,7 +89,7 @@ function resetUi() {
   Object.assign(ui, {
     sel: { type: 'pr' }, tab: 'overview', focus: null, diff: null, search: '', commit: null,
     collapseDefault: null, override: new Map(), dismissed: new Set(), review_pending: false,
-    drawer: false, panelTop: true, diffLimit: 3000, watchDismissed: null, searchIdx: 0,
+    drawer: false, panelTop: true, diffLimit: 3000, watchDismissed: null, searchIdx: 0, viewed: new Set(), // viewed: in memory only, by design (no storage)
   });
   const s = $('search'); if (s) s.value = '';
 }
@@ -105,7 +105,7 @@ async function jget(url) {
   return r.json();
 }
 async function mockBase() {
-  if (!mock.base) mock.base = await jget(mock.mode === 'big' ? '/assets/dev/sample-state-big.json' : '/assets/dev/sample-state.json');
+  if (!mock.base) mock.base = await jget(mock.mode === 'big' ? '/assets/dev/sample-state-big.json' : mock.mode === 'real' ? '/assets/dev/real-state.json' : '/assets/dev/sample-state.json');
   return mock.base;
 }
 async function mockState() {
@@ -229,6 +229,12 @@ function model() {
   const byPath = new Map(files.map((f) => [f.path, f]));
   const graph = S.graph;
   let groups = [], provisional = false;
+  const res = S.review && S.review.result;
+  const findings = new Map();
+  if (res && Array.isArray(res.findings)) res.findings.forEach((f, i) => { f._i = i; f._k = f.path + '|' + f.line + '|' + f.title; if (!findings.has(f.path)) findings.set(f.path, []); findings.get(f.path).push(f); });
+  const RK = { high: 0, medium: 1, low: 2, none: 3 };
+  const prio = (p) => { const f = byPath.get(p); return [RK[(f.analysis && f.analysis.risk) || 'none'], -((findings.get(p) || []).length), -((f.additions || 0) + (f.deletions || 0))]; };
+  const byPrio = (a, b) => { const x = prio(a), y = prio(b); return x[0] - y[0] || x[1] - y[1] || x[2] - y[2] || a.localeCompare(b); };
   if (graph && Array.isArray(graph.groups) && graph.groups.length) {
     const order = graph.review_order || [];
     const gs = graph.groups.slice().sort((a, b) => {
@@ -245,15 +251,13 @@ function model() {
     for (const f of files) { const k = (f.analysis && f.analysis.category) || topDir(f.path); if (!mp.has(k)) mp.set(k, []); mp.get(k).push(f.path); }
     groups = [...mp.entries()].sort((a, b) => b[1].length - a[1].length || a[0].localeCompare(b[0])).map(([k, fl]) => ({ id: 'p:' + k, title: k, summary: '', files: fl }));
   }
+  groups.forEach((g) => g.files.sort(byPrio));
   const fileGroup = new Map();
   groups.forEach((g, i) => { g.n = i + 1; g.add = 0; g.del = 0; g.risk = { low: 0, medium: 0, high: 0, none: 0 }; g.files.forEach((p) => { fileGroup.set(p, g); const f = byPath.get(p); g.add += f.additions || 0; g.del += f.deletions || 0; g.risk[(f.analysis && f.analysis.risk) || 'none']++; }); });
   const rels = ((graph && graph.relationships) || []).filter((r) => byPath.has(r.from) && byPath.has(r.to) && r.from !== r.to);
   const relOut = new Map(), relIn = new Map();
   rels.forEach((r) => { (relOut.get(r.from) || relOut.set(r.from, []).get(r.from)).push(r); (relIn.get(r.to) || relIn.set(r.to, []).get(r.to)).push(r); });
   const order = groups.flatMap((g) => g.files);
-  const res = S.review && S.review.result;
-  const findings = new Map();
-  if (res && Array.isArray(res.findings)) res.findings.forEach((f, i) => { f._i = i; f._k = f.path + '|' + f.line + '|' + f.title; if (!findings.has(f.path)) findings.set(f.path, []); findings.get(f.path).push(f); });
   const m = { files, byPath, groups, provisional, fileGroup, rels, relOut, relIn, order, findings, groupById: new Map(groups.map((g) => [g.id, g])) };
   modelCache = { sig: S._sig, m };
   return m;
@@ -264,8 +268,13 @@ const fRisk = (f) => (f.analysis && f.analysis.risk) || 'none';
 const openFindings = (m, path) => (m.findings.get(path) || []).filter((f) => !ui.dismissed.has(f._k));
 function isCollapsed(m, gid) {
   if (ui.override.has(gid)) return ui.override.get(gid);
-  const d = ui.collapseDefault === null ? m.files.length > 60 : ui.collapseDefault;
-  return d;
+  if (ui.collapseDefault !== null) return ui.collapseDefault;
+  const n = m.files.length;
+  if (m.provisional || n <= 30) return n > 60;
+  // large PR: only groups that need attention start expanded
+  const g = m.groupById.get(gid);
+  if (!g) return true;
+  return !g.files.some((p) => { const f = m.byPath.get(p); const r = fRisk(f); return r === 'high' || r === 'medium' || m.findings.has(p); });
 }
 function allCommits() {
   const l = (S.pr && S.pr.commits_list) || [];
@@ -289,7 +298,7 @@ function ensureCommit(sha) {
 
 /* ------------------------------------------------------------------ graph */
 let cy = null, curKey = '', userMoved = false, lastLayoutAt = 0, pendingTimer = null, curFocus = null;
-let tipEl = null;
+let tipEl = null, hoverPath = null;
 
 function buildStyle() {
   const text = cv('--text'), bg = cv('--bg-canvas'), border = cv('--border'), accent = cv('--accent'), warn = cv('--warn'), danger = cv('--danger');
@@ -297,18 +306,32 @@ function buildStyle() {
   return [
     { selector: 'node', style: { label: 'data(label)', color: text, 'font-family': sans, 'font-size': 11, 'text-valign': 'bottom', 'text-halign': 'center', 'text-margin-y': 5, 'text-wrap': 'ellipsis', 'text-max-width': 'data(tw)', 'background-color': 'data(col)', shape: 'data(shape)', width: 'data(sz)', height: 'data(sz)', 'border-width': 0, 'text-outline-color': bg, 'text-outline-width': 2.5, 'min-zoomed-font-size': 'data(mz)', 'overlay-opacity': 0, 'transition-property': 'opacity', 'transition-duration': '0.15s' } },
     { selector: 'node[type="root"]', style: { 'text-valign': 'center', 'text-margin-y': 0, color: '#fff', 'font-weight': 700, 'font-size': 14, 'text-outline-width': 0, 'border-width': 4, 'border-color': cv('--bg-elev'), 'min-zoomed-font-size': 0 } },
-    { selector: 'node[type="group"]', style: { 'font-size': 13, 'font-weight': 700, 'text-wrap': 'wrap', 'text-max-width': 170, 'text-background-color': bg, 'text-background-opacity': 0.72, 'text-background-padding': 3, 'text-background-shape': 'roundrectangle', 'text-outline-width': 0, 'text-margin-y': 7, 'border-width': 4, 'border-color': 'data(bcol)', 'min-zoomed-font-size': 0 } },
-    { selector: 'node[type="group"].collapsed', style: { 'border-style': 'dashed', 'background-opacity': 0.55 } },
-    { selector: 'node[type="file"]', style: { 'border-width': 1.5, 'border-color': bg } },
+    // group: neutral disc + pie of the risk mix of its files
+    { selector: 'node[type="group"]', style: { 'font-size': 13, 'font-weight': 700, 'text-wrap': 'wrap', 'text-max-width': 170, 'text-background-color': bg, 'text-background-opacity': 0.72, 'text-background-padding': 3, 'text-background-shape': 'roundrectangle', 'text-outline-width': 0, 'text-margin-y': 7, 'border-width': 3, 'border-color': cv('--text-faint'), 'min-zoomed-font-size': 0,
+      'pie-size': '100%', 'pie-1-background-color': cv('--risk-high'), 'pie-1-background-size': 'data(ph)', 'pie-2-background-color': cv('--risk-medium'), 'pie-2-background-size': 'data(pm)', 'pie-3-background-color': cv('--risk-low'), 'pie-3-background-size': 'data(pl)', 'pie-4-background-color': cv('--risk-none'), 'pie-4-background-size': 'data(pn)' } },
+    { selector: 'node[type="group"].collapsed', style: { 'border-style': 'dashed', 'border-width': 3.5 } },
+    { selector: 'node[type="file"], node[type="ghost"]', style: { 'border-width': 1.5, 'border-color': bg } },
+    // high-risk files are the loudest things on the map
+    { selector: 'node[type="file"][prio > 0]', style: { 'font-weight': 700, 'text-outline-width': 3 } },
+    { selector: 'node[type="file"][risk="medium"]', style: { 'font-size': 13 } },
+    { selector: 'node[type="file"][risk="high"]', style: { 'font-size': 15, 'border-width': 3, 'border-color': text } },
+    { selector: 'node[type="ghost"]', style: { opacity: 0.75, 'border-style': 'dashed', 'border-width': 1.5, 'border-color': text, 'text-wrap': 'ellipsis', 'font-size': 11, 'text-opacity': 1 } },
+    { selector: 'node[type="file"].fl', style: { 'text-wrap': 'wrap', 'font-size': 11.5, 'line-height': 1.15, 'text-valign': 'bottom' } },
     { selector: 'node[type="badge"]', style: { events: 'no', label: 'data(label)', 'text-valign': 'center', 'text-margin-y': 0, color: '#fff', 'font-size': 9, 'font-weight': 800, 'text-outline-width': 0, 'min-zoomed-font-size': 0, 'border-width': 1.5, 'border-color': bg, 'z-index': 50 } },
+    { selector: 'node[type="file"].hasfind', style: { 'border-width': 4, 'border-color': danger } },
     { selector: 'edge', style: { 'curve-style': 'straight', width: 1.2, 'line-color': border, opacity: 0.7, events: 'no' } },
     { selector: 'edge.tree', style: { width: 1.3 } },
     { selector: 'edge.top', style: { width: 2.4, 'line-color': cv('--text-faint'), opacity: 0.5 } },
-    { selector: 'edge.rel', style: { 'curve-style': 'bezier', 'control-point-step-size': 36, 'line-style': 'dashed', 'line-dash-pattern': [7, 4], 'line-color': 'data(col)', 'target-arrow-color': 'data(col)', 'target-arrow-shape': 'triangle', 'arrow-scale': 0.85, width: 1.8, opacity: 0.7, 'z-index': 5, events: 'yes', 'loop-direction': '-45deg' } },
+    { selector: 'edge.rel', style: { display: 'none', 'curve-style': 'bezier', 'control-point-step-size': 36, 'line-style': 'dashed', 'line-dash-pattern': [7, 4], 'line-color': 'data(col)', 'target-arrow-color': 'data(col)', 'target-arrow-shape': 'triangle', 'arrow-scale': 0.85, width: 1.8, opacity: 0.8, 'z-index': 5, events: 'yes', 'loop-direction': '-45deg' } },
+    { selector: 'edge.rel.show', style: { display: 'element' } },
+    { selector: 'edge.rel[kind="related"]', style: { 'line-style': 'dotted', width: 2.4 } },
+    { selector: 'edge.agg', style: { 'curve-style': 'unbundled-bezier', 'control-point-distances': 'data(cd)', 'control-point-weights': 0.5, 'line-style': 'solid', 'line-color': cv('--text-faint'), width: 'data(w)', opacity: 0.45, 'z-index': 4, events: 'yes', label: 'data(label)', 'font-size': 13, 'font-weight': 700, color: text, 'text-background-color': bg, 'text-background-opacity': 0.9, 'text-background-padding': 2, 'text-background-shape': 'roundrectangle', 'min-zoomed-font-size': 0 } },
+    { selector: 'edge.agg.hl', style: { opacity: 0.95, 'line-color': accent, 'z-index': 40 } },
     { selector: 'edge.rel.hl', style: { width: 3, opacity: 1, 'z-index': 40 } },
+    { selector: 'node.viewed', style: { opacity: 0.42 } },
     { selector: '.dim', style: { opacity: 0.12 } },
     { selector: 'edge.faded', style: { opacity: 0.07 } },
-    { selector: 'node.sel', style: { 'border-width': 4, 'border-color': text, 'border-opacity': 1, 'min-zoomed-font-size': 0, 'z-index': 60, 'font-weight': 700 } },
+    { selector: 'node.sel', style: { 'border-width': 6, 'border-color': accent, 'border-opacity': 1, 'underlay-color': accent, 'underlay-padding': 6, 'underlay-opacity': 0.35, 'underlay-shape': 'ellipse', 'min-zoomed-font-size': 0, 'z-index': 60, 'font-weight': 700, opacity: 1 } },
     { selector: 'node[type="file"].nb', style: { 'min-zoomed-font-size': 0, 'text-max-width': 150 } },
     { selector: 'node[type="file"].hover, node[type="file"].match', style: { 'min-zoomed-font-size': 0, 'text-max-width': 260, 'font-weight': 700, 'z-index': 70 } },
     { selector: 'node[type="file"].match', style: { 'border-width': 3.5, 'border-color': warn } },
@@ -324,38 +347,43 @@ function initCy() {
   ['wheel', 'pointerdown'].forEach((ev) => cont.addEventListener(ev, () => { userMoved = true; }, { passive: true }));
   cy.on('tap', 'node', (e) => {
     const d = e.target.data();
-    if (d.type === 'file' || d.type === 'badge') selectFile(d.path, true);
+    if (d.type === 'file' || d.type === 'badge' || d.type === 'ghost') selectFile(d.path, true);
     else if (d.type === 'group') selectGroup(d.gid, true);
     else if (d.type === 'root') selectPr();
   });
   cy.on('dbltap', 'node', (e) => {
     const d = e.target.data();
-    if (d.type === 'file' || d.type === 'badge') openDiff(d.path);
+    if (d.type === 'file' || d.type === 'badge' || d.type === 'ghost') openDiff(d.path);
     else if (d.type === 'group') diveGroup(d.gid);
   });
   cy.on('tap', (e) => { if (e.target === cy) selectPr(); });
   cy.on('mouseover', 'node', (e) => {
     const n = e.target, d = n.data();
     if (d.type === 'file') n.addClass('hover');
-    if (d.type === 'file' || d.type === 'group' || d.type === 'root') showTip(e, d);
+    if (d.type === 'file' || d.type === 'ghost') { hoverPath = d.path; updateRelVisibility(); }
+    if (d.type === 'file' || d.type === 'ghost' || d.type === 'group' || d.type === 'root') showTip(e, d);
     $('cy').style.cursor = 'pointer';
   });
-  cy.on('mouseout', 'node', (e) => { e.target.removeClass('hover'); hideTip(); $('cy').style.cursor = ''; });
+  cy.on('mouseout', 'node', (e) => { e.target.removeClass('hover'); if (hoverPath) { hoverPath = null; updateRelVisibility(); } hideTip(); $('cy').style.cursor = ''; });
+  cy.on('mouseover', 'edge.agg', (e) => { e.target.addClass('hl'); showTip(e, { type: 'agg', ...e.target.data() }); });
+  cy.on('mouseout', 'edge.agg', (e) => { e.target.removeClass('hl'); hideTip(); });
   cy.on('mouseover', 'edge.rel', (e) => { e.target.addClass('hl'); showTip(e, { type: 'rel', kind: e.target.data('kind'), reason: e.target.data('reason'), from: e.target.data('from'), to: e.target.data('to') }); });
   cy.on('mouseout', 'edge.rel', (e) => { e.target.removeClass('hl'); hideTip(); applyHighlight(); });
   cy.on('mousemove', (e) => { if (!tipEl.hidden) posTip(e); });
   cy.on('pan zoom', hideTip);
+  cy.on('zoom', scaleBadges);
 }
 function showTip(e, d) {
   const m = model();
   let h = '';
-  if (d.type === 'file') {
+  if (d.type === 'file' || d.type === 'ghost') {
     const f = m.byPath.get(d.path);
     h = `<div class="p">${esc(d.path)}</div>` + (f && f.analysis ? `<div class="d">${esc(f.analysis.summary)}</div>` : '') + (f ? `<div class="d"><span class="add">+${f.additions}</span> <span class="del">-${f.deletions}</span> · ${esc(f.status)}</div>` : '');
   } else if (d.type === 'group') {
     const g = m.groupById.get(d.gid);
     h = `<div class="p">${esc(d.full || '')}</div>` + (g ? `<div class="d">${g.files.length} files · <span class="add">+${g.add}</span> <span class="del">-${g.del}</span></div>` : '');
   } else if (d.type === 'root') h = `<div class="p">${esc(S.pr ? S.pr.title : '')}</div>`;
+  else if (d.type === 'agg') h = `<div class="p">${esc(d.title)}</div>` + (d.pairs || []).map((x) => `<div class="d">${esc(x)}</div>`).join('') + (d.more ? `<div class="d">+${d.more} more</div>` : '');
   else if (d.type === 'rel') h = `<div class="p"><span class="kchip" style="--c:var(--rel-${d.kind})">${esc(d.kind)}</span></div><div class="d">${esc(basename(d.from))} → ${esc(basename(d.to))}</div><div class="d">${esc(d.reason || '')}</div>`;
   tipEl.innerHTML = h; tipEl.hidden = false; posTip(e);
 }
@@ -377,20 +405,21 @@ function resetGraph() {
 }
 
 /* radial layouts */
-function layoutOverview(groups, total) {
+function layoutOverview(groups, total, ax) {
   const pos = new Map();
   const s = total <= 40 ? 100 : total <= 100 ? 76 : 64;
   const ringGap = total <= 40 ? 70 : 56;
   const w = groups.map((g) => (g.collapsed ? 2 : Math.pow(Math.max(3, g.files.length), 0.85)));
   const W = w.reduce((a, b) => a + b, 0) || 1;
-  const Rg = Math.max(260, (total * s) / (2 * Math.PI * 2.2), (groups.length * 200) / (2 * Math.PI));
+  const Rg = Math.max(260, (total * s) / (2 * Math.PI * 2.2), (groups.length * 235) / (2 * Math.PI));
   let a = -Math.PI / 2;
   groups.forEach((g, i) => {
     const span = (2 * Math.PI * w[i]) / W, mid = a + span / 2;
     a += span;
-    pos.set(g.nid, { x: Math.cos(mid) * Rg, y: Math.sin(mid) * Rg });
+    const Rc = g.collapsed ? Rg * 0.88 : Rg; // collapsed groups sit closer to the centre
+    pos.set(g.nid, { x: Math.cos(mid) * Rc, y: Math.sin(mid) * Rc });
     if (g.collapsed) return;
-    const files = g.files.slice().sort();
+    const files = g.files; // already ordered by risk (model)
     let r = Rg + 105, idx = 0;
     while (idx < files.length) {
       const cap = Math.max(1, Math.floor((r * span * 0.92) / s));
@@ -404,18 +433,23 @@ function layoutOverview(groups, total) {
     }
   });
   pos.set('root', { x: 0, y: 0 });
+  if (ax > 1.02) pos.forEach((p) => { p.x *= ax; }); // ellipse that matches the stage aspect
   return pos;
 }
-function layoutFocus(g) {
+function layoutFocus(g, ghosts) {
   const pos = new Map(); pos.set(g.nid, { x: 0, y: 0 });
-  const files = g.files.slice().sort();
-  const s = 118; let r = 190, idx = 0, ring = 0;
+  const files = g.files; // risk order
+  const s = 190; let r = 210, idx = 0, ring = 0;
   while (idx < files.length) {
     const cap = Math.max(1, Math.floor((2 * Math.PI * r) / s));
     const m = Math.min(cap, files.length - idx);
     const off = ring % 2 ? Math.PI / m : -Math.PI / 2;
     for (let k = 0; k < m; k++) { const ang = off + (k / m) * 2 * Math.PI; pos.set('f:' + files[idx + k], { x: Math.cos(ang) * r, y: Math.sin(ang) * r }); }
-    idx += m; r += 105; ring++;
+    idx += m; r += 125; ring++;
+  }
+  if (ghosts && ghosts.length) {
+    const R = r + 60;
+    ghosts.forEach((p, k) => { const ang = -Math.PI / 2 + ((k + 0.5) / ghosts.length) * 2 * Math.PI; pos.set('x:' + p, { x: Math.cos(ang) * R, y: Math.sin(ang) * R }); });
   }
   return pos;
 }
@@ -424,7 +458,7 @@ function fileColor(f) {
   if (colorBy === 'kind') return cv('--kind-' + fKind(f)) || cv('--kind-other');
   return cv('--risk-' + fRisk(f)) || cv('--risk-none');
 }
-function groupColor() { return cv('--accent'); }
+const clip = (t, n) => (t.length > n ? t.slice(0, n - 1).trimEnd() + '…' : t);
 
 let lastThemeSig = '';
 function updateGraph() {
@@ -437,9 +471,15 @@ function updateGraph() {
   const nGroups = m.groups.map((g) => ({ ...g, nid: 'g:' + g.id, collapsed: isCollapsed(m, g.id) }));
   const total = m.files.length;
   const vis = focus ? nGroups.filter((g) => g.id === focus.id) : nGroups;
+  // focus mode: files outside the group that are related to it become ghost nodes on an outer ring
+  const ghosts = [];
+  if (focus) {
+    const inG = new Set(focus.files), seenG = new Set();
+    m.rels.forEach((r) => { const x = inG.has(r.from), y = inG.has(r.to); if (x === y) return; const o = x ? r.to : r.from; if (!seenG.has(o) && ghosts.length < 24) { seenG.add(o); ghosts.push(o); } });
+  }
   // layout key = node set
   const themeSig = cv('--bg') + colorBy;
-  const structKey = (focus ? 'F:' + focus.id : 'O') + '|' + vis.map((g) => g.id + (focus ? false : g.collapsed) + ':' + (focus || !g.collapsed ? g.files.join(',') : g.files.length)).join(';');
+  const structKey = (focus ? 'F:' + focus.id + '+' + ghosts.join(',') : 'O') + '|' + vis.map((g) => g.id + (focus ? false : g.collapsed) + ':' + (focus || !g.collapsed ? g.files.join(',') : g.files.length)).join(';');
   const nodeKeyChanged = structKey !== curKey;
   // throttle provisional re-layouts so the graph does not jump every poll
   if (nodeKeyChanged && cy.nodes().length && m.provisional && !focus && !wasFocus && Date.now() - lastLayoutAt < 2500) {
@@ -447,36 +487,67 @@ function updateGraph() {
     return;
   }
   const visTotal = vis.reduce((n, g) => n + (g.collapsed ? 0 : g.files.length), 0);
-  const pos = focus ? layoutFocus(vis[0]) : layoutOverview(vis, visTotal);
-  const dense = total > 40;
-  const spacing = focus ? 118 : visTotal <= 40 ? 100 : visTotal <= 100 ? 76 : 64;
-  const want = new Map(); // id -> {data, pos, classes}
-  const add = (id, data, classes) => want.set(id, { id, data, classes });
-  const maxLines = Math.max(1, ...m.groups.map((g) => g.add + g.del));
+  const aspect = cy.height() > 0 ? Math.min(1.4, Math.max(1, cy.width() / cy.height())) : 1;
+  const pos = focus ? layoutFocus(vis[0], ghosts) : layoutOverview(vis, visTotal, aspect);
+  const spacing = focus ? 200 : visTotal <= 40 ? 100 : visTotal <= 100 ? 76 : 64;
+  const want = new Map(); // id -> {data, classes}
+  const add = (id, data, classes) => want.set(id, { id, data, classes: classes || '' });
   if (!focus && vis.length) add('root', { type: 'root', label: S.pr ? '#' + S.pr.number : 'PR', col: cv('--accent'), sz: 78, shape: 'ellipse', tw: 70, mz: 0 }, '');
+  const neutral = cv('--bg-elev2');
   vis.forEach((g) => {
     const lines = g.add + g.del;
     const sz = Math.round(40 + Math.min(46, Math.sqrt(lines) * 1.9));
-    const lbl = (g.n + '. ' + g.title) + (g.collapsed && !focus ? `\n+${g.files.length} files` : '');
-    add(g.nid, { type: 'group', gid: g.id, label: lbl, full: g.n + '. ' + g.title, col: groupColor(), bcol: cv('--risk-' + worstRisk(g)), sz, shape: 'ellipse', tw: 170, mz: 0 }, g.collapsed && !focus ? 'collapsed' : '');
+    const lbl = (g.n + '. ' + g.title) + (g.collapsed && !focus ? `\n${g.files.length} files ▸` : '');
+    const nt = g.files.length || 1;
+    add(g.nid, { type: 'group', gid: g.id, label: lbl, full: g.n + '. ' + g.title, col: neutral, sz, shape: 'ellipse', tw: 170, mz: 0,
+      ph: (100 * g.risk.high) / nt, pm: (100 * g.risk.medium) / nt, pl: (100 * g.risk.low) / nt, pn: (100 * g.risk.none) / nt }, g.collapsed && !focus ? 'collapsed' : '');
     if (!focus) add('t:root>' + g.nid, { source: 'root', target: g.nid }, 'tree top');
     if (g.collapsed && !focus) return;
     g.files.forEach((p) => {
       const f = m.byPath.get(p);
       const kind = fKind(f);
-      const sz2 = Math.round(14 + Math.min(16, Math.sqrt((f.additions || 0) + (f.deletions || 0)) * 1.1));
-      add('f:' + p, { type: 'file', path: p, label: basename(p), col: fileColor(f), sz: sz2, shape: SHAPES[kind] || 'ellipse', tw: spacing - 8, mz: focus ? 0 : dense ? 11 : 7, gid: g.id }, '');
-      add('t:' + g.nid + '>f:' + p, { source: g.nid, target: 'f:' + p }, 'tree');
+      const risk = fRisk(f);
       const nf = openFindings(m, p).length;
+      const pr = risk === 'high' ? 2 : risk === 'medium' || nf ? 1 : 0;
+      const base = 14 + Math.min(16, Math.sqrt((f.additions || 0) + (f.deletions || 0)) * 1.1);
+      const sz2 = Math.round(pr ? base * 1.5 : base);
+      const nm = (ui.viewed.has(p) ? '✓ ' : '') + basename(p);
+      const sum = focus && f.analysis && f.analysis.summary ? '\n' + clip(f.analysis.summary, 90) : '';
+      add('f:' + p, { type: 'file', path: p, label: nm + sum, col: fileColor(f), sz: sz2, shape: SHAPES[kind] || 'ellipse', tw: focus ? 200 : pr ? 220 : spacing - 8, mz: focus || pr ? 0 : 12, gid: g.id, risk, prio: pr }, (focus ? 'fl ' : '') + (nf ? 'hasfind' : ''));
+      add('t:' + g.nid + '>f:' + p, { source: g.nid, target: 'f:' + p }, 'tree');
       if (nf) add('b:' + p, { type: 'badge', path: p, label: String(nf), col: cv('--danger'), sz: 15, shape: 'ellipse', tw: 20, mz: 0 }, '');
     });
   });
+  ghosts.forEach((p) => {
+    const f = m.byPath.get(p), og = m.fileGroup.get(p);
+    add('x:' + p, { type: 'ghost', path: p, label: `${og ? og.n : '?'} · ${basename(p)}`, col: fileColor(f), sz: 18, shape: 'ellipse', tw: 130, mz: 0 }, '');
+  });
   if (showRel) {
-    m.rels.forEach((r, i) => {
-      const a = 'f:' + r.from, b = 'f:' + r.to;
-      if (!want.has(a) || !want.has(b)) return;
-      add('r:' + r.from + '>' + r.to + ':' + r.kind, { source: a, target: b, kind: r.kind, reason: r.reason, from: r.from, to: r.to, col: cv('--rel-' + r.kind) || cv('--rel-related') }, 'rel');
-    });
+    const nid = (p) => (want.has('f:' + p) ? 'f:' + p : want.has('x:' + p) ? 'x:' + p : null);
+    if (focus) {
+      m.rels.forEach((r) => {
+        const a = nid(r.from), b = nid(r.to);
+        if (!a || !b) return;
+        add('r:' + r.from + '>' + r.to + ':' + r.kind, { source: a, target: b, kind: r.kind, reason: r.reason, from: r.from, to: r.to, col: cv('--rel-' + r.kind) || cv('--rel-related') }, 'rel');
+      });
+    } else {
+      // overview: file-level edges exist but are only shown for the selected / hovered file;
+      // the default view shows one aggregated edge per group pair
+      const agg = new Map();
+      m.rels.forEach((r) => {
+        const a = nid(r.from), b = nid(r.to);
+        if (a && b) add('r:' + r.from + '>' + r.to + ':' + r.kind, { source: a, target: b, kind: r.kind, reason: r.reason, from: r.from, to: r.to, col: cv('--rel-' + r.kind) || cv('--rel-related') }, 'rel');
+        const ga = m.fileGroup.get(r.from), gb = m.fileGroup.get(r.to);
+        if (!ga || !gb || ga === gb) return;
+        const k = ga.n < gb.n ? ga.id + '>' + gb.id : gb.id + '>' + ga.id;
+        if (!agg.has(k)) agg.set(k, { a: ga.n < gb.n ? ga : gb, b: ga.n < gb.n ? gb : ga, list: [] });
+        agg.get(k).list.push(`${basename(r.from)} → ${basename(r.to)} (${r.kind})`);
+      });
+      agg.forEach((v, k) => {
+        const n = v.list.length;
+        add('ra:' + k, { source: 'g:' + v.a.id, target: 'g:' + v.b.id, w: Math.min(9, 1.6 + n * 0.9), cd: arcDist(pos.get('g:' + v.a.id), pos.get('g:' + v.b.id)), label: n > 1 ? String(n) : '', title: `${v.a.n}. ${v.a.title} ↔ ${v.b.n}. ${v.b.title} · ${n} relationship${n > 1 ? 's' : ''}`, pairs: v.list.slice(0, 8), more: Math.max(0, n - 8) }, 'agg');
+      });
+    }
   }
   // diff against existing
   const first = cy.nodes().length === 0;
@@ -493,7 +564,7 @@ function updateGraph() {
         n.data(w.data);
         if (nodeKeyChanged) { if (first) n.position(bp); else n.animate({ position: bp }, { duration: 420, easing: 'ease-in-out-cubic' }); }
       }
-      n.toggleClass('collapsed', w.classes === 'collapsed');
+      ['collapsed', 'fl', 'hasfind'].forEach((c) => n.toggleClass(c, w.classes.split(' ').includes(c)));
     });
     want.forEach((w, id) => {
       if (!w.data.source) return;
@@ -517,9 +588,34 @@ function updateGraph() {
   curFocus = focus ? focus.id : null;
   lastThemeSig = themeSig;
   applyHighlight();
+  scaleBadges();
+}
+const arcDist = (a, b) => (a && b ? Math.hypot(b.x - a.x, b.y - a.y) * 0.22 : 0);
+function scaleBadges() {
+  if (!cy) return;
+  const k = Math.min(2.2, Math.max(1, 0.85 / cy.zoom()));
+  cy.nodes('[type="badge"]').forEach((n) => { n.style({ width: 15 * k, height: 15 * k, 'font-size': 9 * k }); });
+}
+// file-level relationship edges: only for the selected / hovered file, or everything in focus mode
+function updateRelVisibility() {
+  if (!cy) return;
+  const selPath = ui.sel.type === 'file' ? ui.sel.path : null;
+  cy.batch(() => {
+    cy.edges('.rel').forEach((e) => {
+      const d = e.data();
+      const on = !!curFocus || d.from === selPath || d.to === selPath || (hoverPath && (d.from === hoverPath || d.to === hoverPath));
+      e.toggleClass('show', !!on);
+    });
+  });
 }
 function openFindingsMap(m) { const out = []; m.findings.forEach((l, p) => { const n = l.filter((f) => !ui.dismissed.has(f._k)).length; if (n) out.push(p + ':' + n); }); return out; }
 let targetPts = null;
+function insets() {
+  const tb = $('toolbar'), lg = $('legend'), cr = $('crumbs');
+  const top = Math.max(tb && !tb.hidden ? tb.offsetHeight + 12 : 0, cr && !cr.hidden ? cr.offsetHeight + 12 : 0) + 18;
+  const bottom = lg && !lg.hidden ? lg.offsetHeight + 12 + 18 : 24;
+  return { top, bottom, side: 44 };
+}
 function fit(animate) {
   if (!cy) return;
   cy.resize();
@@ -528,17 +624,21 @@ function fit(animate) {
   if (!pts.length) return;
   const xs = pts.map((p) => p.x), ys = pts.map((p) => p.y);
   const x1 = Math.min(...xs), x2 = Math.max(...xs), y1 = Math.min(...ys), y2 = Math.max(...ys);
-  const pad = 70, w = cy.width(), h = cy.height();
-  let z = Math.min((w - 2 * pad) / Math.max(1, x2 - x1), (h - 2 * pad) / Math.max(1, y2 - y1), 1.15);
+  const ins = insets(), w = cy.width(), h = cy.height();
+  let z = Math.min((w - 2 * ins.side) / Math.max(1, x2 - x1), (h - ins.top - ins.bottom) / Math.max(1, y2 - y1), 1.15);
   z = Math.max(z, cy.minZoom());
-  const pan = { x: w / 2 - (z * (x1 + x2)) / 2, y: h / 2 - (z * (y1 + y2)) / 2 };
+  const cyc = ins.top + (h - ins.top - ins.bottom) / 2;
+  const pan = { x: w / 2 - (z * (x1 + x2)) / 2, y: cyc - (z * (y1 + y2)) / 2 };
   if (animate) cy.animate({ zoom: z, pan }, { duration: 380 }); else { cy.zoom(z); cy.pan(pan); }
 }
 function centerOn(id, zoomMin) {
   if (!cy) return;
   const n = cy.getElementById(id);
   if (n.empty()) return;
-  cy.animate({ center: { eles: n }, zoom: Math.max(cy.zoom(), zoomMin || 0.9) }, { duration: 320 });
+  const ins = insets(), w = cy.width(), h = cy.height();
+  const z = Math.max(cy.zoom(), zoomMin || 0.9), p = n.position();
+  const pan = { x: w / 2 - z * p.x, y: ins.top + (h - ins.top - ins.bottom) / 2 - z * p.y };
+  cy.animate({ zoom: z, pan }, { duration: 320 });
 }
 
 function commitSet() {
@@ -565,7 +665,7 @@ function applyHighlight() {
   if (selPath) { (m.relOut.get(selPath) || []).forEach((r) => selNeighbors.add(r.to)); (m.relIn.get(selPath) || []).forEach((r) => selNeighbors.add(r.from)); }
   const csPending = ui.commit && !cs;
   cy.batch(() => {
-    cy.elements().removeClass('dim hl match touched nb faded sel');
+    cy.elements().removeClass('dim hl match touched nb faded sel viewed');
     cy.nodes().forEach((n) => {
       const d = n.data();
       if (d.type === 'file') {
@@ -575,6 +675,7 @@ function applyHighlight() {
         if (cs && cs.has(d.path)) n.addClass('touched');
         if (selPath && selNeighbors.has(d.path)) n.addClass('nb');
         if (selPath === d.path) n.addClass('sel');
+        if (ui.viewed.has(d.path)) n.addClass('viewed');
       } else if (d.type === 'badge') {
         if ((cs || ss || csPending) && !(lit(d.path) && !csPending)) n.addClass('dim');
       } else if (d.type === 'group') {
@@ -590,6 +691,7 @@ function applyHighlight() {
       if (e.hasClass('rel') && selPath) { if (d.from === selPath || d.to === selPath) e.addClass('hl'); else e.addClass('faded'); }
     });
   });
+  updateRelVisibility();
 }
 
 /* ------------------------------------------------------------------ selection actions */
@@ -641,10 +743,23 @@ function diveGroup(id) {
   ui.focus = id; ui.sel = { type: 'group', id }; ui.panelTop = true; bump();
 }
 function exitFocus() { ui.focus = null; bump(); }
+function markViewed(path) { if (path && model().byPath.has(path)) ui.viewed.add(path); }
+function toggleViewed(path) {
+  if (!path || !model().byPath.has(path)) return;
+  if (ui.viewed.has(path)) ui.viewed.delete(path); else ui.viewed.add(path);
+  bump();
+}
+const viewedOf = (g) => g.files.filter((p) => ui.viewed.has(p)).length;
+function startReview() {
+  const m = model();
+  const p = m.order.find((x) => !ui.viewed.has(x)) || m.order[0];
+  if (p) openDiff(p);
+}
 function openDiff(path, line) {
   const m = model();
   if (!m.byPath.has(path)) return;
   ui.diff = { path, commit: null, rendered: false, line: line || null };
+  markViewed(path);
   ui.sel = { type: 'file', path }; ui.diffLimit = 3000; bump();
   if (line) setTimeout(() => flashLine(line), 60);
 }
@@ -655,6 +770,7 @@ function openCommitDiff(sha, path) {
   ui.commit = sha;
   const fl = commitFiles(c) || [];
   ui.diff = { path: path && (!fl.length || fl.includes(path)) ? path : fl[0] || null, commit: sha, rendered: false };
+  markViewed(ui.diff.path);
   ui.diffLimit = 3000; bump();
 }
 function closeDiffDom() { const d = $('diffview'); d.hidden = true; d._k = ''; }
@@ -676,7 +792,7 @@ function stepFile(d) {
   const l = dvFiles(); if (!l.length) return;
   let i = l.indexOf(ui.diff ? ui.diff.path : (ui.sel.type === 'file' ? ui.sel.path : null));
   i = i < 0 ? 0 : Math.min(l.length - 1, Math.max(0, i + d));
-  if (ui.diff) { ui.diff.path = l[i]; ui.diff.line = null; ui.diffLimit = 3000; if (!ui.diff.commit) ui.sel = { type: 'file', path: l[i] }; ui.panelTop = true; bump(); const dm = document.querySelector('.dv-main'); if (dm) dm.scrollTop = 0; }
+  if (ui.diff) { ui.diff.path = l[i]; markViewed(l[i]); ui.diff.line = null; ui.diffLimit = 3000; if (!ui.diff.commit) ui.sel = { type: 'file', path: l[i] }; ui.panelTop = true; bump(); const dm = document.querySelector('.dv-main'); if (dm) dm.scrollTop = 0; }
 }
 async function runReview() {
   ui.review_pending = true; bump();
@@ -712,7 +828,7 @@ function renderHeader() {
       <span>${(S.files || []).length} files</span><span>${p.commits ?? nCommits} commits</span>
       ${(p.labels || []).map((l) => `<span class="chip accent">${esc(l)}</span>`).join('')}
       ${(p.reviewers || []).length ? `<span title="Reviewers">reviewers: ${esc(p.reviewers.join(', '))}</span>` : ''}
-      <a href="${esc(p.url)}" target="_blank" rel="noopener">Open on ${esc(p.provider === 'bitbucket' ? 'Bitbucket' : 'GitHub')} &nearr;</a>`;
+      ${(S.files || []).length ? `<span title="Files you have opened in the diff view (this session only)"${ui.viewed.size ? ' class="vwd"' : ''}>${ui.viewed.size}/${(S.files || []).length} viewed</span>` : ''}`;
   } else if (S.stage !== 'idle') meta = '<span>Fetching pull request…</span>';
   else meta = '<span>Pick a pull request to visualize</span>';
   const pct = prog.total ? Math.round((100 * prog.done) / prog.total) : 0;
@@ -720,6 +836,7 @@ function renderHeader() {
   if (running) right += `<div class="progmsg"><span class="spinner"></span><b title="${esc(prog.message || '')}">${esc(prog.message || S.stage)}</b></div>`;
   else if (S.stats && S.stage === 'ready') right += `<div class="stats" title="AI usage for this PR">${S.stats.ai_calls} AI calls · $${(+S.stats.cost_usd || 0).toFixed(2)} · ${((S.stats.elapsed_ms || 0) / 1000).toFixed(0)}s</div>`;
   if (connErr) right += `<span class="chip danger" title="${esc(connErr)}">server unreachable</span>`;
+  if (p) right += `<a class="btn ghost icon" href="${esc(p.url)}" target="_blank" rel="noopener" title="Open on ${esc(p.provider === 'bitbucket' ? 'Bitbucket' : 'GitHub')}" aria-label="Open on ${esc(p.provider === 'bitbucket' ? 'Bitbucket' : 'GitHub')}"><svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M9 2h5v5M14 2L7.5 8.5M12 9.5V13a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1h3.5"/></svg></a>`;
   right += `<button class="btn ${showTimeline ? 'on' : ''}" data-act="toggleTimeline" title="Commit timeline">Commits${nCommits ? ` <span class="chip ${newN ? 'warn' : ''}" style="height:17px">${nCommits}</span>` : ''}</button>`;
   right += `<button class="btn" data-act="openInbox" title="PR inbox">Inbox</button>`;
   right += `<button class="btn ghost" data-act="theme" title="Theme: ${theme || 'auto'}">${theme === 'light' ? 'Light' : theme === 'dark' ? 'Dark' : 'Auto'}</button>`;
@@ -816,7 +933,7 @@ function renderPanel() {
 function fileRow(m, f) {
   const nf = openFindings(m, f.path).length;
   const d = dirname(f.path);
-  return `<div class="row" data-act="selFile" data-path="${esc(f.path)}" title="${esc(f.path)}"><span class="dot ${fRisk(f)}"></span><span class="nm">${esc(basename(f.path))}${d ? ` <small>${esc(d)}</small>` : ''}</span>${nf ? `<span class="badge">${nf}</span>` : ''}<span class="stat"><span class="add">+${f.additions}</span> <span class="del">&minus;${f.deletions}</span></span></div>`;
+  return `<div class="row" data-act="selFile" data-path="${esc(f.path)}" title="${esc(f.path)}"><span class="dot ${fRisk(f)}"></span><span class="nm">${ui.viewed.has(f.path) ? '<span class="vchk" title="viewed">\u2713</span> ' : ''}${esc(basename(f.path))}${d ? ` <small>${esc(d)}</small>` : ''}</span>${nf ? `<span class="badge">${nf}</span>` : ''}<span class="stat"><span class="add">+${f.additions}</span> <span class="del">&minus;${f.deletions}</span></span></div>`;
 }
 
 function reviewSection(m) {
@@ -859,14 +976,25 @@ function prPanel(m) {
   // overview
   const g = S.graph;
   h += `<h3>AI overview<span class="grow"></span></h3>`;
-  if (g && g.overview) h += `<div class="md">${md(g.overview)}</div>`;
+  if (g && g.overview) {
+    const blocks = String(g.overview).split(/\n\s*\n/);
+    let fi = blocks.findIndex((b) => b.trim() && !/^\s*#/.test(b));
+    if (fi < 0) fi = 0;
+    const lead = blocks.slice(0, fi + 1).join('\n\n'), rest = blocks.slice(fi + 1).join('\n\n').trim();
+    h += `<div class="md">${md(lead)}</div>`;
+    if (rest) h += `<details class="fold"><summary>Full overview</summary><div class="in md">${md(rest)}</div></details>`;
+  }
   else if (S.stage === 'error') h += `<p class="pending">No AI overview available.</p>`;
   else h += `<div class="skel"></div><div class="skel" style="width:85%"></div><div class="skel" style="width:60%"></div><p class="pending">${esc((S.progress && S.progress.message) || 'Analyzing…')}</p>`;
-  h += reviewSection(m);
   if (m.groups.length) {
+    const nv = m.order.filter((x) => ui.viewed.has(x)).length;
+    const nextP = m.order.find((x) => !ui.viewed.has(x));
+    const sg = m.fileGroup.get(nextP || m.order[0]);
+    if (!m.provisional && m.order.length) h += `<div class="actions startrow"><button class="btn primary big" data-act="startReview">${nextP ? (nv ? 'Continue review' : 'Start review') : 'Review again'}: ${sg.n}. ${esc(sg.title)} &rarr;</button><span class="empty" style="padding:0">${nv}/${m.order.length} viewed</span></div>`;
     h += `<h3>${m.provisional ? 'Areas (provisional)' : 'Review order'}<span class="grow"></span></h3><div class="list">` +
-      m.groups.map((gr) => `<div class="row" data-act="selGroup" data-id="${esc(gr.id)}"><span class="num">${gr.n}</span><div class="tx"><b>${esc(gr.title)}</b><div>${gr.files.length} files · <span class="add">+${gr.add}</span> <span class="del">&minus;${gr.del}</span></div></div>${gr.risk.high ? `<span class="risk high">${gr.risk.high} high</span>` : ''}</div>`).join('') + '</div>';
+      m.groups.map((gr) => { const nvg = viewedOf(gr); return `<div class="row" data-act="selGroup" data-id="${esc(gr.id)}"><span class="num">${gr.n}</span><div class="tx"><b>${esc(gr.title)}</b><div>${gr.files.length} files · <span class="add">+${gr.add}</span> <span class="del">&minus;${gr.del}</span> · <span class="${nvg === gr.files.length ? 'vwd' : ''}">${nvg}/${gr.files.length} viewed</span></div></div>${gr.risk.high ? `<span class="risk high">${gr.risk.high} high</span>` : ''}</div>`; }).join('') + '</div>';
   }
+  h += reviewSection(m);
   if (p.body && p.body.trim()) h += `<details class="fold" ${!g ? 'open' : ''}><summary>PR description</summary><div class="in md">${md(p.body)}</div></details>`;
   const gen = (p.comments || []);
   if (gen.length) h += `<h3>Comments (${gen.length})<span class="grow"></span></h3>` + gen.map(commentHtml).join('');
@@ -901,7 +1029,7 @@ function groupPanel(m, g) {
   const nf = files.reduce((a, f) => a + openFindings(m, f.path).length, 0);
   return `<div class="pn"><div class="sub"><button class="lnk" data-act="selPr">&larr; PR overview</button></div>
     <h2 style="margin-top:8px"><span class="num" style="display:inline-grid;width:24px;height:24px;border-radius:50%;background:var(--accent-bg);color:var(--accent);font-size:13px;place-items:center;vertical-align:1px;margin-right:6px">${g.n}</span>${esc(g.title)}</h2>
-    <div class="sub"><span>${g.files.length} files</span><span class="stat"><span class="add">+${g.add}</span> <span class="del">&minus;${g.del}</span></span>${nf ? `<span class="badge">${nf}</span><span>findings</span>` : ''}${m.provisional ? '<span class="chip">provisional</span>' : ''}</div>
+    <div class="sub"><span>${g.files.length} files</span><span class="stat"><span class="add">+${g.add}</span> <span class="del">&minus;${g.del}</span></span><span class="${viewedOf(g) === g.files.length && g.files.length ? 'vwd' : ''}">${viewedOf(g)}/${g.files.length} viewed</span>${nf ? `<span class="badge">${nf}</span><span>findings</span>` : ''}${m.provisional ? '<span class="chip">provisional</span>' : ''}</div>
     <div class="riskbar" title="Risk distribution">${rb}</div>
     <div class="sub" style="font-size:11.5px">${['high', 'medium', 'low'].filter((r) => g.risk[r]).map((r) => `<span><span class="dot ${r}"></span> ${g.risk[r]} ${r}</span>`).join('')}${g.risk.none ? `<span>${g.risk.none} unanalyzed</span>` : ''}</div>
     ${g.summary ? `<h3>Summary<span class="grow"></span></h3><div class="md">${md(g.summary)}</div>` : m.provisional ? '<p class="pending" style="margin-top:14px">Waiting for the grouping pass…</p>' : ''}
@@ -949,17 +1077,39 @@ function commitPanel(m, sha) {
 }
 
 /* ------------------------------------------------------------------ rendering: diff view */
+function ixPair(a, b) {
+  let p = 0; const n = Math.min(a.length, b.length);
+  while (p < n && a[p] === b[p]) p++;
+  let q = 0;
+  while (q < n - p && a[a.length - 1 - q] === b[b.length - 1 - q]) q++;
+  if (p + q === 0 || (p + q < 4 && Math.max(a.length, b.length) > 30)) return null;
+  const w = (t) => { const mid = t.slice(p, t.length - q); return esc(t.slice(0, p)) + (mid ? `<mark class="ix">${esc(mid)}</mark>` : '') + esc(t.slice(t.length - q)); };
+  return [w(a), w(b)];
+}
+function ixMap(lines) {
+  const out = new Map();
+  for (let i = 0; i < lines.length;) {
+    if (lines[i].kind !== 'del') { i++; continue; }
+    let j = i; while (j < lines.length && lines[j].kind === 'del') j++;
+    let k = j; while (k < lines.length && lines[k].kind === 'add') k++;
+    const nd = j - i, na = k - j;
+    if (na) for (let t = 0; t < Math.min(nd, na); t++) { const r = ixPair(lines[i + t].text || '', lines[j + t].text || ''); if (r) { out.set(lines[i + t], r[0]); out.set(lines[j + t], r[1]); } }
+    i = k;
+  }
+  return out;
+}
 function diffRows(f, fnd, limit) {
   let rows = [], count = 0, truncated = 0, placed = new Set();
   const byLine = new Map();
   (fnd || []).forEach((x) => { if (x.line) { if (!byLine.has(x.line)) byLine.set(x.line, []); byLine.get(x.line).push(x); } });
   for (const hk of f.hunks || []) {
     rows.push(`<tr class="hunk"><td colspan="4">${esc(hk.header)}</td></tr>`);
+    const ix = ixMap(hk.lines);
     for (const l of hk.lines) {
       if (count >= limit) { truncated += 1; continue; }
       count++;
       const sg = l.kind === 'add' ? '+' : l.kind === 'del' ? '&minus;' : '';
-      rows.push(`<tr class="${l.kind}" ${l.new ? `data-new="${l.new}"` : ''}><td class="ln">${l.old ?? ''}</td><td class="ln">${l.new ?? ''}</td><td class="sg">${sg}</td><td class="tx">${esc(l.text)}</td></tr>`);
+      rows.push(`<tr class="${l.kind}" ${l.new ? `data-new="${l.new}"` : ''}><td class="ln">${l.old ?? ''}</td><td class="ln">${l.new ?? ''}</td><td class="sg">${sg}</td><td class="tx">${ix.has(l) ? ix.get(l) : esc(l.text)}</td></tr>`);
       if (l.kind !== 'del' && l.new && byLine.has(l.new) && !placed.has(l.new)) {
         placed.add(l.new);
         rows.push(`<tr class="fnd"><td colspan="4">${byLine.get(l.new).map((x) => findingHtml(x)).join('')}</td></tr>`);
@@ -1011,7 +1161,10 @@ function renderDiff() {
     const fnd = isCommit ? [] : openFindingsAll(m, f.path);
     const dv = f.binary ? null : diffRows(f, fnd, ui.diffLimit);
     const isMd = /\.(md|mdx|markdown)$/i.test(f.path);
-    const sumBox = !isCommit && f.analysis ? `<div class="dv-sum"><div class="l">${riskTag(f.analysis.risk)}<b>${esc(f.analysis.category || '')}</b></div>${esc(f.analysis.summary)}${f.analysis.risk_reason ? `<div style="color:var(--text-dim);margin-top:3px;font-size:12.5px">Risk: ${esc(f.analysis.risk_reason)}</div>` : ''}</div>` : '';
+    const rl = new Map();
+    [...(m.relOut.get(f.path) || []).map((r) => [r.to, r.kind]), ...(m.relIn.get(f.path) || []).map((r) => [r.from, r.kind])].forEach(([p, k]) => { if (!rl.has(p)) rl.set(p, k); });
+    const an = f.analysis;
+    const sumBox = !isCommit && an ? `<div class="dv-sum"><div class="l">${riskTag(an.risk)}<b>${esc(an.category || '')}</b>${g ? `<span class="chip" title="${esc(g.summary || '')}">${g.n}. ${esc(g.title)}</span>` : ''}</div>${esc(an.summary)}${an.risk_reason ? `<div style="color:var(--text-dim);margin-top:3px;font-size:12.5px">Risk: ${esc(an.risk_reason)}</div>` : ''}${an.key_changes && an.key_changes.length ? `<ul class="keys">${an.key_changes.map((k) => `<li>${esc(k)}</li>`).join('')}</ul>` : ''}${rl.size ? `<div class="relchips"><span>Related:</span>${[...rl.entries()].slice(0, 12).map(([p, k]) => `<button class="rchip" data-act="navFile" data-path="${esc(p)}" title="${esc(p)}"><i style="background:var(--rel-${esc(k)}, var(--rel-related))"></i>${esc(basename(p))}</button>`).join('')}</div>` : ''}</div>` : '';
     const commitBox = isCommit && c ? `<div class="dv-commit"><div class="sub" style="display:flex;gap:10px;color:var(--text-dim);font-size:12.5px"><code>${esc(c.short_sha)}</code><span>${esc(c.author)}</span><span>${dt(c.date)}</span></div><pre>${esc(c.message)}</pre></div>` : '';
     let main = '';
     if (f.binary) main = '<div class="dv-notice">Binary file — no textual diff available.</div>';
@@ -1040,6 +1193,7 @@ function renderDiff() {
     ${isMdFile ? `<button class="btn ${d.rendered ? 'on' : ''}" data-act="toggleRendered">Rendered</button>` : ''}
     ${isCommit ? `<button class="btn sm" data-act="stepCommit" data-d="-1" ${ci <= 0 ? 'disabled' : ''}>&lsaquo; Commit <span class="kbd">[</span></button><button class="btn sm" data-act="stepCommit" data-d="1" ${ci >= cl.length - 1 ? 'disabled' : ''}>Commit &rsaquo; <span class="kbd">]</span></button><button class="btn" data-act="allChanges">All changes</button>`
       : inCommit ? `<button class="btn" data-act="viewCommitDiff" data-path="${esc(d.path)}">This commit's change</button>` : ''}
+    ${fp ? `<button class="btn sm ${ui.viewed.has(d.path) ? 'on' : ''}" data-act="toggleViewed" data-path="${esc(d.path)}" title="Toggle viewed (v)">${ui.viewed.has(d.path) ? '\u2713 Viewed' : 'Mark viewed'} <span class="kbd">v</span></button>` : ''}
     <button class="btn sm" data-act="stepFile" data-d="-1" ${idx <= 0 ? 'disabled' : ''}>&larr; Prev</button><button class="btn sm" data-act="stepFile" data-d="1" ${idx < 0 || idx >= paths.length - 1 ? 'disabled' : ''}>Next &rarr;</button>
   </div><div class="dv-body"><nav class="dv-nav">${nav}</nav><div class="dv-main">${body}</div></div>`;
   const dm = el.querySelector('.dv-main'), dn = el.querySelector('.dv-nav');
@@ -1053,7 +1207,8 @@ function openFindingsAll(m, p) { return m.findings.get(p) || []; }
 function navRow(m, p, cur) {
   const f = m.byPath.get(p);
   const n = f ? openFindings(m, p).length : 0;
-  return `<div class="row ${cur ? 'cur' : ''}" data-act="navFile" data-path="${esc(p)}" title="${esc(p)}"><span class="dot ${f ? fRisk(f) : ''}"></span><span class="nm">${esc(basename(p))}</span>${n ? `<span class="badge">${n}</span>` : ''}</div>`;
+  const v = ui.viewed.has(p);
+  return `<div class="row ${cur ? 'cur' : ''} ${v ? 'viewed' : ''}" data-act="navFile" data-path="${esc(p)}" title="${esc(p)}"><span class="dot ${f ? fRisk(f) : ''}"></span><span class="nm">${v ? '<span class="vchk">\u2713</span> ' : ''}${esc(basename(p))}</span>${n ? `<span class="badge">${n}</span>` : ''}${f ? `<span class="stat pm"><span class="add">+${f.additions}</span> <span class="del">&minus;${f.deletions}</span></span>` : ''}</div>`;
 }
 
 /* ------------------------------------------------------------------ inbox / landing */
@@ -1139,11 +1294,18 @@ function renderLegend() {
   el._k = key;
   if (!m.groups.length) { el.hidden = true; return; }
   el.hidden = false;
-  const kinds = [...new Set(m.files.map(fKind))];
+  const kinds = KINDS.filter((k) => m.files.some((f) => fKind(f) === k));
   const relk = REL_KINDS.filter((k) => m.rels.some((r) => r.kind === k));
-  el.innerHTML = `<div class="row">${colorBy === 'risk' ? ['low', 'medium', 'high'].map((r) => `<span class="it"><span class="dot ${r}"></span>${r}</span>`).join('') + '<span class="it"><span class="dot"></span>pending</span>' : kinds.map((k) => `<span class="it"><span class="dot" style="background:var(--kind-${k})"></span>${k}</span>`).join('')}<span class="hint">· size = lines changed</span></div>` +
-    (showRel && relk.length ? `<div class="row">${relk.map((k) => `<span class="it"><span class="ln" style="color:var(--rel-${k})"></span>${k}</span>`).join('')}</div>` : '') +
-    `<div class="row hint">Click: summary · Double-click: dive in · Scroll: zoom</div>`;
+  const shape = (k, col) => {
+    const c = col || 'var(--text-dim)';
+    const inner = { code: `<circle cx="6" cy="6" r="5"/>`, test: `<path d="M6 .8L11.2 6 6 11.2.8 6z"/>`, docs: `<rect x="1" y="1" width="10" height="10" rx="2"/>`, config: `<path d="M3.2 1h5.6L11.5 6 8.8 11H3.2L.5 6z"/>`, asset: `<path d="M6 1l5.2 9.5H.8z"/>`, generated: `<path d="M3.6 1h4.8L11 3.6v4.8L8.4 11H3.6L1 8.4V3.6z"/>`, other: `<rect x="0.5" y="2.5" width="11" height="7" rx="3.5"/>` }[k] || '<circle cx="6" cy="6" r="5"/>';
+    return `<svg width="11" height="11" viewBox="0 0 12 12" fill="${c}">${inner}</svg>`;
+  };
+  const riskRow = colorBy === 'risk' ? `<div class="row">${['high', 'medium', 'low'].map((r) => `<span class="it"><span class="dot ${r}"></span>${r}</span>`).join('')}<span class="it"><span class="dot"></span>pending</span><span class="hint">· size = lines</span></div>` : '';
+  const shapeRow = `<div class="row">${kinds.map((k) => `<span class="it">${shape(k, colorBy === 'kind' ? `var(--kind-${k})` : '')}${k}</span>`).join('')}${colorBy === 'kind' ? '<span class="hint">· size = lines</span>' : ''}</div>`;
+  const relRow = showRel ? `<div class="row">${ui.focus ? relk.map((k) => `<span class="it"><span class="ln ${k === 'related' ? 'dot3' : ''}" style="color:var(--rel-${k})"></span>${k}</span>`).join('') : '<span class="it"><span class="ln solid"></span>group link (width = count)</span><span class="hint">select a file for its links</span>'}</div>` : '';
+  el.innerHTML = riskRow + shapeRow + relRow +
+    `<div class="row hint">dbl-click: ${ui.focus ? 'open diff' : 'open / dive in'} · v: viewed · pie = risk mix</div>`;
 }
 function renderCrumbs() {
   const el = $('crumbs');
@@ -1167,13 +1329,13 @@ function refresh() {
   const hasGraph = (S.files || []).length > 0;
   updateToolbar();
   renderCrumbs();
+  renderLegend();
   const key = S._sig + '|' + uiv + '|' + colorBy + showRel + theme;
   const gEl = $('cy');
   if (gEl._k !== key) {
     gEl._k = key;
     updateGraph();
   }
-  renderLegend();
   renderPanel();
   renderDiff();
   renderInbox();
@@ -1192,8 +1354,10 @@ document.addEventListener('click', (e) => {
     case 'selGroup': selectGroup(d.id); break;
     case 'selFile': selectFile(d.path); break;
     case 'selFileLine': if (model().byPath.has(d.path)) { selectFile(d.path); if (d.line) openDiff(d.path, +d.line); } break;
-    case 'navFile': if (ui.diff) { ui.diff.path = d.path; ui.diff.line = null; ui.diffLimit = 3000; if (!ui.diff.commit) ui.sel = { type: 'file', path: d.path }; ui.panelTop = true; bump(); } break;
+    case 'navFile': if (ui.diff) { ui.diff.path = d.path; markViewed(d.path); ui.diff.line = null; ui.diffLimit = 3000; if (!ui.diff.commit) ui.sel = { type: 'file', path: d.path }; ui.panelTop = true; bump(); } break;
     case 'viewDiff': openDiff(d.path); break;
+    case 'startReview': startReview(); break;
+    case 'toggleViewed': toggleViewed(d.path); break;
     case 'openDiffLine': openDiff(d.path, +d.line); break;
     case 'diveGroup': diveGroup(d.id); break;
     case 'exitFocus': exitFocus(); break;
@@ -1263,6 +1427,7 @@ document.addEventListener('keydown', (e) => {
   if (e.key === '/') { e.preventDefault(); $('search').focus(); return; }
   if (e.key === '[') { stepCommit(-1); return; }
   if (e.key === ']') { stepCommit(1); return; }
+  if (e.key === 'v') { toggleViewed(ui.diff ? ui.diff.path : ui.sel.type === 'file' ? ui.sel.path : null); return; }
   if (ui.diff) {
     if (e.key === 'j' || e.key === 'ArrowRight') { e.preventDefault(); stepFile(1); }
     else if (e.key === 'k' || e.key === 'ArrowLeft') { e.preventDefault(); stepFile(-1); }
