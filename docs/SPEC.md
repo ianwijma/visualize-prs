@@ -429,3 +429,16 @@ vpr digest <url> [--out DIR] [--format md|json] [--review] [--reviewers claude,c
   `path:line` to the user. **Never post comments or reviews to the PR unless the user explicitly asks**;
   findings are suggestions for the user. To show the user the visual map, tell them to run `vpr <url>`.
   Install: `skill-library add ianwijma/visualize-prs` (or copy the folder to `~/.claude/skills/vpr`).
+
+### Round-7 changes (v0.4.1)
+
+- Finding ids are unique per run: `<agent>-r<run>-<n>`; `reviews[agent].run` is the per-PR, per-agent run counter
+  (kept across a refresh of the PR; 0 = never ran).
+- `finding.agreement`: `"same_issue"` (an overlapping finding of another agent has a severity within one step) or
+  `"same_spot"` (overlapping but severities 2+ steps apart); `null` when `agreed_by` is empty.
+- Reviewers get the full head content of changed text files ("Full file context (at head)", 250k chars total, 60k per
+  file, +-80 lines around hunks for bigger files), fetched once per PR slot; `/api/ask` at file/hunk scope uses it too.
+  Reviewers are asked for a suggestion on every finding whose fix fits in 15 visible lines.
+- `vpr digest --out DIR` writes a `.vpr-digest` marker and only clears `files/`, `full/`, `context/` when it exists
+  (or the directory holds only earlier vpr output); other non-empty dirs and git checkout roots are refused (exit 2) before
+  the analysis starts. `DIR/context/<path>` holds the head files. The digest header carries the full head SHA.

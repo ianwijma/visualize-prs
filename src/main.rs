@@ -1,4 +1,5 @@
 mod ai;
+mod context;
 mod analyze;
 mod app;
 mod diff;
@@ -140,6 +141,20 @@ async fn run_digest(d: DigestArgs) -> Result<()> {
         eprintln!("vpr: {e:#}");
         std::process::exit(2);
     }
+    // Check the output directory before the (paid) analysis starts.
+    if let Some(dir) = &d.out {
+        match digest::prepare_out(dir) {
+            Ok(()) => {}
+            Err(digest::OutError::Refused(m)) => {
+                eprintln!("vpr: {m}");
+                std::process::exit(2);
+            }
+            Err(e) => {
+                eprintln!("vpr: cannot use --out {}: {e}", dir.display());
+                std::process::exit(1);
+            }
+        }
+    }
     let (agents, default_agents) = resolve_agents(&d.tuning.reviewers);
     if d.review && default_agents.is_empty() {
         eprintln!("vpr: --review needs an available reviewer (install the claude or codex CLI)");
@@ -171,15 +186,17 @@ async fn run_digest(d: DigestArgs) -> Result<()> {
                 Err(_) => eprintln!("vpr: could not start the review"),
             }
         }
-        Ok(shared.snapshot())
+        // Head content of the changed files for `--out DIR/context/` (cached already when a review ran).
+        let ctx = if d.out.is_some() { shared.file_context(None).await } else { None };
+        Ok((shared.snapshot(), ctx))
     };
     let result = tokio::select! {
         r = work => r,
         _ = tokio::signal::ctrl_c() => { shared.shutdown(); eprintln!("\nvpr: interrupted"); std::process::exit(130); }
     };
     shared.shutdown();
-    let st = match result {
-        Ok(st) => st,
+    let (st, ctx) = match result {
+        Ok(r) => r,
         Err(e) => {
             eprintln!("vpr: {e:#}");
             std::process::exit(1);
@@ -188,17 +205,27 @@ async fn run_digest(d: DigestArgs) -> Result<()> {
     if let Some(w) = &st.error {
         eprintln!("vpr: warning: {w}");
     }
+    let mut exit_code = 0;
     if let Some(dir) = &d.out {
-        match digest::write_out(dir, &st, d.since_review) {
+        match digest::write_out(dir, &st, d.since_review, ctx.as_deref()) {
             Ok(warns) => {
                 for w in warns {
                     eprintln!("vpr: warning: {w}");
                 }
-                eprintln!("vpr: wrote {} (digest.md, digest.json, files/, full/)", dir.display());
+                eprintln!("vpr: wrote {} (digest.md, digest.json, files/, full/, context/)", dir.display());
             }
             Err(e) => {
+                // The analysis was paid for: still print the digest, but fail.
                 eprintln!("vpr: could not write {}: {e}", dir.display());
-                std::process::exit(1);
+                exit_code = 1;
+            }
+        }
+    }
+    if d.review {
+        for (agent, r) in &st.reviews {
+            if r.status == model::ReviewStatus::Error {
+                eprintln!("vpr: the {agent} reviewer failed: {}", r.error.as_deref().unwrap_or("unknown error"));
+                exit_code = 1;
             }
         }
     }
@@ -206,11 +233,20 @@ async fn run_digest(d: DigestArgs) -> Result<()> {
         eprintln!("vpr: --since-review: no earlier review of yours found; listing every file");
     }
     let text = match d.format {
-        Format::Md => digest::markdown(&st, d.since_review),
+        Format::Md => digest::markdown_text(&st, d.since_review),
         Format::Json => serde_json::to_string(&digest::json(&st))?,
     };
     eprintln!("vpr: digest ~{} tokens ({} chars)", digest::approx_tokens(&text), text.chars().count());
-    println!("{text}");
+    // digest.md holds exactly these bytes.
+    print!("{text}");
+    if matches!(d.format, Format::Json) {
+        println!();
+    }
+    use std::io::Write as _;
+    let _ = std::io::stdout().flush();
+    if exit_code != 0 {
+        std::process::exit(exit_code);
+    }
     Ok(())
 }
 

@@ -16,6 +16,14 @@ bigger than a handful of files.
 - Cost and time: about 20 to 80s and $0.05 to $0.50 on the user's Claude subscription (more files, more cost).
   `--review` adds 10s to 3 min and more cost; only use it when the user wants an AI second opinion.
 
+## Timeouts (read before running)
+
+The analysis takes 20 to 80s; with `--review` the Claude reviewer alone can take 2 to 3 minutes. Claude Code's default
+Bash timeout is 120s and would kill vpr halfway, and a naive retry pays for the whole analysis twice. So:
+
+- Run vpr with a 10-minute timeout (`timeout: 600000`), or in the background and poll for `<dir>/digest.md`.
+- Never re-run after a timeout or an error without first checking `<dir>` for `digest.md`; if it exists, the run finished.
+
 ## Hard rule
 
 Never post comments, reviews or approvals to the PR (no `gh pr review`, `gh pr comment`, API writes) unless the user
@@ -29,9 +37,13 @@ vpr digest <PR URL> --out <scratch dir> --review   # also runs Claude and Codex 
 vpr digest <PR URL> --format json                  # compact JSON on stdout instead of markdown
 ```
 
-Use a fresh scratch directory (for example `mktemp -d`); vpr overwrites its own output in it. Progress goes to
-stderr, so stdout is just the digest. Other flags: `--reviewers claude,codex`, `--since-review` (only files changed since
-the user's last review). Exit code 1 means fetch or AI failure (message on stderr), 2 means bad usage.
+Always use a fresh scratch directory (`mktemp -d`), never your own source tree or a directory with files you care
+about. vpr writes a `.vpr-digest` marker there and replaces `files/`, `full/` and `context/` on every run; it refuses
+(exit 2, nothing touched) a non-empty directory it does not recognise and any git checkout root. The directory is
+checked before the paid analysis starts. Progress goes to stderr, so stdout is just the digest (byte-identical to
+`digest.md`). Other flags: `--reviewers claude,codex`, `--since-review` (only files changed since
+the user's last review). Exit code 1 means fetch or AI failure, a failed reviewer under `--review`, or an output write failure (message on
+stderr; the digest is still printed when the analysis finished), 2 means bad usage or a refused `--out` directory.
 
 ## Output
 
@@ -40,6 +52,7 @@ the user's last review). Exit code 1 means fetch or AI failure (message on stder
 <dir>/digest.json            the same, machine readable, with every file's summary, risk, pattern, threads
 <dir>/files/<path>.diff      one file's diff with new-side line numbers, noise collapsed, header with summary/risk/threads
 <dir>/full/<path>.diff       the same without collapsing
+<dir>/context/<path>         the full file at the PR head (changed text files, risk order, size-limited), plain source
 ```
 
 In digest.md: a header, the overview, the description check (claims not found or partial, changes the description
@@ -58,7 +71,15 @@ Flags: `[noise 97% moved]` mostly moved or whitespace changes, `[pattern p1]` sa
 4. Open `files/<path>.diff` for every high and medium risk file, for outliers, and for anything you need to verify.
    Use `full/<path>.diff` only when a collapsed marker hides something you need.
 5. Check unresolved threads and description-check mismatches against the diffs: is the concern addressed, is the claim true?
-6. If something is not in the digest (a callsite, a test), read it in the repository rather than guessing.
+6. If something is not in the digest (a callsite, a test), look at the code instead of guessing. First try
+   `<dir>/context/<path>` (the full file at the PR head). Otherwise, in a checkout of the PR head read the file there;
+   outside a checkout fetch it at the head SHA from the digest header (the `head` value, full 40 characters):
+   `gh api "repos/<owner>/<repo>/contents/<path>?ref=<head_sha>" -H "Accept: application/vnd.github.raw"`
+   (Bitbucket: `https://api.bitbucket.org/2.0/repositories/<ws>/<repo>/src/<head_sha>/<path>`).
+7. Verify every claim that depends on code outside the diff (a guard, a caller, an invariant) in the full file before
+   you report it as a bug; if you cannot verify it, say so and rate it low. AI reviewer findings under `--review` are
+   leads, not facts: check them the same way. Findings may carry a suggested replacement and an agreement mark
+   (`agree` = same issue, `same spot` = same place but different severity).
 
 ## Report
 

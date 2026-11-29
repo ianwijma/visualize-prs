@@ -2,6 +2,7 @@
 
 use crate::analyze::*;
 use crate::diff;
+use crate::context::{self, FileContext};
 use crate::model::*;
 use anyhow::{anyhow, bail, Context, Result};
 use serde::{Deserialize, Serialize};
@@ -710,7 +711,8 @@ You are a meticulous senior engineer doing a private pre-review of a pull reques
 posted to the PR; the reviewer will read them and write their own comments, so be precise, evidence-based and useful rather than \
 polite or exhaustive.
 
-You get PR metadata, an overview, the file groups, per-file summaries, and diffs. In diffs, the number in the left column is \
+You get PR metadata, an overview, the file groups, per-file summaries, diffs, and (when available) the full current content of \
+the changed files at the PR head. In diffs, the number in the left column is \
 the line number on the NEW side of the change (blank for deleted lines); '+' marks added lines, '-' deleted lines.
 
 Find real problems: bugs, logic errors, missed edge cases, security issues, data-loss or concurrency hazards, broken or missing \
@@ -720,12 +722,18 @@ documentation that no longer matches the code. Do not pad with style nitpicks, p
 Findings: for each, give path (exactly as listed), line (new-side line number from the left column, or null if it applies to the \
 file as a whole), end_line (last new-side line when the problem spans several lines, else null), severity (critical = will break \
 prod or is a security hole; major = likely bug or significant design flaw; minor = real but low impact; nit = optional polish), a \
-short title, and a body that explains the problem and why it matters. suggestion: only when you are confident of a concrete fix, \
-an object {replacement, start_line, end_line}: replacement is the complete new text for exactly the new-side lines \
-start_line..end_line (inclusive, all of them visible in the diff; no line-number prefixes, no diff markers, keep the indentation; \
-an empty string deletes those lines); otherwise null. Report at most 30 findings, most severe first. Only report an issue if you \
-can point to the code; if you are unsure, say so in the body. If part of the diff was omitted due to size, mention that in the \
-summary.
+short title, and a body that explains the problem and why it matters.
+
+suggestion: for EVERY finding whose fix fits in at most 15 visible new-side lines, include a suggestion \
+{replacement, start_line, end_line}: replacement is the complete new text for exactly the new-side lines start_line..end_line \
+(inclusive, every one of them visible in the diff; no line-number prefixes, no diff markers, preserve the indentation; an empty \
+string deletes those lines). Use null only for design-level issues or when the fix needs code that is not shown. Worked example: \
+the diff shows `   42      let n = items.len() - 1;` and `   43      for i in 0..n {`; if items can be empty, the finding is at line 42 \
+and the suggestion is {replacement: \"    let n = items.len().saturating_sub(1);\", start_line: 42, end_line: 42}.
+
+Report at most 30 findings, most severe first. Only report an issue if you can point to the code. If a claim depends on code you \
+cannot see, say so explicitly in the body and use at most minor severity; check the full file context before claiming that \
+something is missing or unguarded. If part of the diff was omitted due to size, mention that in the summary.
 
 verdict: approve (no meaningful problems), comment (non-blocking observations), request_changes (at least one critical or major \
 problem). summary: markdown, 1-3 short paragraphs on overall quality, the most important risks and what to look at first. \
@@ -776,13 +784,13 @@ pub fn review_schema() -> Value {
     })
 }
 
-pub const REVIEW_BUDGET_CHARS: usize = 400_000;
+pub const REVIEW_BUDGET_CHARS: usize = 300_000;
 const REVIEW_PER_FILE_CHARS: usize = 40_000;
 pub const CODEX_TIMEOUT: Duration = Duration::from_secs(600);
 pub const CLAUDE_REVIEW_TIMEOUT: Duration = Duration::from_secs(1200);
-const CODEX_NO_TOOLS: &str = "Do not run commands; answer only from the provided diff.";
+const CODEX_NO_TOOLS: &str = "Do not run commands; answer only from the provided diff and file context.";
 
-fn risk_rank(f: &FileDiff) -> u8 {
+pub(crate) fn risk_rank(f: &FileDiff) -> u8 {
     match f.analysis.as_ref().map(|a| a.risk.as_str()) {
         Some("high") => 0,
         Some("medium") => 1,
@@ -791,7 +799,7 @@ fn risk_rank(f: &FileDiff) -> u8 {
 }
 
 /// The review prompt body shared by all agents: PR data plus budgeted diffs with new-side line numbers.
-pub fn review_input(pr: &Pr, graph: &Graph, files: &[FileDiff], budget: usize) -> String {
+pub fn review_input(pr: &Pr, graph: &Graph, files: &[FileDiff], budget: usize, ctx: Option<&FileContext>) -> String {
     let mut s = format!(
         "# PR #{}: {}\nAuthor: {} | {} <- {} | +{}/-{} in {} files\n\n## Description\n{}\n\n## Overview (AI)\n{}\n\n## Groups\n",
         pr.number,
@@ -837,6 +845,10 @@ pub fn review_input(pr: &Pr, graph: &Graph, files: &[FileDiff], budget: usize) -
     }
     if !omitted.is_empty() {
         s.push_str(&format!("\n[Diffs omitted because of the size budget: {}]\n", omitted.join(", ")));
+    }
+    if let Some(c) = ctx {
+        let b = context::TOTAL_BUDGET.min((budget + context::TOTAL_BUDGET).saturating_sub(s.len()));
+        s.push_str(&context::render_section(c, files, b));
     }
     s
 }
@@ -897,11 +909,12 @@ fn valid_suggestion(s: Option<RawSuggestion>, visible: &HashSet<u32>) -> Option<
 
 /// Normalise one agent's output: unknown paths dropped, enums defaulted, ids assigned, suggestions
 /// checked against the lines the diff actually shows.
-pub fn validate_review(raw: RawReview, agent: Agent, files: &[FileDiff]) -> ReviewResult {
+pub fn validate_review(raw: RawReview, agent: Agent, files: &[FileDiff], run: u32) -> ReviewResult {
     let verdict = raw.verdict.trim().to_ascii_lowercase();
     let verdict = if ["approve", "comment", "request_changes"].contains(&verdict.as_str()) { verdict } else { "comment".into() };
     let visible = visible_lines(files);
     let empty = HashSet::new();
+    let (mut proposed, mut dropped) = (0usize, 0usize);
     let findings = raw
         .findings
         .into_iter()
@@ -914,9 +927,12 @@ pub fn validate_review(raw: RawReview, agent: Agent, files: &[FileDiff]) -> Revi
                 (Some(a), Some(b)) if b > a as i64 && b <= u32::MAX as i64 => Some(b as u32),
                 _ => None,
             };
+            let had = f.suggestion.is_some();
             let suggestion = valid_suggestion(f.suggestion, visible.get(f.path.as_str()).unwrap_or(&empty));
+            proposed += had as usize;
+            dropped += (had && suggestion.is_none()) as usize;
             Finding {
-                id: format!("{}-{}", agent.id(), i + 1),
+                id: format!("{}-r{}-{}", agent.id(), run, i + 1),
                 agent: agent.id().to_string(),
                 path: f.path,
                 line,
@@ -927,9 +943,11 @@ pub fn validate_review(raw: RawReview, agent: Agent, files: &[FileDiff]) -> Revi
                 body: f.body.trim().to_string(),
                 suggestion,
                 agreed_by: Vec::new(),
+                agreement: None,
             }
         })
         .collect();
+    eprintln!("vpr: [review] {}: {proposed} suggestion(s) proposed, {dropped} dropped as invalid (lines not all visible in the diff)", agent.label());
     ReviewResult { verdict, summary: raw.summary.trim().to_string(), findings }
 }
 
@@ -937,30 +955,36 @@ fn span(f: &Finding) -> Option<(u32, u32)> {
     f.line.map(|l| (l, f.end_line.unwrap_or(l).max(l)))
 }
 
-/// Recompute `agreed_by` over every finished agent: another agent has a finding on the same path whose
-/// line range overlaps within +-3 lines. File-level findings (no line) never match.
+fn sev_step(s: &str) -> i32 {
+    ["critical", "major", "minor", "nit"].iter().position(|x| *x == s).unwrap_or(2) as i32
+}
+
+/// Recompute `agreed_by` and `agreement` over every finished agent: another agent has a finding on the same path
+/// whose line range overlaps within +-3 lines. `agreement` is `same_issue` when such a finding's severity is within
+/// one step of this one's, else `same_spot`. File-level findings (no line) never match.
 pub fn compute_agreement(reviews: &mut BTreeMap<String, AgentReview>) {
-    let spans: Vec<(String, String, u32, u32)> = reviews
+    let spans: Vec<(String, String, u32, u32, i32)> = reviews
         .iter()
         .filter(|(_, r)| r.status == ReviewStatus::Done)
-        .flat_map(|(a, r)| r.result.iter().flat_map(|x| x.findings.iter()).filter_map(move |f| span(f).map(|(s, e)| (a.clone(), f.path.clone(), s, e))))
+        .flat_map(|(a, r)| {
+            r.result.iter().flat_map(|x| x.findings.iter()).filter_map(move |f| span(f).map(|(s, e)| (a.clone(), f.path.clone(), s, e, sev_step(&f.severity))))
+        })
         .collect();
     for (agent, r) in reviews.iter_mut() {
         let Some(res) = r.result.as_mut() else { continue };
         for f in res.findings.iter_mut() {
-            f.agreed_by = match span(f) {
-                None => Vec::new(),
-                Some((s, e)) => {
-                    let mut by: Vec<String> = spans
-                        .iter()
-                        .filter(|(a, p, s2, e2)| a != agent && *p == f.path && *s2 <= e + 3 && s <= *e2 + 3)
-                        .map(|(a, ..)| a.clone())
-                        .collect();
-                    by.sort();
-                    by.dedup();
-                    by
-                }
-            };
+            f.agreed_by = Vec::new();
+            f.agreement = None;
+            let Some((s, e)) = span(f) else { continue };
+            let me = sev_step(&f.severity);
+            let hits: Vec<&(String, String, u32, u32, i32)> = spans.iter().filter(|(a, p, s2, e2, _)| a != agent && *p == f.path && *s2 <= e + 3 && s <= *e2 + 3).collect();
+            let mut by: Vec<String> = hits.iter().map(|h| h.0.clone()).collect();
+            by.sort();
+            by.dedup();
+            if !by.is_empty() {
+                f.agreement = Some(if hits.iter().any(|h| (h.4 - me).abs() <= 1) { "same_issue" } else { "same_spot" }.to_string());
+            }
+            f.agreed_by = by;
         }
     }
 }
@@ -974,8 +998,9 @@ pub struct ReviewRun {
 }
 
 /// Run one reviewer over the PR.
-pub async fn review(agent: Agent, claude_model: &str, codex_model: Option<&str>, pr: &Pr, graph: &Graph, files: &[FileDiff]) -> Result<(ReviewResult, ReviewRun)> {
-    let input = review_input(pr, graph, files, REVIEW_BUDGET_CHARS);
+#[allow(clippy::too_many_arguments)]
+pub async fn review(agent: Agent, claude_model: &str, codex_model: Option<&str>, pr: &Pr, graph: &Graph, files: &[FileDiff], ctx: Option<&FileContext>, run_no: u32) -> Result<(ReviewResult, ReviewRun)> {
+    let input = review_input(pr, graph, files, REVIEW_BUDGET_CHARS, ctx);
     let (value, run) = match agent {
         Agent::Claude => {
             let c = call(Lane::Interactive, claude_model, REVIEW_SYSTEM, Some(&review_schema()), &input, CLAUDE_REVIEW_TIMEOUT).await?;
@@ -988,7 +1013,7 @@ pub async fn review(agent: Agent, claude_model: &str, codex_model: Option<&str>,
         }
     };
     let raw: RawReview = serde_json::from_value(value).with_context(|| format!("unexpected {} review output shape", agent.label()))?;
-    Ok((validate_review(raw, agent, files), run))
+    Ok((validate_review(raw, agent, files, run_no), run))
 }
 
 // ---------------------------------------------------------------------- Codex runner
@@ -1345,6 +1370,17 @@ fn push_diffs(s: &mut String, files: &[&FileDiff], budget: usize, per_file_div: 
     }
 }
 
+/// Append the file's content at the PR head (whole when it fits, else windows around `hunks`), if known.
+fn push_file_context(ctx: &mut String, fctx: Option<&FileContext>, path: &str, hunks: &[&Hunk], budget: usize) {
+    let Some(content) = fctx.and_then(|c| c.get(path)) else { return };
+    let cap = context::PER_FILE.min(budget / 2);
+    if cap < 2_000 {
+        return;
+    }
+    let (body, windowed) = context::render_file(content, hunks, cap);
+    ctx.push_str(&format!("\n\nFull file at head{}:\n{body}", if windowed { " (excerpts around the changed lines)" } else { "" }));
+}
+
 /// Order for the PR-scope ask: added files and files in early review-order groups first, then by risk.
 fn pr_scope_order<'a>(files: &'a [FileDiff], graph: Option<&Graph>) -> Vec<&'a FileDiff> {
     let mut pos: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
@@ -1370,7 +1406,7 @@ fn pr_scope_order<'a>(files: &'a [FileDiff], graph: Option<&Graph>) -> Vec<&'a F
 }
 
 /// Build the model input for an ask request. `Err` = a user-facing 400-style message.
-pub fn ask_input(pr: &Pr, graph: Option<&Graph>, files: &[FileDiff], req: &AskReq, budget: usize) -> Result<String, String> {
+pub fn ask_input(pr: &Pr, graph: Option<&Graph>, files: &[FileDiff], req: &AskReq, budget: usize, fctx: Option<&FileContext>) -> Result<String, String> {
     let mut s = format!("# PR #{}: {}\n", pr.number, pr.title);
     let find = |p: &str| files.iter().find(|f| f.path == p);
     let kind = req.scope.kind.as_str();
@@ -1389,6 +1425,7 @@ pub fn ask_input(pr: &Pr, graph: Option<&Graph>, files: &[FileDiff], req: &AskRe
             let one = FileDiff { hunks: vec![h.clone()], ..f.clone() };
             let (d, _) = diff::render(&one, budget.min(30_000), true);
             ctx.push_str(&format!("\nSelected hunk:\n{d}"));
+            push_file_context(&mut ctx, fctx, path, &[h], budget);
         }
         "file" => {
             let path = req.scope.path.as_deref().ok_or("scope.path is required for file scope")?;
@@ -1401,6 +1438,9 @@ pub fn ask_input(pr: &Pr, graph: Option<&Graph>, files: &[FileDiff], req: &AskRe
             }
             ctx.push_str("\nSelected file:");
             push_diffs(&mut ctx, &[f], budget, 1, false);
+            let hunks: Vec<&Hunk> = f.hunks.iter().collect();
+            let left = budget.saturating_sub(ctx.len());
+            push_file_context(&mut ctx, fctx, path, &hunks, left);
         }
         "group" => {
             let id = req.scope.id.as_deref().ok_or("scope.id is required for group scope")?;
@@ -1466,11 +1506,11 @@ pub fn validate_ask(value: &Value, paths: &HashSet<&str>) -> Option<AskAnswer> {
 }
 
 /// Hunk scope uses Haiku (no schema flag, JSON requested in the prompt); other scopes use Sonnet with a schema.
-pub async fn ask(haiku: &str, sonnet: &str, pr: &Pr, graph: Option<&Graph>, files: &[FileDiff], req: &AskReq) -> Result<(AskAnswer, Call), AskError> {
+pub async fn ask(haiku: &str, sonnet: &str, pr: &Pr, graph: Option<&Graph>, files: &[FileDiff], req: &AskReq, fctx: Option<&FileContext>) -> Result<(AskAnswer, Call), AskError> {
     if req.question.trim().is_empty() {
         return Err(AskError::Bad("question is empty".into()));
     }
-    let input = ask_input(pr, graph, files, req, ASK_BUDGET_CHARS).map_err(AskError::Bad)?;
+    let input = ask_input(pr, graph, files, req, ASK_BUDGET_CHARS, fctx).map_err(AskError::Bad)?;
     let timeout = Duration::from_secs(60);
     let c = if req.scope.kind == "hunk" {
         call(Lane::Interactive, haiku, &format!("{ASK_SYSTEM}{ASK_FORMAT}"), None, &input, timeout).await
@@ -1544,17 +1584,17 @@ mod tests {
             ]
         }))
         .unwrap();
-        let r = validate_review(raw, Agent::Codex, &diff_file("a.rs"));
+        let r = validate_review(raw, Agent::Codex, &diff_file("a.rs"), 1);
         assert_eq!(r.verdict, "comment");
         assert_eq!(r.summary, "s");
         assert_eq!(r.findings.len(), 2);
         assert_eq!(r.findings[0].severity, "major");
         assert_eq!(r.findings[0].line, Some(12));
         assert_eq!(r.findings[0].end_line, None);
-        assert_eq!(r.findings[0].id, "codex-1");
+        assert_eq!(r.findings[0].id, "codex-r1-1");
         assert_eq!(r.findings[0].agent, "codex");
         assert_eq!(r.findings[0].side, "RIGHT");
-        assert_eq!(r.findings[1].id, "codex-2");
+        assert_eq!(r.findings[1].id, "codex-r1-2");
         assert_eq!(r.findings[1].line, None);
         assert_eq!(r.findings[1].severity, "minor");
     }
@@ -1568,7 +1608,7 @@ mod tests {
             "findings": [sug(10, 12), sug(11, 11), sug(21, 21), sug(12, 20), sug(9, 10), sug(0, 1), sug(12, 11), sug(20, 21)]
         }))
         .unwrap();
-        let r = validate_review(raw, Agent::Claude, &diff_file("a.rs"));
+        let r = validate_review(raw, Agent::Claude, &diff_file("a.rs"), 1);
         let got: Vec<Option<(u32, u32)>> = r.findings.iter().map(|f| f.suggestion.as_ref().map(|s| (s.start_line, s.end_line))).collect();
         // 10-12 ok, 11 ok, 21 ok, 12-20 spans a gap, 9 not shown, 0 invalid, reversed invalid, 20 is a deleted line
         assert_eq!(got, vec![Some((10, 12)), Some((11, 11)), Some((21, 21)), None, None, None, None, None]);
@@ -1607,6 +1647,7 @@ mod tests {
             duration_ms: None,
             cost_usd: None,
             tokens: None,
+            run: 1,
             result: Some(ReviewResult { verdict: "comment".into(), summary: String::new(), findings }),
         }
     }
@@ -1624,6 +1665,7 @@ mod tests {
             body: "b".into(),
             suggestion: None,
             agreed_by: vec![],
+            agreement: None,
         }
     }
 
@@ -1639,6 +1681,8 @@ mod tests {
         let c = &m["claude"].result.as_ref().unwrap().findings;
         let x = &m["codex"].result.as_ref().unwrap().findings;
         assert_eq!(c[0].agreed_by, vec!["codex"]); // 15 is within 3 of 12
+        assert_eq!(c[0].agreement.as_deref(), Some("same_issue"));
+        assert_eq!(c[1].agreement, None);
         assert!(c[1].agreed_by.is_empty());
         assert!(c[2].agreed_by.is_empty()); // file-level never agrees
         assert_eq!(x[0].agreed_by, vec!["claude"]);
@@ -1682,7 +1726,7 @@ mod tests {
             }
         }
         let files = diff::parse_unified(&t);
-        let s = review_input(&Pr::default(), &Graph::default(), &files, 60_000);
+        let s = review_input(&Pr::default(), &Graph::default(), &files, 60_000, None);
         assert!(s.len() < 70_000, "len {}", s.len());
         assert!(s.contains("omitted"));
     }
@@ -1778,13 +1822,13 @@ mod tests {
             history: vec![],
             pr: None,
         };
-        let s = ask_input(&pr, None, &files, &mk("hunk", Some("a.rs"), Some(1)), 10_000).unwrap();
+        let s = ask_input(&pr, None, &files, &mk("hunk", Some("a.rs"), Some(1)), 10_000, None).unwrap();
         assert!(s.contains("+y") && !s.contains("+b"));
-        let s = ask_input(&pr, None, &files, &mk("file", Some("a.rs"), None), 10_000).unwrap();
+        let s = ask_input(&pr, None, &files, &mk("file", Some("a.rs"), None), 10_000, None).unwrap();
         assert!(s.contains("+y") && s.contains("+b"));
-        assert!(ask_input(&pr, None, &files, &mk("hunk", Some("a.rs"), Some(5)), 10_000).is_err());
-        assert!(ask_input(&pr, None, &files, &mk("file", Some("nope.rs"), None), 10_000).is_err());
-        assert!(ask_input(&pr, None, &files, &mk("galaxy", None, None), 10_000).is_err());
+        assert!(ask_input(&pr, None, &files, &mk("hunk", Some("a.rs"), Some(5)), 10_000, None).is_err());
+        assert!(ask_input(&pr, None, &files, &mk("file", Some("nope.rs"), None), 10_000, None).is_err());
+        assert!(ask_input(&pr, None, &files, &mk("galaxy", None, None), 10_000, None).is_err());
         let paths: HashSet<&str> = ["a.rs"].into_iter().collect();
         let a = validate_ask(&json!({"answer": " hi ", "refs": [{"path": "a.rs", "line": 2}, {"path": "zz", "line": 1}, {"path": "a.rs", "line": null}]}), &paths).unwrap();
         assert_eq!(a.answer, "hi");
@@ -1888,7 +1932,7 @@ mod tests {
         t.push_str("diff --git a/fresh.rs b/fresh.rs\nnew file mode 100644\n--- /dev/null\n+++ b/fresh.rs\n@@ -0,0 +1 @@\n+brand new\n");
         let files = diff::parse_unified(&t);
         let req = AskReq { question: "q".into(), scope: AskScope { kind: "pr".into(), ..Default::default() }, history: vec![], pr: None };
-        let s = ask_input(&Pr::default(), None, &files, &req, 50_000).unwrap();
+        let s = ask_input(&Pr::default(), None, &files, &req, 50_000, None).unwrap();
         for p in ["small0.rs", "small3.rs", "fresh.rs", "giant.rs"] {
             assert!(s.contains(&format!("=== {p}")), "{p} missing");
         }
@@ -1905,7 +1949,70 @@ mod tests {
         let mut files = diff::parse_unified(t);
         files[0].analysis = Some(Analysis { summary: "Adds b. The diff is truncated, so the rest is unknown.".into(), ..Default::default() });
         let req = AskReq { question: "q".into(), scope: AskScope { kind: "hunk".into(), path: Some("a.rs".into()), hunk: Some(0), ..Default::default() }, history: vec![], pr: None };
-        let s = ask_input(&Pr::default(), None, &files, &req, 10_000).unwrap();
+        let s = ask_input(&Pr::default(), None, &files, &req, 10_000, None).unwrap();
         assert!(s.contains("File summary: Adds b.") && !s.contains("truncated"));
+    }
+
+    #[test]
+    fn finding_ids_are_unique_per_run() {
+        let mk = || RawReview {
+            verdict: "comment".into(),
+            summary: String::new(),
+            findings: vec![RawFinding { path: "a.rs".into(), line: Some(1), severity: "minor".into(), title: "t".into(), ..RawFinding::default() }],
+        };
+        let r1 = validate_review(mk(), Agent::Claude, &diff_file("a.rs"), 1);
+        let r2 = validate_review(mk(), Agent::Claude, &diff_file("a.rs"), 2);
+        assert_eq!(r1.findings[0].id, "claude-r1-1");
+        assert_eq!(r2.findings[0].id, "claude-r2-1");
+        assert_ne!(r1.findings[0].id, r2.findings[0].id);
+    }
+
+    #[test]
+    fn agreement_is_same_spot_when_severities_are_far_apart() {
+        let mut m = BTreeMap::new();
+        let mut a = finding("claude", "a.rs", Some(10), None);
+        a.severity = "critical".into();
+        let mut b = finding("codex", "a.rs", Some(11), None);
+        b.severity = "minor".into();
+        let mut c = finding("codex", "a.rs", Some(10), None);
+        c.severity = "major".into();
+        m.insert("claude".to_string(), done(vec![a]));
+        m.insert("codex".to_string(), done(vec![b, c]));
+        compute_agreement(&mut m);
+        let x = &m["codex"].result.as_ref().unwrap().findings;
+        assert_eq!(m["claude"].result.as_ref().unwrap().findings[0].agreement.as_deref(), Some("same_issue")); // critical vs major
+        assert_eq!(x[0].agreement.as_deref(), Some("same_spot")); // minor vs critical
+        assert_eq!(x[1].agreement.as_deref(), Some("same_issue"));
+        assert_eq!(x[0].agreed_by, vec!["claude"]);
+    }
+
+    #[test]
+    fn ask_uses_file_context_for_file_and_hunk_scope_only() {
+        let files = diff_file("a.rs");
+        let pr = Pr::default();
+        let body: String = (1..=30).map(|i| format!("fn l{i}() {{}}\n")).collect();
+        let ctx = FileContext { files: vec![("a.rs".into(), body)] };
+        let mk = |kind: &str| AskReq {
+            scope: AskScope { kind: kind.into(), path: Some("a.rs".into()), hunk: Some(0), ..AskScope::default() },
+            question: "q".into(),
+            ..AskReq::default()
+        };
+        for kind in ["file", "hunk"] {
+            let s = ask_input(&pr, None, &files, &mk(kind), 50_000, Some(&ctx)).unwrap();
+            assert!(s.contains("Full file at head") && s.contains("   11  fn l11() {}"), "{kind}: {s}");
+            assert!(!ask_input(&pr, None, &files, &mk(kind), 50_000, None).unwrap().contains("Full file at head"));
+        }
+        let s = ask_input(&pr, None, &files, &mk("pr"), 50_000, Some(&ctx)).unwrap();
+        assert!(!s.contains("Full file at head"));
+    }
+
+    #[test]
+    fn review_input_appends_file_context_after_diffs() {
+        let files = diff_file("a.rs");
+        let ctx = FileContext { files: vec![("a.rs".into(), "fn one() {}\n".into())] };
+        let s = review_input(&Pr::default(), &Graph::default(), &files, 60_000, Some(&ctx));
+        let (d, c) = (s.find("## Diffs").unwrap(), s.find("## Full file context (at head)").unwrap());
+        assert!(d < c && s.contains("=== a.rs (full file)"));
+        assert!(!review_input(&Pr::default(), &Graph::default(), &files, 60_000, None).contains("Full file context"));
     }
 }

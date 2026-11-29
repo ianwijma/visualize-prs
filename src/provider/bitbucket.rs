@@ -43,6 +43,17 @@ pub fn pct(s: &str) -> String {
     o
 }
 
+/// Percent-encode a repository path, keeping the `/` separators.
+pub fn pct_path(p: &str) -> String {
+    p.split('/').map(pct).collect::<Vec<_>>().join("/")
+}
+
+/// Raw content of `path` at commit `sha`.
+pub async fn fetch_file(r: &PrRef, sha: &str, path: &str) -> Result<String> {
+    let (ws, repo, _) = parts(r);
+    get_within(format!("{API}/2.0/repositories/{ws}/{repo}/src/{sha}/{}", pct_path(path)), std::time::Duration::from_secs(30)).await
+}
+
 fn cfg_quote(v: &str) -> String {
     v.replace('\\', "\\\\").replace('"', "\\\"")
 }

@@ -114,6 +114,14 @@ pub async fn fetch(r: &PrRef) -> Result<Fetched> {
     }
 }
 
+/// Raw content of one file at a commit of the PR's repository.
+pub async fn fetch_file(r: &PrRef, sha: &str, path: &str) -> Result<String> {
+    match r {
+        PrRef::GitHub { .. } => github::fetch_file(r, sha, path).await,
+        PrRef::Bitbucket { .. } => bitbucket::fetch_file(r, sha, path).await,
+    }
+}
+
 pub async fn fetch_commit(r: &PrRef, sha: &str) -> Result<CommitDetail> {
     match r {
         PrRef::GitHub { .. } => github::fetch_commit(r, sha).await,

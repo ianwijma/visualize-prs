@@ -233,7 +233,7 @@ pub struct Graph {
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct Finding {
-    /// Stable id, `<agent>-<n>`.
+    /// Unique per run, `<agent>-r<run>-<n>`: re-running an agent never reuses an id of an earlier run.
     pub id: String,
     pub agent: String,
     pub path: String,
@@ -247,6 +247,10 @@ pub struct Finding {
     pub suggestion: Option<Suggestion>,
     /// Other agents that reported an overlapping finding (same path, ranges within 3 lines).
     pub agreed_by: Vec<String>,
+    /// `same_issue` (an agreeing finding has a severity within one step) or `same_spot` (same place, severities
+    /// differ by 2+ steps); `null` when `agreed_by` is empty.
+    #[serde(default)]
+    pub agreement: Option<String>,
 }
 
 /// Proposed replacement for the new-side lines `start_line..=end_line` (empty string = delete them).
@@ -326,6 +330,8 @@ pub struct AgentReview {
     pub cost_usd: Option<f64>,
     /// Tokens used, when the agent reports them (Codex).
     pub tokens: Option<u64>,
+    /// Per-PR, per-agent run counter (1 for the first run, 0 while the agent never ran). Part of every finding id.
+    pub run: u32,
     pub result: Option<ReviewResult>,
 }
 

@@ -1,6 +1,7 @@
 //! Shared in-memory application state and the background pipeline
 //! (fetch -> categorize -> relate -> ready), Opus review, commit lookups and the new-commit watcher.
 
+use crate::context::{self, FileContext};
 use crate::model::*;
 use crate::url::{self, PrRef};
 use crate::{ai, analyze, noise, provider};
@@ -39,6 +40,8 @@ pub struct Slot {
     finished_ms: Option<u64>,
     pr_ref: PrRef,
     commit_cache: HashMap<String, CommitDetail>,
+    /// Head content of the changed files, fetched on first use by a review (or `digest --out`).
+    file_ctx: Arc<tokio::sync::OnceCell<Arc<FileContext>>>,
     tasks: Tasks,
     /// Last time this slot was made active (orders the session list, most recent first).
     seq: u64,
@@ -57,6 +60,7 @@ impl Slot {
             finished_ms: None,
             pr_ref: r,
             commit_cache: HashMap::new(),
+            file_ctx: Arc::new(tokio::sync::OnceCell::new()),
             tasks: Tasks::default(),
             seq: 0,
         }
@@ -102,6 +106,8 @@ pub struct AppState {
     generation: u64,
     next_id: u64,
     next_seq: u64,
+    /// Review runs per (canonical PR url, agent); survives a refresh of the PR so finding ids are never reused.
+    runs: HashMap<(String, Agent), u32>,
 }
 
 impl AppState {
@@ -718,7 +724,7 @@ impl Shared {
 
     /// Answer a question about a PR of this session (`req.pr`, else the active one); Haiku for a hunk, Sonnet otherwise.
     pub async fn ask(self: &Arc<Self>, req: ai::AskReq) -> Result<ai::AskAnswer, ai::AskError> {
-        let (sid, pr, graph, files) = {
+        let (sid, pr, graph, files, cell, r) = {
             let g = self.inner.read();
             let slot = g.target(req.pr.as_deref()).map_err(|e| match e {
                 TargetError::NoPr => ai::AskError::Bad(e.to_string()),
@@ -727,14 +733,43 @@ impl Shared {
             let Some(pr) = slot.state.pr.clone() else {
                 return Err(ai::AskError::Bad("no PR is loaded yet".into()));
             };
-            (slot.id, pr, slot.state.graph.clone(), slot.state.files.clone())
+            (slot.id, pr, slot.state.graph.clone(), slot.state.files.clone(), slot.file_ctx.clone(), slot.pr_ref.clone())
         };
-        let (ans, call) = ai::ask(&self.opts.haiku_model, &self.opts.sonnet_model, &pr, graph.as_ref(), &files, &req).await?;
+        let fctx = self.ask_context(&cell, &r, &pr, &files, &req).await;
+        let (ans, call) = ai::ask(&self.opts.haiku_model, &self.opts.sonnet_model, &pr, graph.as_ref(), &files, &req, fctx.as_deref()).await?;
         self.update(sid, |s| {
             s.stats.ai_calls += 1;
             s.stats.cost_usd += call.cost;
         });
         Ok(ans)
+    }
+
+    /// Context for a file or hunk question: the cached PR-wide context if a review already fetched it, else just
+    /// the asked file (not cached). `None` for other scopes or when nothing could be fetched.
+    async fn ask_context(&self, cell: &tokio::sync::OnceCell<Arc<FileContext>>, r: &PrRef, pr: &Pr, files: &[FileDiff], req: &ai::AskReq) -> Option<Arc<FileContext>> {
+        if !matches!(req.scope.kind.as_str(), "file" | "hunk") {
+            return None;
+        }
+        if let Some(c) = cell.get() {
+            return Some(c.clone());
+        }
+        let path = req.scope.path.as_deref()?;
+        let f = files.iter().find(|f| f.path == path)?;
+        if !context::eligible(f) || !provider::is_hex_sha(&pr.head_sha) {
+            return None;
+        }
+        let c = tokio::time::timeout(Duration::from_secs(20), provider::fetch_file(r, &pr.head_sha, path)).await.ok()?.ok()?;
+        Some(Arc::new(FileContext { files: vec![(path.to_string(), c)] }))
+    }
+
+    /// Head content of the changed files of the PR `pr` (else the active one), fetched once and cached in its slot.
+    pub async fn file_context(self: &Arc<Self>, pr: Option<&str>) -> Option<Arc<FileContext>> {
+        let (cell, r, head, files) = {
+            let g = self.inner.read();
+            let slot = g.target(pr).ok()?;
+            (slot.file_ctx.clone(), slot.pr_ref.clone(), slot.state.pr.as_ref()?.head_sha.clone(), slot.state.files.clone())
+        };
+        Some(cell.get_or_init(|| async { Arc::new(context::fetch(&r, &head, &files).await) }).await.clone())
     }
 
     // ------------------------------------------------------------ AI review
@@ -767,7 +802,7 @@ impl Shared {
 
     /// Start the given reviewers for slot `id` (which need not be the active one), in parallel.
     fn start_review_for(self: &Arc<Self>, id: u64, agents: &[Agent]) -> Result<(), String> {
-        let (sid, pr, graph, files, started) = {
+        let (sid, pr, graph, files, started, cell, pr_ref) = {
             let mut g = self.inner.write();
             let Some(slot) = g.slot_by_id(id) else {
                 return Err("the PR analysis is not ready yet".into());
@@ -781,22 +816,27 @@ impl Shared {
             if slot.state.files.is_empty() {
                 return Err("this PR has no changed files to review (the diff came back empty)".into());
             }
-            let mut started = Vec::new();
-            for &a in agents {
-                if slot.state.reviews.get(a.id()).is_some_and(|r| r.status == ReviewStatus::Running) {
-                    continue;
-                }
+            let key = slot.pr_ref.canonical_url();
+            let (cell, pr_ref) = (slot.file_ctx.clone(), slot.pr_ref.clone());
+            let (pr_files, slot_id) = (slot.state.files.clone(), slot.id);
+            let to_start: Vec<Agent> = agents.iter().copied().filter(|a| !slot.state.reviews.get(a.id()).is_some_and(|r| r.status == ReviewStatus::Running)).collect();
+            let mut started: Vec<(Agent, u32)> = Vec::new();
+            for a in to_start {
+                let n = g.runs.entry((key.clone(), a)).or_insert(0);
+                *n += 1;
+                let run = *n;
                 let model = match a {
                     Agent::Claude => Some(self.opts.opus_model.clone()),
                     Agent::Codex => self.opts.codex_model.clone(),
                 };
+                let slot = g.slot_by_id(slot_id).expect("slot exists");
                 slot.state.reviews.insert(
                     a.id().to_string(),
-                    AgentReview { status: ReviewStatus::Running, error: None, model, duration_ms: None, cost_usd: None, tokens: None, result: None },
+                    AgentReview { status: ReviewStatus::Running, error: None, model, duration_ms: None, cost_usd: None, tokens: None, run, result: None },
                 );
-                started.push(a);
+                started.push((a, run));
             }
-            (slot.id, pr, graph, slot.state.files.clone(), started)
+            (slot_id, pr, graph, pr_files, started, cell, pr_ref)
         };
         if started.is_empty() {
             return Ok(());
@@ -804,14 +844,16 @@ impl Shared {
         // Agreement marks of a finished agent may refer to the run that is being replaced.
         self.update(sid, |s| ai::compute_agreement(&mut s.reviews));
         self.tx.send_modify(|v| *v += 1);
-        for agent in started {
-            eprintln!("vpr: [review] {} review started", agent.label());
+        for (agent, run_no) in started {
+            eprintln!("vpr: [review] {} review started (run {run_no})", agent.label());
             let me = self.clone();
             let (pr, graph, files) = (pr.clone(), graph.clone(), files.clone());
+            let (cell, pr_ref) = (cell.clone(), pr_ref.clone());
             let (opus, codex) = (self.opts.opus_model.clone(), self.opts.codex_model.clone());
             let h = tokio::spawn(async move {
                 let t0 = Instant::now();
-                let res = ai::review(agent, &opus, codex.as_deref(), &pr, &graph, &files).await;
+                let fctx = cell.get_or_init(|| async { Arc::new(context::fetch(&pr_ref, &pr.head_sha, &files).await) }).await.clone();
+                let res = ai::review(agent, &opus, codex.as_deref(), &pr, &graph, &files, Some(&fctx), run_no).await;
                 let duration_ms = t0.elapsed().as_millis() as u64;
                 match res {
                     Ok((result, run)) => {

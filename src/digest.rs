@@ -121,8 +121,10 @@ impl<'a> Ctx<'a> {
 
     fn flags(&self, f: &FileDiff) -> String {
         let mut v: Vec<String> = Vec::new();
+        let in_pattern = self.pat.contains_key(f.path.as_str());
         if f.noise_ratio >= 0.2 {
-            v.push(format!("[noise {}%{}]", pct(f.noise_ratio), noise_kind(f).map(|k| format!(" {k}")).unwrap_or_default()));
+            let kind = noise_kind(f).map(|k| if in_pattern && k == "rename" { "substitution".to_string() } else { k });
+            v.push(format!("[noise {}%{}]", pct(f.noise_ratio), kind.map(|k| format!(" {k}")).unwrap_or_default()));
         }
         if let Some((i, role)) = self.pat.get(f.path.as_str()) {
             let id = &self.st.patterns[*i].id;
@@ -273,7 +275,7 @@ fn render_md(st: &State, level: u8, since_only: bool) -> String {
         pr.deletions,
         st.files.len(),
         pr.commits,
-        pr.head_sha.chars().take(10).collect::<String>()
+        pr.head_sha
     );
     let _ = writeln!(o, "{}", pr.url);
 
@@ -318,7 +320,7 @@ fn render_md(st: &State, level: u8, since_only: bool) -> String {
             med
         );
     }
-    let noise_only: Vec<&str> = st.files.iter().filter(|f| is_all_noise(f)).map(|f| f.path.as_str()).collect();
+    let noise_only: Vec<&str> = st.files.iter().filter(|f| is_all_noise(f) && !ctx.pat.contains_key(f.path.as_str())).map(|f| f.path.as_str()).collect();
     if !noise_only.is_empty() {
         let _ = writeln!(o, "- Skip: {} file(s) are only moved/whitespace/rename noise.", noise_only.len());
     }
@@ -362,7 +364,7 @@ fn render_md(st: &State, level: u8, since_only: bool) -> String {
             let _ = writeln!(o, "{}", clip(summary, if level == 0 { 400 } else { 200 }));
         }
         let mut noise: Vec<&str> = Vec::new();
-        let mut members: BTreeMap<usize, Vec<&str>> = BTreeMap::new();
+        let mut members: BTreeMap<(usize, bool), Vec<&str>> = BTreeMap::new();
         let mut cold: Vec<&FileDiff> = Vec::new();
         let mut skipped_since: Vec<&str> = Vec::new();
         for f in &fs {
@@ -372,18 +374,25 @@ fn render_md(st: &State, level: u8, since_only: bool) -> String {
                     continue;
                 }
             }
-            if is_all_noise(f) {
-                noise.push(&f.path);
-                continue;
-            }
-            if !is_hot(f) {
-                if let Some((i, Role::Member)) = ctx.pat.get(f.path.as_str()) {
-                    members.entry(*i).or_default().push(&f.path);
-                    continue;
+            // Files of the first review-order group are always listed one by one.
+            if gi > 0 {
+                // Pattern membership first: the exemplar and the outliers are never folded or called noise.
+                let role = ctx.pat.get(f.path.as_str());
+                if let Some((i, Role::Member)) = role {
+                    if !is_hot(f) {
+                        members.entry((*i, is_all_noise(f))).or_default().push(&f.path);
+                        continue;
+                    }
                 }
-                if level >= 2 {
-                    cold.push(f);
-                    continue;
+                if role.is_none() {
+                    if is_all_noise(f) {
+                        noise.push(&f.path);
+                        continue;
+                    }
+                    if !is_hot(f) && level >= 2 {
+                        cold.push(f);
+                        continue;
+                    }
                 }
             }
             file_line(&ctx, f, level, &mut o);
@@ -392,10 +401,11 @@ fn render_md(st: &State, level: u8, since_only: bool) -> String {
             let names: Vec<&str> = cold.iter().map(|f| f.path.as_str()).collect();
             let _ = writeln!(o, "- {} low-risk file(s) folded: {}", cold.len(), paths_compact(&names, level >= 3));
         }
-        for (i, ps) in members {
+        for ((i, subst_only), ps) in members {
             let p = &st.patterns[i];
             let sub = p.substitution.as_ref().map(|s| format!(" `{s}`")).unwrap_or_default();
-            let _ = writeln!(o, "- pattern {}{} \u{b7} {} more file(s) identical to `{}`: {}", p.id, sub, ps.len(), p.exemplar, paths_compact(&ps, level >= 1));
+            let what = if subst_only { " (substitution only)" } else { "" };
+            let _ = writeln!(o, "- pattern {}{what}{} \u{b7} {} more file(s) identical to `{}`: {}", p.id, sub, ps.len(), p.exemplar, paths_compact(&ps, level >= 1));
         }
         if !noise.is_empty() {
             let _ = writeln!(o, "- {} noise-only file(s) (moved/whitespace/rename, skip): {}", noise.len(), paths_compact(&noise, level >= 1));
@@ -511,19 +521,40 @@ fn review_md(st: &State, level: u8) -> String {
             (Some(l), None) => format!("{}:{l}", f.path),
             _ => f.path.clone(),
         };
-        let agent = if f.agreed_by.is_empty() { f.agent.clone() } else { format!("{} + {} agree", f.agent, f.agreed_by.join(", ")) };
+        let agent = if f.agreed_by.is_empty() {
+            f.agent.clone()
+        } else if f.agreement.as_deref() == Some("same_spot") {
+            format!("{}; {} flagged the same spot, different severity", f.agent, f.agreed_by.join(", "))
+        } else {
+            format!("{} + {} agree", f.agent, f.agreed_by.join(", "))
+        };
         let _ = writeln!(o, "- [{}] `{}` ({}) **{}**: {}", f.severity, loc, agent, clip(&f.title, 120), clip(&f.body, if level == 0 { 500 } else { 250 }));
         if let Some(s) = &f.suggestion {
             let lines = s.replacement.lines().count();
             if lines <= 8 && level == 0 {
                 let _ = writeln!(o, "  - suggested replacement for lines {}-{}:", s.start_line, s.end_line);
-                let _ = writeln!(o, "    ```\n{}\n    ```", s.replacement.lines().map(|l| format!("    {l}")).collect::<Vec<_>>().join("\n"));
+                let fence = fence_for(&s.replacement);
+                let _ = writeln!(o, "    {fence}\n{}\n    {fence}", s.replacement.lines().map(|l| format!("    {l}")).collect::<Vec<_>>().join("\n"));
             } else {
                 let _ = writeln!(o, "  - a suggested replacement for lines {}-{} exists (digest.json)", s.start_line, s.end_line);
             }
         }
     }
     o
+}
+
+/// A backtick fence longer than any backtick run in `text` (at least three).
+fn fence_for(text: &str) -> String {
+    let (mut longest, mut cur) = (0usize, 0usize);
+    for c in text.chars() {
+        if c == '`' {
+            cur += 1;
+            longest = longest.max(cur);
+        } else {
+            cur = 0;
+        }
+    }
+    "`".repeat((longest + 1).max(3))
 }
 
 fn warnings(st: &State) -> Vec<String> {
@@ -623,7 +654,7 @@ pub fn json(st: &State) -> Value {
         .map(|(k, r)| {
             (
                 k,
-                json!({ "status": r.status, "error": r.error, "model": r.model, "duration_ms": r.duration_ms, "cost_usd": r.cost_usd,
+                json!({ "status": r.status, "error": r.error, "model": r.model, "run": r.run, "duration_ms": r.duration_ms, "cost_usd": r.cost_usd,
                         "verdict": r.result.as_ref().map(|x| x.verdict.clone()), "summary": r.result.as_ref().map(|x| x.summary.clone()),
                         "findings": r.result.as_ref().map(|x| x.findings.clone()).unwrap_or_default() }),
             )
@@ -755,8 +786,8 @@ pub fn safe_rel_path(p: &str) -> Option<PathBuf> {
     Some(out)
 }
 
-/// `<base>/<rel>.diff`, creating parent directories; refuses to write through a symlink.
-fn write_diff(base: &Path, rel: &Path, text: &str) -> std::io::Result<()> {
+/// `<base>/<rel><suffix>`, creating parent directories; refuses to write through a symlink.
+fn write_rel(base: &Path, rel: &Path, suffix: &str, text: &str) -> std::io::Result<()> {
     let mut dir = base.to_path_buf();
     let comps: Vec<_> = rel.components().collect();
     for (i, c) in comps.iter().enumerate() {
@@ -770,7 +801,7 @@ fn write_diff(base: &Path, rel: &Path, text: &str) -> std::io::Result<()> {
         }
     }
     let mut name = comps.last().map(|c| c.as_os_str().to_os_string()).unwrap_or_default();
-    name.push(".diff");
+    name.push(suffix);
     let target = dir.join(name);
     if std::fs::symlink_metadata(&target).is_ok_and(|m| m.file_type().is_symlink()) {
         return Err(std::io::Error::other("refusing to write through a symlink"));
@@ -786,15 +817,101 @@ fn reset_dir(p: &Path) -> std::io::Result<()> {
     }
 }
 
-/// Write `digest.md`, `digest.json`, `files/<path>.diff` (collapsed) and `full/<path>.diff` into `dir`.
-/// Returns warnings (skipped paths, failed writes).
-pub fn write_out(dir: &Path, st: &State, since_only: bool) -> std::io::Result<Vec<String>> {
+/// Marker file that says "vpr owns this directory": only then are `files/`, `full/` and `context/` cleared.
+pub const MARKER: &str = ".vpr-digest";
+
+#[derive(Debug)]
+pub enum OutError {
+    /// The directory is not vpr's and nothing was touched (usage error, exit 2).
+    Refused(String),
+    Io(std::io::Error),
+}
+
+impl std::fmt::Display for OutError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            OutError::Refused(m) => f.write_str(m),
+            OutError::Io(e) => e.fmt(f),
+        }
+    }
+}
+
+impl From<std::io::Error> for OutError {
+    fn from(e: std::io::Error) -> Self {
+        OutError::Io(e)
+    }
+}
+
+/// True when `p` (a directory) holds nothing but `*.diff` files and directories of them.
+fn only_diffs(p: &Path) -> bool {
+    let Ok(rd) = std::fs::read_dir(p) else { return false };
+    rd.flatten().all(|e| match e.file_type() {
+        Ok(t) if t.is_dir() => only_diffs(&e.path()),
+        Ok(t) if t.is_file() => e.path().extension().is_some_and(|x| x == "diff"),
+        _ => false,
+    })
+}
+
+/// Decide whether `dir` may be used (and cleared) as digest output; create it and the marker.
+/// Without the marker, `dir` must be new/empty, hold only earlier vpr output (digest.md/json plus `files/` and `full/`
+/// containing only `.diff` files), and not be a git checkout root. Nothing is deleted before this succeeds.
+pub fn prepare_out(dir: &Path) -> Result<(), OutError> {
+    let marked = dir.join(MARKER).is_file();
+    if dir.exists() && !dir.is_dir() {
+        return Err(OutError::Refused(format!("{} exists and is not a directory", dir.display())));
+    }
+    if !marked && dir.is_dir() {
+        let hint = "use a fresh scratch directory (for example `mktemp -d`)";
+        if dir.join(".git").exists() {
+            return Err(OutError::Refused(format!("refusing to write into {}: it looks like a git checkout; {hint}", dir.display())));
+        }
+        let mut foreign: Vec<String> = Vec::new();
+        for e in std::fs::read_dir(dir)?.flatten() {
+            let name = e.file_name().to_string_lossy().into_owned();
+            let ok = match name.as_str() {
+                "digest.md" | "digest.json" => true,
+                "files" | "full" => only_diffs(&e.path()),
+                _ => false,
+            };
+            if !ok {
+                foreign.push(name);
+            }
+        }
+        if !foreign.is_empty() {
+            foreign.sort();
+            foreign.truncate(5);
+            return Err(OutError::Refused(format!(
+                "refusing to use {} as --out: it is not empty and has no {MARKER} marker (found: {}); {hint}",
+                dir.display(),
+                foreign.join(", ")
+            )));
+        }
+    }
     std::fs::create_dir_all(dir)?;
-    reset_dir(&dir.join("files"))?;
-    reset_dir(&dir.join("full"))?;
-    std::fs::create_dir_all(dir.join("files"))?;
-    std::fs::create_dir_all(dir.join("full"))?;
-    std::fs::write(dir.join("digest.md"), markdown(st, since_only))?;
+    for sub in ["files", "full", "context"] {
+        reset_dir(&dir.join(sub))?;
+    }
+    for sub in ["files", "full"] {
+        std::fs::create_dir_all(dir.join(sub))?;
+    }
+    std::fs::write(dir.join(MARKER), "written by vpr digest --out; files/, full/ and context/ in here are replaced on every run\n")?;
+    Ok(())
+}
+
+/// The markdown digest as written to `digest.md` and printed on stdout: always newline-terminated.
+pub fn markdown_text(st: &State, since_only: bool) -> String {
+    let mut t = markdown(st, since_only);
+    if !t.ends_with('\n') {
+        t.push('\n');
+    }
+    t
+}
+
+/// Write `digest.md`, `digest.json`, `files/<path>.diff` (collapsed), `full/<path>.diff` and, when given, the head
+/// content `context/<path>` into `dir` (after `prepare_out`). Returns warnings (skipped paths, failed writes).
+pub fn write_out(dir: &Path, st: &State, since_only: bool, ctx: Option<&crate::context::FileContext>) -> Result<Vec<String>, OutError> {
+    prepare_out(dir)?;
+    std::fs::write(dir.join("digest.md"), markdown_text(st, since_only))?;
     std::fs::write(dir.join("digest.json"), serde_json::to_string(&json(st)).unwrap_or_default())?;
     let mut warns = Vec::new();
     for f in &st.files {
@@ -803,8 +920,18 @@ pub fn write_out(dir: &Path, st: &State, since_only: bool) -> std::io::Result<Ve
             continue;
         };
         for (sub, collapse) in [("files", true), ("full", false)] {
-            if let Err(e) = write_diff(&dir.join(sub), &rel, &file_diff(st, f, collapse)) {
+            if let Err(e) = write_rel(&dir.join(sub), &rel, ".diff", &file_diff(st, f, collapse)) {
                 warns.push(format!("could not write {sub}/{}.diff: {e}", f.path));
+            }
+        }
+    }
+    if ctx.is_some_and(|c| !c.files.is_empty()) {
+        std::fs::create_dir_all(dir.join("context"))?;
+    }
+    for (path, content) in ctx.map(|c| c.files.as_slice()).unwrap_or(&[]) {
+        if let Some(rel) = safe_rel_path(path) {
+            if let Err(e) = write_rel(&dir.join("context"), &rel, "", content) {
+                warns.push(format!("could not write context/{path}: {e}"));
             }
         }
     }
@@ -924,6 +1051,7 @@ mod tests {
                         body: "It breaks.".into(),
                         suggestion: None,
                         agreed_by: vec!["codex".into()],
+                        agreement: Some("same_issue".into()),
                     }],
                 }),
                 ..AgentReview::default()
@@ -1040,14 +1168,14 @@ mod tests {
         let mut st = fixture();
         st.files.push(file("../evil.rs", "low", 1, 1));
         st.files.push(file("/abs.rs", "low", 1, 1));
-        let warns = write_out(&dir, &st, false).unwrap();
+        let warns = write_out(&dir, &st, false, None).unwrap();
         assert_eq!(warns.len(), 2, "{warns:?}");
         assert!(dir.join("digest.md").is_file() && dir.join("digest.json").is_file());
         assert!(dir.join("files/src/a.rs.diff").is_file());
         assert!(dir.join("full/tests/t.rs.diff").is_file());
         assert!(!base.join("evil.rs.diff").exists() && !base.join("evil.rs").exists());
         // rerun overwrites cleanly
-        assert!(write_out(&dir, &st, false).is_ok());
+        assert!(write_out(&dir, &st, false, None).is_ok());
         let _ = std::fs::remove_dir_all(&base);
     }
 
@@ -1059,5 +1187,111 @@ mod tests {
         assert!(md.contains("`src/b.rs` +3"));
         assert!(!md.contains("- `src/a.rs` +10"));
         assert!(md.contains("unchanged since your last review"));
+    }
+
+    fn scratch(name: &str) -> PathBuf {
+        let d = Path::new(env!("CARGO_MANIFEST_DIR")).join("target").join("digest-test-marker").join(name);
+        let _ = std::fs::remove_dir_all(&d);
+        d
+    }
+
+    #[test]
+    fn out_dir_marker_protects_user_files() {
+        // a user directory with its own files/ and full/ is refused and untouched
+        let d = scratch("user");
+        std::fs::create_dir_all(d.join("files")).unwrap();
+        std::fs::create_dir_all(d.join("full")).unwrap();
+        std::fs::write(d.join("files/notes.txt"), "mine").unwrap();
+        std::fs::write(d.join("full/keep.rs"), "mine").unwrap();
+        assert!(matches!(prepare_out(&d), Err(OutError::Refused(_))));
+        assert!(matches!(write_out(&d, &fixture(), false, None), Err(OutError::Refused(_))));
+        assert!(d.join("files/notes.txt").is_file() && d.join("full/keep.rs").is_file());
+        assert!(!d.join(MARKER).exists() && !d.join("digest.md").exists());
+        // other unknown content is refused too
+        let d2 = scratch("other");
+        std::fs::create_dir_all(&d2).unwrap();
+        std::fs::write(d2.join("readme.md"), "mine").unwrap();
+        assert!(matches!(prepare_out(&d2), Err(OutError::Refused(_))));
+        // a git checkout root is refused unless it carries the marker
+        let g = scratch("git");
+        std::fs::create_dir_all(g.join(".git")).unwrap();
+        assert!(matches!(prepare_out(&g), Err(OutError::Refused(m)) if m.contains("git checkout")));
+        std::fs::write(g.join(MARKER), "").unwrap();
+        assert!(prepare_out(&g).is_ok());
+        // old vpr output (only .diff files, no marker) is accepted, gets the marker, and is then cleared
+        let o = scratch("old");
+        std::fs::create_dir_all(o.join("files/src")).unwrap();
+        std::fs::write(o.join("files/src/a.rs.diff"), "x").unwrap();
+        std::fs::write(o.join("digest.md"), "old").unwrap();
+        assert!(prepare_out(&o).is_ok() && o.join(MARKER).is_file());
+        std::fs::write(o.join("files/stale.txt"), "x").unwrap();
+        assert!(prepare_out(&o).is_ok(), "marked dirs are cleared");
+        assert!(!o.join("files/stale.txt").exists());
+        // fresh and empty dirs work; context/ is written and cleared on the next run
+        let f = scratch("fresh");
+        let ctx = crate::context::FileContext { files: vec![("src/a.rs".into(), "fn a() {}\n".into())] };
+        write_out(&f, &fixture(), false, Some(&ctx)).unwrap();
+        assert_eq!(std::fs::read_to_string(f.join("context/src/a.rs")).unwrap(), "fn a() {}\n");
+        write_out(&f, &fixture(), false, None).unwrap();
+        assert!(!f.join("context/src/a.rs").exists());
+        // digest.md is exactly what stdout prints
+        assert_eq!(std::fs::read_to_string(f.join("digest.md")).unwrap(), markdown_text(&fixture(), false));
+        let _ = std::fs::remove_dir_all(f.parent().unwrap());
+    }
+
+    #[test]
+    fn suggestion_fence_outgrows_backticks() {
+        assert_eq!(fence_for("plain"), "```");
+        assert_eq!(fence_for("a ``` b"), "````");
+        assert_eq!(fence_for("`````x"), "``````");
+        let mut st = fixture();
+        let f = &mut st.reviews.get_mut("claude").unwrap().result.as_mut().unwrap().findings[0];
+        f.suggestion = Some(Suggestion { replacement: "let s = \"```\";".into(), start_line: 2, end_line: 2 });
+        let md = markdown(&st, false);
+        assert!(md.contains("    ````\n    let s = \"```\";\n    ````"), "{md}");
+    }
+
+    fn pattern_fixture() -> State {
+        let mut st = fixture();
+        // exemplar is all-noise (substitution only) and low risk; member is the same
+        let mut ex = file("src/ex.rs", "low", 2, 2);
+        ex.noise_ratio = 1.0;
+        ex.hunks[0].noise = Some(Noise { kind: "rename".into(), detail: "a -> b".into() });
+        let mut mem = ex.clone();
+        mem.path = "src/mem.rs".into();
+        let mut out = file("src/out.rs", "low", 3, 3);
+        out.noise_ratio = 1.0;
+        out.hunks[0].noise = Some(Noise { kind: "rename".into(), detail: "a -> b".into() });
+        st.files.extend([ex, mem, out]);
+        st.patterns = vec![Pattern { id: "p1".into(), label: "a to b".into(), files: vec!["src/ex.rs".into(), "src/mem.rs".into(), "src/out.rs".into()], exemplar: "src/ex.rs".into(), outliers: vec!["src/out.rs".into()], substitution: Some("a -> b".into()) }];
+        let g = st.graph.as_mut().unwrap();
+        g.groups[0].files.extend(["src/ex.rs".into(), "src/mem.rs".into(), "src/out.rs".into()]);
+        st
+    }
+
+    #[test]
+    fn pattern_exemplar_is_listed_and_substitution_only_is_labelled() {
+        let md = markdown(&pattern_fixture(), false);
+        // group 2 ("Core") holds the pattern files: exemplar and outlier are listed, never called noise
+        assert!(md.contains("- `src/ex.rs` +2"), "{md}");
+        assert!(md.contains("- `src/out.rs` +3"), "{md}");
+        assert!(md.contains("[pattern p1 exemplar]") && md.contains("[noise 100% substitution]"), "{md}");
+        // the member is folded as a substitution-only pattern member, not as moved/whitespace/rename noise
+        assert!(md.contains("pattern p1 (substitution only)"), "{md}");
+        assert!(md.contains("1 noise-only file(s)"), "only src/moved.rs is real noise: {md}");
+        assert!(!md.contains("`src/mem.rs`: ") || !md.contains("noise-only file(s) (moved/whitespace/rename, skip): `src/mem.rs`"));
+        // json agrees on roles
+        let v = json(&pattern_fixture());
+        assert!(v["files"].as_array().unwrap().iter().any(|f| f["path"] == "src/ex.rs" && f["pattern"]["role"] == "exemplar"));
+    }
+
+    #[test]
+    fn first_group_files_are_always_listed_individually() {
+        let mut st = pattern_fixture();
+        st.graph.as_mut().unwrap().review_order = vec!["g1".into(), "g2".into()];
+        let md = markdown(&st, false);
+        // g1 now comes first: its all-noise and member files are individual lines
+        assert!(md.contains("- `src/moved.rs` +5"), "{md}");
+        assert!(md.contains("- `src/mem.rs` +2"), "{md}");
     }
 }
