@@ -3750,7 +3750,7 @@
     "summary": "The OAuth/PKCE design is sound and well tested at unit level, but **I would not merge as-is**.\n\n- Tokens are stored unencrypted (critical).\n- Concurrent refresh handling can log users out.\n- `return_to` is an open redirect.\n\nThe rest are small polish items.",
     "findings": [
      {
-      "id": "claude-1",
+      "id": "claude-r1-1",
       "agent": "claude",
       "path": "src/auth/token-store.ts",
       "line": 13,
@@ -3767,7 +3767,7 @@
       "agreed_by": []
      },
      {
-      "id": "claude-2",
+      "id": "claude-r1-2",
       "agent": "claude",
       "path": "src/auth/session.ts",
       "line": 30,
@@ -3783,10 +3783,11 @@
       },
       "agreed_by": [
        "codex"
-      ]
+      ],
+      "agreement": "same_issue"
      },
      {
-      "id": "claude-3",
+      "id": "claude-r1-3",
       "agent": "claude",
       "path": "src/api/callback.ts",
       "line": 11,
@@ -3803,7 +3804,7 @@
       "agreed_by": []
      },
      {
-      "id": "claude-4",
+      "id": "claude-r1-4",
       "agent": "claude",
       "path": "src/api/login.ts",
       "line": 14,
@@ -3817,10 +3818,13 @@
        "start_line": 14,
        "end_line": 14
       },
-      "agreed_by": []
+      "agreed_by": [
+       "codex"
+      ],
+      "agreement": "same_spot"
      },
      {
-      "id": "claude-5",
+      "id": "claude-r1-5",
       "agent": "claude",
       "path": "src/auth/pkce.ts",
       "line": 8,
@@ -3837,7 +3841,7 @@
       "agreed_by": []
      },
      {
-      "id": "claude-6",
+      "id": "claude-r1-6",
       "agent": "claude",
       "path": "src/ui/SessionProvider.tsx",
       "line": null,
@@ -3850,7 +3854,7 @@
       "agreed_by": []
      },
      {
-      "id": "claude-7",
+      "id": "claude-r1-7",
       "agent": "claude",
       "path": "src/legacy/oldAuth.ts",
       "line": 5,
@@ -3863,7 +3867,8 @@
       "agreed_by": []
      }
     ]
-   }
+   },
+   "run": 1
   },
   "codex": {
    "status": "done",
@@ -3877,7 +3882,7 @@
     "summary": "Mostly sound. The refresh path needs a guard against concurrent rotation, and `return_to` should be validated at the source.\n\nNo blocking issues in the PKCE helper.",
     "findings": [
      {
-      "id": "codex-1",
+      "id": "codex-r1-1",
       "agent": "codex",
       "path": "src/auth/session.ts",
       "line": 29,
@@ -3889,23 +3894,27 @@
       "suggestion": null,
       "agreed_by": [
        "claude"
-      ]
+      ],
+      "agreement": "same_issue"
      },
      {
-      "id": "codex-2",
+      "id": "codex-r1-2",
       "agent": "codex",
       "path": "src/api/login.ts",
-      "line": 7,
+      "line": 13,
       "end_line": null,
       "side": "RIGHT",
-      "severity": "minor",
-      "title": "return_to is accepted without validation",
-      "body": "The raw `return_to` is stored in the pkce cookie; validate it here as well so the callback never sees an absolute URL.",
+      "severity": "major",
+      "title": "Missing CSRF state check on login redirect",
+      "body": "The login redirect builds the authorize URL without verifying the `state` round trip anywhere in this change. This may allow login CSRF if the callback is ever reached without the cookie.",
       "suggestion": null,
-      "agreed_by": []
+      "agreed_by": [
+       "claude"
+      ],
+      "agreement": "same_spot"
      },
      {
-      "id": "codex-3",
+      "id": "codex-r1-3",
       "agent": "codex",
       "path": "src/auth/pkce.ts",
       "line": 16,
@@ -3922,7 +3931,8 @@
       "agreed_by": []
      }
     ]
-   }
+   },
+   "run": 1
   }
  },
  "review_agents": [

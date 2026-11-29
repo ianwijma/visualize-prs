@@ -587,3 +587,23 @@ tr.frng td.ln:first-child { box-shadow: inset 3px 0 0 var(--fc); }
 .agrow > .btn { grid-column: 2; grid-row: 1; }
 .agrow .agst { grid-column: 1 / -1; grid-row: 2; padding-left: 23px; }
 .errbox.sm { margin: 0 0 var(--sp-3) 23px; }
+
+/* findings: agreement kinds, per-agent severities, "in notes", suggestion-first cards */
+.callout .ch .spotchip { display: inline-flex; align-items: center; height: 18px; padding: 0 var(--sp-3); border-radius: var(--r-pill); font-size: var(--fs-11); font-weight: var(--fw-600); color: var(--text-dim); background: var(--bg-elev2); border: 1px solid var(--border); white-space: nowrap; }
+.callout .ch .innote { display: inline-flex; align-items: center; gap: var(--sp-2); height: 18px; padding: 0 var(--sp-3); border-radius: var(--r-pill); font-size: var(--fs-11); font-weight: var(--fw-600); color: var(--accent); background: var(--bg-elev2); border: 1px solid var(--border); white-space: nowrap; }
+.callout .ch .innote .ic { width: 11px; height: 11px; color: var(--accent) !important; }
+.sevc { display: inline-flex; align-items: center; height: 18px; padding: 0 var(--sp-3); border-radius: var(--r-pill); font-size: var(--fs-11); font-weight: var(--fw-600); text-transform: uppercase; letter-spacing: .04em; background: var(--c, var(--sev-nit)); color: var(--on-sev, #fff); white-space: nowrap; }
+.spotline { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-3); margin-top: var(--sp-3); font-size: var(--fs-12); color: var(--text-dim); }
+.spotline i { font-style: normal; color: var(--text-faint); }
+.spotline b { color: var(--c); font-weight: var(--fw-600); }
+.fmem { margin-top: var(--sp-4); } .fmem:first-of-type { margin-top: var(--sp-3); }
+.fmem + .fmem { padding-top: var(--sp-4); border-top: 1px solid var(--border-soft); }
+.fmem .fmh { display: flex; align-items: center; flex-wrap: wrap; gap: var(--sp-3); }
+.fmem .fmh .ft { font-weight: var(--fw-600); min-width: 0; overflow-wrap: anywhere; }
+.callout.finding.has-sug .sugd { border-color: var(--c); border-width: 1.5px; margin-top: var(--sp-4); box-shadow: 0 1px 0 var(--border-soft); }
+.callout.finding.has-sug .sugd .sh { font-size: var(--fs-12); color: var(--text); }
+.callout.finding.has-sug .sugd table { font-size: var(--fs-13); }
+.callout.finding.has-sug .ftitle { font-size: var(--fs-14, 14px); font-weight: var(--fw-600); }
+.callout.finding.has-sug .fb { font-size: var(--fs-12); color: var(--text-dim); }
+.callout.finding.dismissed .fmem .fb { display: none; }
+#pop .pnote.flash { background: var(--bg-elev2); box-shadow: 0 0 0 2px var(--accent); border-radius: var(--r-sm); transition: box-shadow .4s; }

@@ -234,16 +234,27 @@ function mockInit() {
   if (mock.rv) return;
   const q = qs.get('review');
   mock.rv = {};
-  ['claude', 'codex'].forEach((a) => { mock.rv[a] = q === 'idle' ? { ph: 'idle' } : q === 'running' ? { ph: 'run', t0: performance.now(), dur: Infinity } : { ph: 'final' }; });
+  ['claude', 'codex'].forEach((a) => { mock.rv[a] = q === 'idle' ? { ph: 'idle', run: 0 } : q === 'running' ? { ph: 'run', run: 1, t0: performance.now(), dur: Infinity } : { ph: 'final', run: 1 }; });
 }
 function mockAgentState(a, base) {
   mockInit();
   const m = mock.rv[a], fin = base.reviews[a] || idleReview();
   if (m.ph === 'run' && performance.now() - m.t0 >= m.dur) m.ph = 'final';
   if (m.ph === 'idle') return idleReview();
-  if (m.ph === 'run') return { ...idleReview(), status: 'running' };
+  if (m.ph === 'run') return { ...idleReview(), status: 'running', run: m.run || 1 };
   if (qs.get('review') === 'error' && a === 'codex') return { ...idleReview(), status: 'error', error: 'codex exited with status 1: stream disconnected before completion: error sending request for url (https://api.openai.com/v1/responses)', duration_ms: 12310 };
-  return fin;
+  return (m.run || 1) > 1 ? mockRerun(a, fin, m.run) : fin;
+}
+// a re-run returns different findings (the first one is gone, a new one appears) under new-style ids, like the real backend
+function mockRerun(a, fin, run) {
+  const r = JSON.parse(JSON.stringify(fin)); r.run = run;
+  if (!r.result) return r;
+  const fl = (r.result.findings || []).slice(1);
+  const base = fl[0] || { path: 'src/auth/session.ts' };
+  fl.push({ agent: a, path: base.path, line: 20, end_line: null, side: 'RIGHT', severity: 'major', title: `New after re-run ${run}: refresh error is swallowed`, body: 'This finding only exists in the latest run of this agent, so it must be visible even if an older finding was dismissed.', suggestion: null, agreed_by: [] });
+  fl.forEach((f, i) => { f.id = `${a}-r${run}-${i + 1}`; f.agreed_by = []; delete f.agreement; });
+  r.result.findings = fl;
+  return r;
 }
 function mockReviews(st, base) {
   legacyReviews(st); st.review_agents = st.review_agents || AGENTS_DEFAULT;
@@ -255,7 +266,7 @@ function mockReviews(st, base) {
 }
 function mockRun(agents) {
   mockInit();
-  (agents && agents.length ? agents : ['claude', 'codex']).forEach((a) => { const inf = (mock.base && legacyReviews(mock.base).review_agents || AGENTS_DEFAULT).find((x) => x.id === a); if (inf && !inf.available) return; mock.rv[a] = { ph: 'run', t0: performance.now(), dur: mockDelay[a] || 4000 }; });
+  (agents && agents.length ? agents : ['claude', 'codex']).forEach((a) => { const inf = (mock.base && legacyReviews(mock.base).review_agents || AGENTS_DEFAULT).find((x) => x.id === a); if (inf && !inf.available) return; mock.rv[a] = { ph: 'run', run: ((mock.rv[a] && mock.rv[a].run) || 0) + 1, t0: performance.now(), dur: mockDelay[a] || 4000 }; });
 }
 function mockReviewStatus() {
   mockInit();
@@ -351,6 +362,14 @@ function kick() { clearTimeout(pollTimer); poll(); }
 // derived fields are attached to EVERY new state object (polls and SSE swap S wholesale)
 // Findings of all agents are merged into "cards": findings that agree (agreed_by, same path, ranges within 3 lines) share one card,
 // the higher-severity one is the primary and the other agents' texts are kept collapsed under it.
+function agreed_kind(members) {
+  if (members.length < 2) return null;
+  const given = members.map((x) => x.agreement).filter((v) => v === 'same_issue' || v === 'same_spot');
+  if (given.includes('same_spot')) return 'same_spot';
+  if (given.length) return 'same_issue';
+  const ix = members.map((x) => SEV.indexOf(x.severity));
+  return Math.max(...ix) - Math.min(...ix) <= 1 ? 'same_issue' : 'same_spot';
+}
 function annotate(st) {
   if (!st.reviews || typeof st.reviews !== 'object') st.reviews = {};
   const rv = st.reviews;
@@ -381,12 +400,38 @@ function annotate(st) {
     members.sort((x, y) => SEV.indexOf(x.severity) - SEV.indexOf(y.severity) || (y.suggestion ? 1 : 0) - (x.suggestion ? 1 : 0) || ai(x.agent) - ai(y.agent));
     const pf = members[0];
     const sugM = members.find((x) => x.suggestion && typeof x.suggestion.replacement === 'string');
-    cards.push({ key: pf.id, _k: pf.id, primary: pf, members, path: pf.path, line: pf.line, end_line: pf.end_line, side: pf.side, severity: pf.severity, agents: [...new Set(members.map((x) => x.agent))], agreed: members.some((x) => (x.agreed_by || []).length > 0), sug: sugM ? sugM.suggestion : null });
+    // agreement: same_issue = both mean the same thing; same_spot = flagged the same lines, maybe for a different reason (severities > 1 step apart).
+    // Missing field (older backend): derive from severities.
+    const agr = agreed_kind(members);
+    const spot = agr === 'same_spot';
+    const lo = members[members.length - 1];
+    const byAg = members.slice().sort((x, y) => ai(x.agent) - ai(y.agent));
+    cards.push({ key: pf.id, _k: pf.id, primary: pf, members: spot ? byAg : members, path: pf.path, line: pf.line, end_line: pf.end_line, side: pf.side, severity: spot ? lo.severity : pf.severity, topSeverity: pf.severity, agreement: agr, agents: [...new Set(members.map((x) => x.agent))], agreed: agr === 'same_issue', sug: sugM ? sugM.suggestion : null });
   });
+  cards.sort((x, y) => SEV.indexOf(x.severity) - SEV.indexOf(y.severity)); // stable: same_spot cards sit by their lower severity
   st._all = all; st._cards = cards; st._cardMap = new Map(cards.map((c) => [c.key, c]));
   if (st.pr && Array.isArray(st.pr.threads)) st.pr.threads.forEach((t, i) => { t._i = i; });
 }
 let lastRev = null, firstState = true;
+// A new run of an agent replaces its findings. Dismissals and "in notes" links refer to the old findings, so they are dropped
+// when the agent starts a new run (status goes to running, or its `run` counter changes). Old-style positional ids are tolerated:
+// every id of an agent starts with "<agent>-".
+const agRuns = new Map(); // pr url|agent -> {sv, run}
+function trackRuns(st) {
+  const url = st.pr ? st.pr.url : ''; if (!url) return;
+  Object.keys(st.reviews).forEach((a) => {
+    const r = st.reviews[a] || {}, sv = r.status || 'idle', run = r.run == null ? null : r.run;
+    const k = url + '|' + a, prev = agRuns.get(k);
+    agRuns.set(k, { sv, run });
+    if (prev && ((sv === 'running' && prev.sv !== 'running') || (run != null && prev.run != null && run !== prev.run))) forgetAgent(a);
+  });
+}
+function forgetAgent(a) {
+  const pre = a + '-';
+  [...ui.dismissed].forEach((id) => { if (String(id).startsWith(pre)) ui.dismissed.delete(id); });
+  notesNow().forEach((n) => { if (n.src && String(n.src).startsWith(pre)) delete n.src; });
+  if (ui.fEdit && String(ui.fEdit.key).startsWith(pre)) ui.fEdit = null;
+}
 function onState(st) {
   const prevGen = S ? S.generation : null;
   const gen = st.generation;
@@ -404,7 +449,7 @@ function onState(st) {
     if (lastRev && lastRev.k === k) {
       Object.keys(eff).forEach((a) => {
         if (lastRev.s[a] !== 'running') return;
-        if (eff[a] === 'done') { const c = reviewCounts(st._all.filter((f) => f.agent === a && !ui.dismissed.has(f.id))); toast(`${agName(a)} review finished: ${c.text}`); }
+        if (eff[a] === 'done') { const c = agCounts(a, st._cards.filter((x) => x.agents.includes(a))); toast(`${agName(a)} review finished: ${c.text}`); }
         else if (eff[a] === 'error') toast(`${agName(a)} review failed`, true);
       });
     }
@@ -413,6 +458,7 @@ function onState(st) {
   st._sig = JSON.stringify([st.stage, st.error, st.pr, st.graph, st.reviews, st.review_agents, st.watch, st.description_check, st.since_review, st.patterns, st.files.map((f) => [f.path, f.status, f.additions, f.deletions, f.analysis, f.binary, f.truncated, f.noise_ratio, f.untested])]);
   S = st;
   bindPr();
+  trackRuns(st);
   if (firstState) {
     firstState = false;
     const want = qs.get('pr');
@@ -1306,6 +1352,13 @@ async function runReview(agents) {
   try { await postReview(ids); kick(); }
   catch (e) { ids.forEach((a) => ui.pending.delete(a)); toast('Could not start review: ' + (e.message || e), true); bump(); }
 }
+// merged cards (what the list shows), optionally only those an agent took part in
+const cardsOf = (agent) => (S._cards || []).filter((c) => !agent || c.agents.includes(agent));
+const openCards = () => cardsOf(null).filter((c) => !isDis(c));
+// per-agent counts: open merged cards by that agent's own severity for the card
+function agCounts(id, src) {
+  return reviewCounts((src || cardsOf(id)).filter((c) => !isDis(c)).map((c) => ({ severity: (c.members.find((x) => x.agent === id) || c.primary).severity })));
+}
 function reviewCounts(list) {
   const fl = list || [];
   const by = SEV.map((s) => [s, fl.filter((f) => f.severity === s).length]).filter((x) => x[1]);
@@ -1365,9 +1418,15 @@ function sugBlock(g) { // GitHub: a ```suggestion block (empty replacement delet
 }
 const lineRef = (path, a, b) => (a ? `${path}:L${a}${b && b > a ? '-L' + b : ''}` : path);
 const cardRef = (c) => lineRef(c.path, c.line, c.end_line) + (c.side === 'LEFT' && c.line ? ' (old)' : '');
-function suggestionText(c) { return `\`${lineRef(c.path, c.sug.start_line, c.sug.end_line)}\`\n\n**${c.severity}: ${c.primary.title}**\n\n${c.primary.body}\n\n${sugBlock(c.sug)}\n`; }
-function findingText(c) { return `\`${cardRef(c)}\` \u2014 **${c.severity}: ${c.primary.title}**\n\n${c.primary.body}\n`; }
-function noteDraft(c) { return `**${c.severity}: ${c.primary.title}**\n\n${c.primary.body}` + (c.sug ? `\n\n${sugBlock(c.sug)}` : ''); }
+// title + body of a card; a same_spot card keeps both agents' texts, each labelled with its own severity
+function cardText(c) {
+  if (c.agreement === 'same_spot') return c.members.map((x) => `**${agName(x.agent)} (${x.severity}): ${x.title}**\n\n${x.body}`).join('\n\n');
+  return `**${c.severity}: ${c.primary.title}**\n\n${c.primary.body}`;
+}
+function suggestionText(c) { return `\`${lineRef(c.path, c.sug.start_line, c.sug.end_line)}\`\n\n${cardText(c)}\n\n${sugBlock(c.sug)}\n`; }
+function findingText(c) { return `\`${cardRef(c)}\` \u2014 ${cardText(c)}\n`; }
+function noteDraft(c) { return cardText(c) + (c.sug ? `\n\n${sugBlock(c.sug)}` : ''); }
+const noteOf = (c) => notesNow().find((n) => n.src === c.key);
 function openFEdit(key) { const c = S._cardMap.get(key); if (!c) return; ui.fEdit = { key, draft: noteDraft(c), fresh: true }; bump(); }
 function saveFEdit() {
   const e = ui.fEdit; if (!e) return;
@@ -1448,25 +1507,35 @@ function reviewChip() {
   if (!ids.length) return '';
   const st = {}; ids.forEach((id) => { st[id] = agStatus(id); });
   const run = ids.filter((id) => st[id] === 'running'), done = ids.filter((id) => st[id] === 'done'), err = ids.filter((id) => st[id] === 'error');
-  const openOf = (id) => S._all.filter((f) => f.agent === id && !ui.dismissed.has(f.id));
   const tip = ids.map((id) => {
     const r = S.reviews[id];
     if (st[id] === 'running') return `${agLabel(id)}: running`;
     if (st[id] === 'error') return `${agLabel(id)}: failed${r.error ? ' (' + String(r.error).slice(0, 120) + ')' : ''}`;
-    const c = reviewCounts(openOf(id));
-    return `${agLabel(id)}: ${r.result ? String(r.result.verdict || '').replace('_', ' ') + ', ' : ''}${c.text}`;
+    const c = agCounts(id), dis = cardsOf(id).filter(isDis).length;
+    return `${agLabel(id)}: ${r.result ? String(r.result.verdict || '').replace('_', ' ') + ', ' : ''}${c.n || !dis ? c.text : '0 open'}${dis ? `, ${dis} dismissed` : ''}`;
   }).join('\n') + '\nPrivate, never posted. Click to read.';
-  const all = done.flatMap(openOf), tot = reviewCounts(all);
+  const tot = reviewCounts(openCards().filter((c) => c.agents.some((a) => done.includes(a))));
   const bad = tot.by.some(([sv]) => sv === 'critical' || sv === 'major');
+  const nDisAll = cardsOf(null).filter(isDis).length;
+  const seg = (id) => { // one agent: its open merged cards by its own severity, or "0 open · n dismissed" when everything was dismissed
+    const c = agCounts(id), dis = cardsOf(id).filter(isDis).length;
+    return c.n ? `${agName(id)} ${c.by[0][1]} ${c.by[0][0]}` : dis ? `${agName(id)} 0 open \u00b7 ${dis} dismissed` : `${agName(id)} clean`;
+  };
   let full, cmp, cls, spin = '';
+  const doneCmp = tot.n ? tot.by.slice(0, 2).map(([sv, k]) => `${k} ${sv}`).join(' \u00b7 ') + (tot.by.length > 2 ? ` +${tot.by.slice(2).reduce((a, x) => a + x[1], 0)}` : '') : nDisAll ? `0 open \u00b7 ${nDisAll} dismissed` : 'no findings';
   if (run.length) {
     spin = '<span class="spinner xs"></span>'; cls = 'accent';
-    full = `Reviewing \u00b7 ${run.map(agName).join(', ')}\u2026`; cmp = `Reviewing${run.length > 1 ? ' (' + run.length + ')' : ' \u00b7 ' + agName(run[0])}\u2026`;
+    if (done.length) { // others already finished: keep showing their results
+      full = [...ids.filter((id) => st[id] !== 'error').map((id) => (st[id] === 'running' ? `${agName(id)} reviewing\u2026` : seg(id))), ...err.map((id) => `${agName(id)} failed`)].join(' \u00b7 ');
+      cmp = `${done.length === 1 ? agName(done[0]) + ' ' : ''}${doneCmp} \u00b7 ${run.length > 1 ? run.length + ' reviewing' : agName(run[0])}\u2026`;
+      if (bad) cls = 'danger';
+    } else {
+      full = `Reviewing \u00b7 ${run.map(agName).join(', ')}\u2026`; cmp = `Reviewing${run.length > 1 ? ' (' + run.length + ')' : ' \u00b7 ' + agName(run[0])}\u2026`;
+    }
   } else if (done.length) {
     cls = bad ? 'danger' : 'accent';
-    const per = done.map((id) => { const c = reviewCounts(openOf(id)); return c.n ? `${agName(id)} ${c.by[0][1]} ${c.by[0][0]}` : `${agName(id)} clean`; });
-    full = 'Review \u00b7 ' + per.join(' \u00b7 ') + (err.length ? ' \u00b7 ' + err.map(agName).join(', ') + ' failed' : '');
-    cmp = 'Review \u00b7 ' + (tot.n ? tot.by.slice(0, 2).map(([sv, k]) => `${k} ${sv}`).join(' \u00b7 ') + (tot.by.length > 2 ? ` +${tot.by.slice(2).reduce((a, x) => a + x[1], 0)}` : '') : 'no findings') + (err.length ? ` \u00b7 ${err.length} failed` : '');
+    full = 'Review \u00b7 ' + done.map(seg).join(' \u00b7 ') + (err.length ? ' \u00b7 ' + err.map(agName).join(', ') + ' failed' : '');
+    cmp = 'Review \u00b7 ' + doneCmp + (err.length ? ` \u00b7 ${err.length} failed` : '');
   } else { cls = 'danger'; full = cmp = 'Review failed'; }
   return `<button class="chip ${cls} cbtn keep" data-act="goReview" title="${esc(tip)}">${spin}<span class="rvfull">${esc(full)}</span><span class="rvcmp">${esc(cmp)}</span></button>`;
 }
@@ -1494,7 +1563,12 @@ function renderPop() {
   if (ui.pop === 'notes') {
     const l = notesNow();
     el.innerHTML = `<div class="ph"><b>Private notes</b><span class="chip warn">never posted</span><span class="grow"></span><button class="btn sm primary" data-act="copyNotes" ${l.length ? '' : 'disabled'}>Copy all as markdown</button></div>` +
-      (l.length ? `<div class="pl">${sortedNotes().map((n) => `<div class="pnote"><div class="pt"><button class="lnk" data-act="openDiffLine" data-path="${esc(n.path)}" data-line="${esc(n.line || '')}" data-side="${esc(n.side || '')}">${esc(n.path)}${n.line ? ':L' + esc(n.line) + (n.side === 'o' ? ' (old)' : '') : ''}</button><button class="btn sm ghost" data-act="delNote" data-id="${n.id}" title="Delete note" aria-label="Delete note">${ic('x')}</button></div>${n.quote ? `<code class="q">${esc(n.quote.trim().slice(0, 160))}</code>` : ''}<div class="md">${md(n.text)}</div></div>`).join('')}</div>` : '<div class="empty">No notes yet. Click a line number in the diff, or press c, to add one.</div>');
+      (l.length ? `<div class="pl">${sortedNotes().map((n) => `<div class="pnote" data-nid="${n.id}"><div class="pt"><button class="lnk" data-act="openDiffLine" data-path="${esc(n.path)}" data-line="${esc(n.line || '')}" data-side="${esc(n.side || '')}">${esc(n.path)}${n.line ? ':L' + esc(n.line) + (n.side === 'o' ? ' (old)' : '') : ''}</button><button class="btn sm ghost" data-act="delNote" data-id="${n.id}" title="Delete note" aria-label="Delete note">${ic('x')}</button></div>${n.quote ? `<code class="q">${esc(n.quote.trim().slice(0, 160))}</code>` : ''}<div class="md">${md(n.text)}</div></div>`).join('')}</div>` : '<div class="empty">No notes yet. Click a line number in the diff, or press c, to add one.</div>');
+    if (ui.noteFocus != null) { // "Open note" from a finding card: scroll to that note and flash it once
+      const nid = ui.noteFocus; ui.noteFocus = null;
+      const t = el.querySelector(`.pnote[data-nid="${nid}"]`);
+      if (t) { t.classList.add('flash'); setTimeout(() => { t.scrollIntoView({ block: 'nearest' }); }, 0); setTimeout(() => t.classList.remove('flash'), 1800); }
+    }
   } else {
     const row = (k, t) => `<div class="hk"><span class="kbd">${k}</span><span>${t}</span></div>`;
     el.innerHTML = `<div class="ph"><b>Keyboard shortcuts</b><span class="grow"></span><button class="btn sm ghost" data-act="closePop">Close <span class="kbd">Esc</span></button></div>
@@ -1638,13 +1712,13 @@ function reviewSection(m) {
     const multi = withRes.length > 1;
     let f = ui.rvFilter;
     if (!multi || (f !== 'all' && f !== 'agreed' && !withRes.some((a) => a.id === f))) f = 'all';
-    const shown = cards.filter((c) => f === 'all' || (f === 'agreed' ? c.agreed : c.agents.includes(f)));
-    const nAg = cards.filter((c) => c.agreed).length, nDis = cards.filter(isDis).length;
+    const shown = cards.filter((c) => f === 'all' || (f === 'agreed' ? c.agreement === 'same_issue' : c.agents.includes(f)));
+    const nAg = cards.filter((c) => c.agreement === 'same_issue').length, nSp = cards.filter((c) => c.agreement === 'same_spot').length, nDis = cards.filter(isDis).length;
     if (multi) {
       const pill = (id, label, n) => `<button class="pill" data-act="rvFilter" data-f="${esc(id)}" aria-pressed="${f === id}">${label}<span class="n">${n}</span></button>`;
       body += `<div class="pills" role="group" aria-label="Filter findings">${pill('all', 'All', cards.length)}${withRes.map((a) => pill(a.id, esc(agName(a.id)), cards.filter((c) => c.agents.includes(a.id)).length)).join('')}${pill('agreed', 'Agreed', nAg)}</div>`;
     }
-    body += `<div class="fsum">${cards.length} finding${cards.length === 1 ? '' : 's'}${multi ? ` from ${withRes.length} agents · ${nAg} agreed` : ''}${nDis ? ` · ${nDis} dismissed` : ''}${f !== 'all' ? ` · showing ${shown.length}` : ''}</div>`;
+    body += `<div class="fsum">${cards.length} finding${cards.length === 1 ? '' : 's'}${multi ? ` from ${withRes.length} agents · ${nAg} agreed${nSp ? ` · ${nSp} same spot` : ''}` : ''}${nDis ? ` · ${nDis} dismissed` : ''}${f !== 'all' ? ` · showing ${shown.length}` : ''}</div>`;
     body += shown.length ? `<div class="flist">${shown.map((c) => findingHtml(c, 'list')).join('')}</div>` : `<p class="lead">${cards.length ? 'No findings match this filter.' : 'No findings.'}</p>`;
   }
   return `<div class="review"><div class="rh">AI review${priv}</div><div class="rb">${body}</div></div>`;
@@ -1670,13 +1744,25 @@ function findingHtml(c, mode) {
   let loc;
   if (mode === 'diff') loc = c.line ? `<span class="loc mono">line ${rng}</span>${side}` : '<span class="loc">file-level</span>';
   else loc = `<button class="lnk mono" data-act="${c.line ? 'openDiffLine' : 'viewDiff'}" data-path="${esc(c.path)}" data-line="${esc(c.line || '')}" data-side="${c.side === 'LEFT' ? 'o' : 'n'}" title="${esc(c.path)}">${esc(mode === 'file' ? (c.line ? 'line ' + rng : 'file-level') : basename(c.path) + (c.line ? ':' + rng : ''))}</button>${side}`;
-  const alts = c.members.slice(1).map((x) => { const k = 'alt:' + c.key + ':' + x.id; return `<details class="fold alt" data-fold="${esc(k)}" ${ui.folds.has(k) ? 'open' : ''}><summary>${agMark(x.agent)}<span>also reported: ${mdi(x.title)}</span></summary><div class="md in">${md(x.body)}</div></details>`; }).join('');
+  const spot = c.agreement === 'same_spot';
+  const alts = spot ? '' : c.members.slice(1).map((x) => { const k = 'alt:' + c.key + ':' + x.id; return `<details class="fold alt" data-fold="${esc(k)}" ${ui.folds.has(k) ? 'open' : ''}><summary>${agMark(x.agent)}<span>also reported: ${mdi(x.title)}</span></summary><div class="md in">${md(x.body)}</div></details>`; }).join('');
   const names = c.agents.map(agName).join(' and ');
-  const head = `<div class="ch">${ic('alert')}<span class="ctag">${esc(c.severity)}</span>${c.agents.map(agMark).join('')}${c.agreed ? `<span class="agreed" title="${esc(c.agents.length > 1 ? names + ' both flagged this' : 'Another agent flagged this too')}">${ic('check')}agreed</span>` : ''}<span class="grow"></span>${loc}</div><div class="ftitle">${mdi(p.title)}</div>`;
+  const note = noteOf(c);
+  const tag = c.agreement === 'same_issue' ? `<span class="agreed" title="${esc(names + ' both flagged this same issue')}">${ic('check')}Both agree</span>`
+    : spot ? `<span class="spotchip" title="${esc(names + ' flagged the same lines, but not necessarily for the same reason: severities differ')}">Same spot</span>` : '';
+  const top = spot && c.topSeverity !== c.severity ? `<span class="sevc sev-${esc(c.topSeverity)}" title="Highest severity given at this spot">${esc(c.topSeverity)}</span>` : '';
+  const head = `<div class="ch">${ic('alert')}<span class="ctag">${esc(c.severity)}</span>${top}${c.agents.map(agMark).join('')}${tag}${note ? `<span class="innote" title="Saved as a private note">${ic('check')}in notes</span>` : ''}<span class="grow"></span>${loc}</div>`;
+  const spotLine = spot ? `<div class="spotline">${c.members.map((x) => `<span>${esc(agName(x.agent))} <b class="sev-${esc(x.severity)}">${esc(x.severity)}</b></span>`).join('<i>\u00b7</i>')}</div>` : '';
+  const title = spot ? '' : `<div class="ftitle">${mdi(p.title)}</div>`;
+  const bodies = spot ? c.members.map((x) => `<div class="fmem"><div class="fmh">${agMark(x.agent)}<span class="sevc sev-${esc(x.severity)}">${esc(x.severity)}</span><span class="ft">${mdi(x.title)}</span></div><div class="fb md">${md(x.body)}</div></div>`).join('') : `<div class="fb md">${md(p.body)}</div>`;
   let rest;
   if (ed) rest = `<div class="fedit"><textarea class="fe-ta" rows="9" spellcheck="false" aria-label="Edit this finding as a private note">${esc(ed.draft)}</textarea><div class="fa"><button class="btn sm" data-act="saveFEdit">Save as note</button><button class="btn sm ghost" data-act="cancelFEdit">Cancel</button><span class="chint">Ctrl+Enter saves, Esc cancels. Saved as a private note at ${esc(lineRef(basename(c.path), c.line, c.end_line))}.</span></div></div>`;
-  else rest = `<div class="fb md">${md(p.body)}</div>${sugDiffHtml(c)}${alts}<div class="fa">${c.sug ? `<button class="btn sm" data-act="copySug" data-k="${esc(c.key)}" title="Markdown comment with a ${isBb() ? 'fenced code block' : 'GitHub suggestion block'}">Copy as suggestion</button>` : `<button class="btn sm" data-act="copyFinding" data-k="${esc(c.key)}">Copy as comment</button>`}<button class="btn sm" data-act="noteFinding" data-k="${esc(c.key)}">Add to notes</button><button class="btn sm ghost" data-act="editFinding" data-k="${esc(c.key)}">Edit</button><button class="btn sm ghost" data-act="dismiss" data-k="${esc(c.key)}">${dis ? 'Restore' : 'Dismiss'}</button></div>`;
-  return `<div class="callout finding sev-${esc(c.severity)}${dis ? ' dismissed' : ''}${c.agreed ? ' has-agree' : ''}">${head}${dis && !ed ? `<div class="fa"><button class="btn sm ghost" data-act="dismiss" data-k="${esc(c.key)}">Restore</button></div>` : rest}</div>`;
+  else rest = `${spotLine}${sugDiffHtml(c)}${bodies}${alts}<div class="fa">${c.sug ? `<button class="btn sm primary" data-act="copySug" data-k="${esc(c.key)}" title="Markdown comment with a ${isBb() ? 'fenced code block' : 'GitHub suggestion block'}">Copy as suggestion</button>` : `<button class="btn sm" data-act="copyFinding" data-k="${esc(c.key)}">Copy as comment</button>`}${note ? `<button class="btn sm" data-act="openNote" data-k="${esc(c.key)}" title="Open this note in your private notes">Open note</button>` : `<button class="btn sm" data-act="noteFinding" data-k="${esc(c.key)}">Add to notes</button>`}<button class="btn sm ghost" data-act="editFinding" data-k="${esc(c.key)}">Edit</button><button class="btn sm ghost" data-act="dismiss" data-k="${esc(c.key)}">${dis ? 'Restore' : 'Dismiss'}</button></div>`;
+  const dismissedView = `<div class="fa"><button class="btn sm ghost" data-act="dismiss" data-k="${esc(c.key)}">Restore</button></div>`;
+  // with a suggestion the mini diff comes first (it is the point of the card); the explanation follows
+  const sugFirst = c.sug && !ed;
+  if (sugFirst) rest = `${spotLine}${sugDiffHtml(c)}${bodies}${alts}` + rest.slice(rest.indexOf('<div class="fa">'));
+  return `<div class="callout finding sev-${esc(c.severity)}${dis ? ' dismissed' : ''}${c.agreed ? ' has-agree' : ''}${spot ? ' has-spot' : ''}${c.sug ? ' has-sug' : ''}">${head}${title}${dis && !ed ? (spot ? c.members.map((x) => `<div class="fmem"><div class="fmh">${agMark(x.agent)}<span class="sevc sev-${esc(x.severity)}">${esc(x.severity)}</span><span class="ft">${mdi(x.title)}</span></div></div>`).join('') : '') + dismissedView : rest}</div>`;
 }
 
 function prPanel(m) {
@@ -2303,6 +2389,7 @@ document.addEventListener('click', (e) => {
     case 'selPr': selectPr(); break;
     case 'help': ui.pop = ui.pop === 'help' ? null : 'help'; bump(); break;
     case 'closePop': ui.pop = null; bump(); break;
+    case 'openNote': { const c = S._cardMap.get(d.k), n = c && noteOf(c); if (n) { ui.pop = 'notes'; ui.noteFocus = n.id; bump(); } break; }
     case 'notesPop': ui.pop = ui.pop === 'notes' ? null : 'notes'; bump(); break;
     case 'copyNotes': copyText(notesMarkdown()); break;
     case 'delNote': { const l = notesNow(); const i = l.findIndex((n) => n.id === +d.id); if (i >= 0) l.splice(i, 1); if (ui.noteEdit && ui.noteEdit.id === +d.id) ui.noteEdit = null; bump(); break; }
