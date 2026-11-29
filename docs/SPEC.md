@@ -290,3 +290,19 @@ keyboard shortcut. No new default-open panels, no modals, no default-on noise. A
   `untested` are deterministic (`src/noise.rs`); pattern labels are one Haiku call per cluster (10 biggest clusters).
 - Patterns: a cluster's exemplar is a file with the most common fingerprint; every member whose fingerprint differs from
   the exemplar's is listed in `outliers`.
+
+## Round 3 contract additions (additive)
+
+- `hunk.lines[].noise: true` when that individual changed line is noise (moved, whitespace, rename-substitution); omitted otherwise.
+  `hunk.noise` is set when >= 90% of the hunk's non-blank changed lines are noise (per-line moved coverage: any 3-line window,
+  whitespace-normalised, found on the opposite side anywhere in the PR). `file.noise_ratio` counts noisy lines.
+- `pattern.substitution?: "a \u2192 b"`: token-level substitution (common token prefix/suffix trimmed) that >= 3 files share as
+  their dominant change (>= 80% of paired lines, up to 3 distinct). Clusters merge by identical substitution; `outliers` are
+  members with >= 5 remaining non-noise changed lines (>= 20% of the file). Line pairs with that substitution get `noise: true`.
+- `pr.threads[]`: `side: "LEFT"|"RIGHT"`, `start_line: number|null`, `original_line: number|null`; for outdated threads `line` is
+  null unless the line still exists; `outdated: true`.
+- `file.untested` only for files with >= 5 added non-noise, non-comment lines, noise_ratio < 0.8, not a pattern member (exemplar
+  excepted) and with no tests in the file's own added lines.
+- Sonnet schema: groups carry only `file_order` (the state's group still has `files` and `file_order`). Large-PR mode from 120 files.
+- Large files (Haiku): full diff <= 12k chars, else changed lines only (noise hunks omitted) <= 40k, else hunk chunks analysed in
+  parallel and merged (max risk, union of key changes, one short Haiku call for the summary).
