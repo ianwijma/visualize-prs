@@ -33,7 +33,7 @@ polled every 60s and a banner appears when new commits are pushed.
 1. Start on the landing page / inbox (your authored PRs and PRs waiting for your review, with their size) or pass a URL.
 2. Wait for the map: PR, groups, files. It fills in while the analysis runs.
 3. Press **Start review** and walk the files with `j`/`k`. `v` marks a file reviewed, `e` explains the current
-   hunk, `?` asks a question about it. Notes attach to line numbers. `h` shows all shortcuts.
+   hunk, `?` asks a question about it. Click a line number (or press `c`) to add a private note; `n`/`N` jump to the next/previous finding, thread or note. `h` shows all shortcuts.
 4. Optionally run the **Opus review** (button, or `--opus`). It is private: shown only to you, never posted anywhere.
    Findings can be copied as comment text.
 
