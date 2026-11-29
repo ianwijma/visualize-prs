@@ -1,0 +1,67 @@
+{
+ "authored": [
+  {
+   "provider": "github",
+   "url": "https://github.com/acme/web-platform/pull/812",
+   "repo": "acme/web-platform",
+   "number": 812,
+   "title": "Add OAuth2 PKCE login and session refresh",
+   "author": "alice",
+   "draft": false,
+   "updated_at": "2026-11-28T11:05:00Z",
+   "additions": 677,
+   "deletions": 37
+  },
+  {
+   "provider": "github",
+   "url": "https://github.com/acme/infra/pull/77",
+   "repo": "acme/infra",
+   "number": 77,
+   "title": "WIP: migrate redis to managed cluster",
+   "author": "alice",
+   "draft": true,
+   "updated_at": "2026-11-20T08:00:00Z",
+   "additions": 120,
+   "deletions": 40
+  }
+ ],
+ "review_requested": [
+  {
+   "provider": "github",
+   "url": "https://github.com/acme/billing/pull/301",
+   "repo": "acme/billing",
+   "number": 301,
+   "title": "Invoice rounding fix for JPY",
+   "author": "erin",
+   "draft": false,
+   "updated_at": "2026-11-29T07:30:00Z",
+   "additions": 34,
+   "deletions": 9
+  },
+  {
+   "provider": "bitbucket",
+   "url": "https://bitbucket.org/acme/mobile/pull-requests/45",
+   "repo": "acme/mobile",
+   "number": 45,
+   "title": "Deep link handling for push notifications",
+   "author": "frank",
+   "draft": false,
+   "updated_at": "2026-11-27T15:00:00Z"
+  },
+  {
+   "provider": "github",
+   "url": "https://github.com/acme/web-platform/pull/809",
+   "repo": "acme/web-platform",
+   "number": 809,
+   "title": "Bump typescript to 5.5 and fix new strictness errors across the monorepo",
+   "author": "gina",
+   "draft": false,
+   "updated_at": "2026-11-26T12:00:00Z",
+   "additions": 1840,
+   "deletions": 1203
+  }
+ ],
+ "errors": [
+  "bitbucket: BITBUCKET_WORKSPACE not set, skipped workspace PRs"
+ ]
+}

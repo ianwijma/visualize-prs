@@ -1,0 +1,137 @@
+{
+ "sha": "0a1b2c3d4e5f60718293a4b5c6d7e8f901234567",
+ "message": "Encrypt tokens at rest (AES-GCM)",
+ "author": "alice",
+ "date": "2026-11-29T10:20:00Z",
+ "files": [
+  {
+   "path": "src/auth/token-store.ts",
+   "old_path": null,
+   "status": "added",
+   "additions": 18,
+   "deletions": 0,
+   "binary": false,
+   "hunks": [
+    {
+     "header": "@@ -0,0 +1,18 @@",
+     "old_start": 0,
+     "old_lines": 0,
+     "new_start": 1,
+     "new_lines": 18,
+     "lines": [
+      {
+       "kind": "add",
+       "old": null,
+       "new": 1,
+       "text": "import { createClient } from 'redis';"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 2,
+       "text": "import type { Session } from './session';"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 3,
+       "text": ""
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 4,
+       "text": "const redis = createClient({ url: process.env.REDIS_URL });"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 5,
+       "text": "const TTL = 60 * 60 * 24 * 14;"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 6,
+       "text": ""
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 7,
+       "text": "export const tokenStore = {"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 8,
+       "text": "  async get(sid: string): Promise<Session | null> {"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 9,
+       "text": "    const raw = await redis.get(`sess:${sid}`);"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 10,
+       "text": "    return raw ? (JSON.parse(raw) as Session) : null;"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 11,
+       "text": "  },"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 12,
+       "text": "  async set(sid: string, s: Session) {"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 13,
+       "text": "    await redis.set(`sess:${sid}`, JSON.stringify(s), { EX: TTL });"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 14,
+       "text": "  },"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 15,
+       "text": "  async delete(sid: string) {"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 16,
+       "text": "    await redis.del(`sess:${sid}`);"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 17,
+       "text": "  },"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 18,
+       "text": "};"
+      }
+     ]
+    }
+   ],
+   "truncated": false,
+   "analysis": null
+  }
+ ]
+}

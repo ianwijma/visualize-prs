@@ -1,0 +1,23 @@
+[
+ {
+  "sha": "0a1b2c3d4e5f60718293a4b5c6d7e8f901234567",
+  "short_sha": "0a1b2c3",
+  "message": "Encrypt tokens at rest (AES-GCM)",
+  "author": "alice",
+  "date": "2026-11-29T10:20:00Z",
+  "files": [
+   "src/auth/token-store.ts"
+  ]
+ },
+ {
+  "sha": "1b2c3d4e5f60718293a4b5c6d7e8f90123456789",
+  "short_sha": "1b2c3d4",
+  "message": "Validate return_to to same-origin paths",
+  "author": "alice",
+  "date": "2026-11-29T10:41:00Z",
+  "files": [
+   "src/api/callback.ts",
+   "src/api/login.ts"
+  ]
+ }
+]

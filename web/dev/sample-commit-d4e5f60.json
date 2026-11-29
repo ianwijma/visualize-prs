@@ -1,0 +1,176 @@
+{
+ "sha": "d4e5f60718293a4b5c6d7e8f9012345678901234",
+ "message": "Switch middleware to OAuth sessions, remove legacy auth",
+ "author": "alice",
+ "date": "2026-11-26T08:30:00Z",
+ "files": [
+  {
+   "path": "src/middleware/requireAuth.ts",
+   "old_path": null,
+   "status": "modified",
+   "additions": 6,
+   "deletions": 3,
+   "binary": false,
+   "hunks": [
+    {
+     "header": "@@ -1,8 +1,11 @@ requireAuth",
+     "old_start": 1,
+     "old_lines": 8,
+     "new_start": 1,
+     "new_lines": 11,
+     "lines": [
+      {
+       "kind": "del",
+       "old": 1,
+       "new": null,
+       "text": "import { getSession } from '../auth/legacy';"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 1,
+       "text": "import { loadSession } from '../auth/session';"
+      },
+      {
+       "kind": "context",
+       "old": 2,
+       "new": 2,
+       "text": ""
+      },
+      {
+       "kind": "context",
+       "old": 3,
+       "new": 3,
+       "text": "export async function requireAuth(req: Request, next: Next) {"
+      },
+      {
+       "kind": "del",
+       "old": 4,
+       "new": null,
+       "text": "  const s = await getSession(req);"
+      },
+      {
+       "kind": "del",
+       "old": 5,
+       "new": null,
+       "text": "  if (!s) return redirect('/login');"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 4,
+       "text": "  const s = await loadSession(req);"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 5,
+       "text": "  if (!s) {"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 6,
+       "text": "    const returnTo = encodeURIComponent(req.url);"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 7,
+       "text": "    return redirect(`/api/login?return_to=${returnTo}`);"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 8,
+       "text": "  }"
+      },
+      {
+       "kind": "context",
+       "old": 6,
+       "new": 9,
+       "text": "  req.user = { id: s.userId };"
+      },
+      {
+       "kind": "context",
+       "old": 7,
+       "new": 10,
+       "text": "  return next();"
+      },
+      {
+       "kind": "context",
+       "old": 8,
+       "new": 11,
+       "text": "}"
+      }
+     ]
+    }
+   ],
+   "truncated": false,
+   "analysis": null
+  },
+  {
+   "path": "src/legacy/oldAuth.ts",
+   "old_path": null,
+   "status": "deleted",
+   "additions": 0,
+   "deletions": 7,
+   "binary": false,
+   "hunks": [
+    {
+     "header": "@@ -1,7 +0,0 @@",
+     "old_start": 1,
+     "old_lines": 7,
+     "new_start": 0,
+     "new_lines": 0,
+     "lines": [
+      {
+       "kind": "del",
+       "old": 1,
+       "new": null,
+       "text": "export function getSession(req: Request) {"
+      },
+      {
+       "kind": "del",
+       "old": 2,
+       "new": null,
+       "text": "  return legacyStore.lookup(req.cookies.get('sid'));"
+      },
+      {
+       "kind": "del",
+       "old": 3,
+       "new": null,
+       "text": "}"
+      },
+      {
+       "kind": "del",
+       "old": 4,
+       "new": null,
+       "text": ""
+      },
+      {
+       "kind": "del",
+       "old": 5,
+       "new": null,
+       "text": "export function hashPassword(pw: string) {"
+      },
+      {
+       "kind": "del",
+       "old": 6,
+       "new": null,
+       "text": "  return md5(pw);"
+      },
+      {
+       "kind": "del",
+       "old": 7,
+       "new": null,
+       "text": "}"
+      }
+     ]
+    }
+   ],
+   "truncated": false,
+   "analysis": null
+  }
+ ]
+}

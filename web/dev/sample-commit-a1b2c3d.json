@@ -1,0 +1,224 @@
+{
+ "sha": "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678",
+ "message": "Add PKCE helpers and unit tests\n\nImplements RFC 7636 S256 helpers.",
+ "author": "alice",
+ "date": "2026-11-24T09:12:00Z",
+ "files": [
+  {
+   "path": "src/auth/pkce.ts",
+   "old_path": null,
+   "status": "added",
+   "additions": 17,
+   "deletions": 0,
+   "binary": false,
+   "hunks": [
+    {
+     "header": "@@ -0,0 +1,17 @@",
+     "old_start": 0,
+     "old_lines": 0,
+     "new_start": 1,
+     "new_lines": 17,
+     "lines": [
+      {
+       "kind": "add",
+       "old": null,
+       "new": 1,
+       "text": "import { randomBytes, createHash } from 'node:crypto';"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 2,
+       "text": ""
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 3,
+       "text": "export interface PkcePair { verifier: string; challenge: string }"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 4,
+       "text": ""
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 5,
+       "text": "const b64url = (b: Buffer) =>"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 6,
+       "text": "  b.toString('base64').replace(/\\+/g, '-').replace(/\\//g, '_').replace(/=+$/, '');"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 7,
+       "text": ""
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 8,
+       "text": "/** Generate an RFC 7636 verifier/challenge pair (S256). */"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 9,
+       "text": "export function createPkcePair(): PkcePair {"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 10,
+       "text": "  const verifier = b64url(randomBytes(48));"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 11,
+       "text": "  const challenge = b64url(createHash('sha256').update(verifier).digest());"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 12,
+       "text": "  return { verifier, challenge };"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 13,
+       "text": "}"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 14,
+       "text": ""
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 15,
+       "text": "export function verifyChallenge(verifier: string, challenge: string): boolean {"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 16,
+       "text": "  return b64url(createHash('sha256').update(verifier).digest()) === challenge;"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 17,
+       "text": "}"
+      }
+     ]
+    }
+   ],
+   "truncated": false,
+   "analysis": null
+  },
+  {
+   "path": "tests/auth/pkce.test.ts",
+   "old_path": null,
+   "status": "added",
+   "additions": 12,
+   "deletions": 0,
+   "binary": false,
+   "hunks": [
+    {
+     "header": "@@ -0,0 +1,12 @@",
+     "old_start": 0,
+     "old_lines": 0,
+     "new_start": 1,
+     "new_lines": 12,
+     "lines": [
+      {
+       "kind": "add",
+       "old": null,
+       "new": 1,
+       "text": "import { createPkcePair, verifyChallenge } from '../../src/auth/pkce';"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 2,
+       "text": ""
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 3,
+       "text": "describe('pkce', () => {"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 4,
+       "text": "  it('produces a verifiable pair', () => {"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 5,
+       "text": "    const { verifier, challenge } = createPkcePair();"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 6,
+       "text": "    expect(verifyChallenge(verifier, challenge)).toBe(true);"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 7,
+       "text": "  });"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 8,
+       "text": "  it('rejects a mismatched verifier', () => {"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 9,
+       "text": "    const a = createPkcePair(), b = createPkcePair();"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 10,
+       "text": "    expect(verifyChallenge(a.verifier, b.challenge)).toBe(false);"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 11,
+       "text": "  });"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 12,
+       "text": "});"
+      }
+     ]
+    }
+   ],
+   "truncated": false,
+   "analysis": null
+  }
+ ]
+}

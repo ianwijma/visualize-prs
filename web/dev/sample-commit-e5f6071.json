@@ -1,0 +1,479 @@
+{
+ "sha": "e5f60718293a4b5c6d7e8f901234567890123456",
+ "message": "UI: session provider, login button, account menu",
+ "author": "bob",
+ "date": "2026-11-27T16:21:00Z",
+ "files": [
+  {
+   "path": "src/ui/SessionProvider.tsx",
+   "old_path": null,
+   "status": "added",
+   "additions": 21,
+   "deletions": 0,
+   "binary": false,
+   "hunks": [
+    {
+     "header": "@@ -0,0 +1,21 @@",
+     "old_start": 0,
+     "old_lines": 0,
+     "new_start": 1,
+     "new_lines": 21,
+     "lines": [
+      {
+       "kind": "add",
+       "old": null,
+       "new": 1,
+       "text": "import { createContext, useEffect, useState } from 'react';"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 2,
+       "text": ""
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 3,
+       "text": "export const SessionContext = createContext<{ session: Session | null; loading: boolean }>({ session: null, loading: true });"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 4,
+       "text": ""
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 5,
+       "text": "export function SessionProvider({ children }: { children: React.ReactNode }) {"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 6,
+       "text": "  const [state, setState] = useState({ session: null as Session | null, loading: true });"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 7,
+       "text": "  useEffect(() => {"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 8,
+       "text": "    let t: number;"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 9,
+       "text": "    const tick = async () => {"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 10,
+       "text": "      const r = await fetch('/api/refresh');"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 11,
+       "text": "      if (r.ok) {"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 12,
+       "text": "        const { expiresAt } = await r.json();"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 13,
+       "text": "        setState({ session: { expiresAt }, loading: false });"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 14,
+       "text": "        t = window.setTimeout(tick, Math.max(5000, expiresAt - Date.now() - 30000));"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 15,
+       "text": "      } else setState({ session: null, loading: false });"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 16,
+       "text": "    };"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 17,
+       "text": "    tick();"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 18,
+       "text": "    return () => clearTimeout(t);"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 19,
+       "text": "  }, []);"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 20,
+       "text": "  return <SessionContext.Provider value={state}>{children}</SessionContext.Provider>;"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 21,
+       "text": "}"
+      }
+     ]
+    }
+   ],
+   "truncated": false,
+   "analysis": null
+  },
+  {
+   "path": "src/ui/useSession.ts",
+   "old_path": null,
+   "status": "added",
+   "additions": 4,
+   "deletions": 0,
+   "binary": false,
+   "hunks": [
+    {
+     "header": "@@ -0,0 +1,4 @@",
+     "old_start": 0,
+     "old_lines": 0,
+     "new_start": 1,
+     "new_lines": 4,
+     "lines": [
+      {
+       "kind": "add",
+       "old": null,
+       "new": 1,
+       "text": "import { useContext } from 'react';"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 2,
+       "text": "import { SessionContext } from './SessionProvider';"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 3,
+       "text": ""
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 4,
+       "text": "export const useSession = () => useContext(SessionContext);"
+      }
+     ]
+    }
+   ],
+   "truncated": false,
+   "analysis": null
+  },
+  {
+   "path": "src/ui/LoginButton.tsx",
+   "old_path": null,
+   "status": "added",
+   "additions": 12,
+   "deletions": 0,
+   "binary": false,
+   "hunks": [
+    {
+     "header": "@@ -0,0 +1,12 @@",
+     "old_start": 0,
+     "old_lines": 0,
+     "new_start": 1,
+     "new_lines": 12,
+     "lines": [
+      {
+       "kind": "add",
+       "old": null,
+       "new": 1,
+       "text": "import { useSession } from './useSession';"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 2,
+       "text": ""
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 3,
+       "text": "export function LoginButton() {"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 4,
+       "text": "  const { session, loading } = useSession();"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 5,
+       "text": "  if (loading) return <button disabled className=\"login-btn\">...</button>;"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 6,
+       "text": "  if (session) return null;"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 7,
+       "text": "  return ("
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 8,
+       "text": "    <a className=\"login-btn\" href={`/api/login?return_to=${encodeURIComponent(location.pathname)}`}>"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 9,
+       "text": "      Sign in"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 10,
+       "text": "    </a>"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 11,
+       "text": "  );"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 12,
+       "text": "}"
+      }
+     ]
+    }
+   ],
+   "truncated": false,
+   "analysis": null
+  },
+  {
+   "path": "src/ui/AccountMenu.tsx",
+   "old_path": null,
+   "status": "modified",
+   "additions": 5,
+   "deletions": 2,
+   "binary": false,
+   "hunks": [
+    {
+     "header": "@@ -8,8 +8,11 @@ AccountMenu",
+     "old_start": 8,
+     "old_lines": 8,
+     "new_start": 8,
+     "new_lines": 11,
+     "lines": [
+      {
+       "kind": "context",
+       "old": 8,
+       "new": 8,
+       "text": "export function AccountMenu() {"
+      },
+      {
+       "kind": "del",
+       "old": 9,
+       "new": null,
+       "text": "  const user = useUser();"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 9,
+       "text": "  const { session } = useSession();"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 10,
+       "text": "  if (!session) return <LoginButton />;"
+      },
+      {
+       "kind": "context",
+       "old": 10,
+       "new": 11,
+       "text": "  return ("
+      },
+      {
+       "kind": "context",
+       "old": 11,
+       "new": 12,
+       "text": "    <Menu>"
+      },
+      {
+       "kind": "del",
+       "old": 12,
+       "new": null,
+       "text": "      <MenuItem href=\"/logout\">Log out</MenuItem>"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 13,
+       "text": "      <MenuItem onClick={() => fetch('/api/logout', { method: 'POST' }).then(() => location.assign('/'))}>"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 14,
+       "text": "        Log out"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 15,
+       "text": "      </MenuItem>"
+      },
+      {
+       "kind": "context",
+       "old": 13,
+       "new": 16,
+       "text": "    </Menu>"
+      },
+      {
+       "kind": "context",
+       "old": 14,
+       "new": 17,
+       "text": "  );"
+      },
+      {
+       "kind": "context",
+       "old": 15,
+       "new": 18,
+       "text": "}"
+      }
+     ]
+    }
+   ],
+   "truncated": false,
+   "analysis": null
+  },
+  {
+   "path": "src/ui/styles/login.css",
+   "old_path": null,
+   "status": "added",
+   "additions": 11,
+   "deletions": 0,
+   "binary": false,
+   "hunks": [
+    {
+     "header": "@@ -0,0 +1,11 @@",
+     "old_start": 0,
+     "old_lines": 0,
+     "new_start": 1,
+     "new_lines": 11,
+     "lines": [
+      {
+       "kind": "add",
+       "old": null,
+       "new": 1,
+       "text": ".login-btn {"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 2,
+       "text": "  display: inline-flex;"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 3,
+       "text": "  align-items: center;"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 4,
+       "text": "  padding: 6px 14px;"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 5,
+       "text": "  border-radius: 6px;"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 6,
+       "text": "  background: var(--accent);"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 7,
+       "text": "  color: #fff;"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 8,
+       "text": "  font-weight: 600;"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 9,
+       "text": "  text-decoration: none;"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 10,
+       "text": "}"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 11,
+       "text": ".login-btn:disabled { opacity: .5; }"
+      }
+     ]
+    }
+   ],
+   "truncated": false,
+   "analysis": null
+  }
+ ]
+}

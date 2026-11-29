@@ -1,0 +1,439 @@
+{
+ "sha": "f60718293a4b5c6d7e8f90123456789012345678",
+ "message": "CI e2e job, docs and README",
+ "author": "alice",
+ "date": "2026-11-28T11:02:00Z",
+ "files": [
+  {
+   "path": "tests/e2e/login.spec.ts",
+   "old_path": null,
+   "status": "added",
+   "additions": 11,
+   "deletions": 0,
+   "binary": false,
+   "hunks": [
+    {
+     "header": "@@ -0,0 +1,11 @@",
+     "old_start": 0,
+     "old_lines": 0,
+     "new_start": 1,
+     "new_lines": 11,
+     "lines": [
+      {
+       "kind": "add",
+       "old": null,
+       "new": 1,
+       "text": "import { test, expect } from '@playwright/test';"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 2,
+       "text": ""
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 3,
+       "text": "test('user can sign in and out', async ({ page }) => {"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 4,
+       "text": "  await page.goto('/');"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 5,
+       "text": "  await page.getByRole('link', { name: 'Sign in' }).click();"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 6,
+       "text": "  await page.getByLabel('Username').fill('demo');"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 7,
+       "text": "  await page.getByRole('button', { name: 'Allow' }).click();"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 8,
+       "text": "  await expect(page.getByText('demo')).toBeVisible();"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 9,
+       "text": "  await page.getByText('Log out').click();"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 10,
+       "text": "  await expect(page.getByRole('link', { name: 'Sign in' })).toBeVisible();"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 11,
+       "text": "});"
+      }
+     ]
+    }
+   ],
+   "truncated": false,
+   "analysis": null
+  },
+  {
+   "path": ".github/workflows/ci.yml",
+   "old_path": null,
+   "status": "modified",
+   "additions": 6,
+   "deletions": 1,
+   "binary": false,
+   "hunks": [
+    {
+     "header": "@@ -14,5 +14,10 @@ jobs.test.steps",
+     "old_start": 14,
+     "old_lines": 5,
+     "new_start": 14,
+     "new_lines": 10,
+     "lines": [
+      {
+       "kind": "context",
+       "old": 14,
+       "new": 14,
+       "text": "      - run: npm ci"
+      },
+      {
+       "kind": "context",
+       "old": 15,
+       "new": 15,
+       "text": "      - run: npm run lint"
+      },
+      {
+       "kind": "del",
+       "old": 16,
+       "new": null,
+       "text": "      - run: npm test"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 16,
+       "text": "      - run: npm test -- --coverage"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 17,
+       "text": "      - name: Start mock IdP"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 18,
+       "text": "        run: docker compose up -d mock-idp redis"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 19,
+       "text": "      - run: npx playwright install --with-deps chromium"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 20,
+       "text": "      - run: npm run e2e"
+      },
+      {
+       "kind": "context",
+       "old": 17,
+       "new": 21,
+       "text": "        env:"
+      },
+      {
+       "kind": "context",
+       "old": 18,
+       "new": 22,
+       "text": "          CI: true"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 23,
+       "text": "          REDIS_URL: redis://localhost:6379"
+      }
+     ]
+    }
+   ],
+   "truncated": false,
+   "analysis": null
+  },
+  {
+   "path": "docs/auth.md",
+   "old_path": null,
+   "status": "added",
+   "additions": 25,
+   "deletions": 0,
+   "binary": false,
+   "hunks": [
+    {
+     "header": "@@ -0,0 +1,25 @@",
+     "old_start": 0,
+     "old_lines": 0,
+     "new_start": 1,
+     "new_lines": 25,
+     "lines": [
+      {
+       "kind": "add",
+       "old": null,
+       "new": 1,
+       "text": "# Authentication"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 2,
+       "text": ""
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 3,
+       "text": "Sign-in uses **OAuth2 Authorization Code with PKCE**. The server never sees the user's password."
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 4,
+       "text": ""
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 5,
+       "text": "## Flow"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 6,
+       "text": ""
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 7,
+       "text": "1. The browser hits `/api/login`. We create a verifier/challenge pair and redirect to the IdP."
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 8,
+       "text": "2. The IdP redirects back to `/api/callback?code=...&state=...`."
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 9,
+       "text": "3. We validate `state`, exchange the code (sending the verifier) and store tokens in Redis."
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 10,
+       "text": "4. A `sid` cookie references the stored session."
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 11,
+       "text": ""
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 12,
+       "text": "## Refreshing"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 13,
+       "text": ""
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 14,
+       "text": "Access tokens live 15 minutes. `loadSession` refreshes them transparently when the refresh token is still valid."
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 15,
+       "text": ""
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 16,
+       "text": "| Cookie | Purpose | Flags |"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 17,
+       "text": "| ------ | ------- | ----- |"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 18,
+       "text": "| `pkce` | verifier + state during login | HttpOnly, 10 min |"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 19,
+       "text": "| `sid`  | session id | HttpOnly, Secure, SameSite=Lax |"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 20,
+       "text": ""
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 21,
+       "text": "## Configuration"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 22,
+       "text": ""
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 23,
+       "text": "See `config/auth.yaml`. Required env: `REDIS_URL`."
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 24,
+       "text": ""
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 25,
+       "text": "> Note: sessions are stored unencrypted; see the open question in the PR."
+      }
+     ]
+    }
+   ],
+   "truncated": false,
+   "analysis": null
+  },
+  {
+   "path": "docs/images/login-flow.png",
+   "old_path": null,
+   "status": "added",
+   "additions": 0,
+   "deletions": 0,
+   "binary": true,
+   "hunks": [],
+   "truncated": false,
+   "analysis": null
+  },
+  {
+   "path": "README.md",
+   "old_path": null,
+   "status": "modified",
+   "additions": 3,
+   "deletions": 0,
+   "binary": false,
+   "hunks": [
+    {
+     "header": "@@ -20,6 +20,9 @@ Getting started",
+     "old_start": 20,
+     "old_lines": 6,
+     "new_start": 20,
+     "new_lines": 9,
+     "lines": [
+      {
+       "kind": "context",
+       "old": 20,
+       "new": 20,
+       "text": "## Getting started"
+      },
+      {
+       "kind": "context",
+       "old": 21,
+       "new": 21,
+       "text": ""
+      },
+      {
+       "kind": "context",
+       "old": 22,
+       "new": 22,
+       "text": "```bash"
+      },
+      {
+       "kind": "context",
+       "old": 23,
+       "new": 23,
+       "text": "npm install"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 24,
+       "text": "docker compose up -d redis mock-idp"
+      },
+      {
+       "kind": "context",
+       "old": 24,
+       "new": 25,
+       "text": "npm run dev"
+      },
+      {
+       "kind": "context",
+       "old": 25,
+       "new": 26,
+       "text": "```"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 27,
+       "text": ""
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 28,
+       "text": "See [docs/auth.md](docs/auth.md) for how sign-in works."
+      }
+     ]
+    }
+   ],
+   "truncated": false,
+   "analysis": null
+  }
+ ]
+}

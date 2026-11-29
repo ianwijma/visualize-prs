@@ -1,0 +1,653 @@
+{
+ "sha": "b2c3d4e5f60718293a4b5c6d7e8f901234567890",
+ "message": "Add Redis token store and refreshing session loader",
+ "author": "alice",
+ "date": "2026-11-24T14:40:00Z",
+ "files": [
+  {
+   "path": "src/auth/token-store.ts",
+   "old_path": null,
+   "status": "added",
+   "additions": 18,
+   "deletions": 0,
+   "binary": false,
+   "hunks": [
+    {
+     "header": "@@ -0,0 +1,18 @@",
+     "old_start": 0,
+     "old_lines": 0,
+     "new_start": 1,
+     "new_lines": 18,
+     "lines": [
+      {
+       "kind": "add",
+       "old": null,
+       "new": 1,
+       "text": "import { createClient } from 'redis';"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 2,
+       "text": "import type { Session } from './session';"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 3,
+       "text": ""
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 4,
+       "text": "const redis = createClient({ url: process.env.REDIS_URL });"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 5,
+       "text": "const TTL = 60 * 60 * 24 * 14;"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 6,
+       "text": ""
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 7,
+       "text": "export const tokenStore = {"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 8,
+       "text": "  async get(sid: string): Promise<Session | null> {"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 9,
+       "text": "    const raw = await redis.get(`sess:${sid}`);"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 10,
+       "text": "    return raw ? (JSON.parse(raw) as Session) : null;"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 11,
+       "text": "  },"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 12,
+       "text": "  async set(sid: string, s: Session) {"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 13,
+       "text": "    await redis.set(`sess:${sid}`, JSON.stringify(s), { EX: TTL });"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 14,
+       "text": "  },"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 15,
+       "text": "  async delete(sid: string) {"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 16,
+       "text": "    await redis.del(`sess:${sid}`);"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 17,
+       "text": "  },"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 18,
+       "text": "};"
+      }
+     ]
+    }
+   ],
+   "truncated": false,
+   "analysis": null
+  },
+  {
+   "path": "src/auth/session.ts",
+   "old_path": null,
+   "status": "modified",
+   "additions": 19,
+   "deletions": 5,
+   "binary": false,
+   "hunks": [
+    {
+     "header": "@@ -12,9 +12,23 @@ export interface Session",
+     "old_start": 12,
+     "old_lines": 9,
+     "new_start": 12,
+     "new_lines": 23,
+     "lines": [
+      {
+       "kind": "context",
+       "old": 12,
+       "new": 12,
+       "text": "export interface Session {"
+      },
+      {
+       "kind": "context",
+       "old": 13,
+       "new": 13,
+       "text": "  userId: string;"
+      },
+      {
+       "kind": "del",
+       "old": 14,
+       "new": null,
+       "text": "  expiresAt: number;"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 14,
+       "text": "  accessToken: string;"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 15,
+       "text": "  refreshToken: string;"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 16,
+       "text": "  accessExpiresAt: number;"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 17,
+       "text": "  refreshExpiresAt: number;"
+      },
+      {
+       "kind": "context",
+       "old": 15,
+       "new": 18,
+       "text": "}"
+      },
+      {
+       "kind": "context",
+       "old": 16,
+       "new": 19,
+       "text": ""
+      },
+      {
+       "kind": "del",
+       "old": 17,
+       "new": null,
+       "text": "export async function loadSession(req: Request): Promise<Session | null> {"
+      },
+      {
+       "kind": "del",
+       "old": 18,
+       "new": null,
+       "text": "  const raw = req.cookies.get('sid');"
+      },
+      {
+       "kind": "del",
+       "old": 19,
+       "new": null,
+       "text": "  return raw ? store.get(raw) : null;"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 20,
+       "text": "export async function loadSession(req: Request): Promise<Session | null> {"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 21,
+       "text": "  const raw = req.cookies.get('sid');"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 22,
+       "text": "  if (!raw) return null;"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 23,
+       "text": "  const s = await tokenStore.get(raw);"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 24,
+       "text": "  if (s && s.accessExpiresAt < Date.now()) return refreshSession(raw, s);"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 25,
+       "text": "  return s;"
+      },
+      {
+       "kind": "context",
+       "old": 20,
+       "new": 26,
+       "text": "}"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 27,
+       "text": ""
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 28,
+       "text": "export async function refreshSession(sid: string, s: Session): Promise<Session | null> {"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 29,
+       "text": "  if (s.refreshExpiresAt < Date.now()) { await tokenStore.delete(sid); return null; }"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 30,
+       "text": "  const next = await oauth.refresh(s.refreshToken);"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 31,
+       "text": "  const updated = { ...s, ...next };"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 32,
+       "text": "  await tokenStore.set(sid, updated);"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 33,
+       "text": "  return updated;"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 34,
+       "text": "}"
+      }
+     ]
+    },
+    {
+     "header": "@@ -48,3 +60,3 @@ clearSession",
+     "old_start": 48,
+     "old_lines": 3,
+     "new_start": 60,
+     "new_lines": 3,
+     "lines": [
+      {
+       "kind": "context",
+       "old": 48,
+       "new": 60,
+       "text": "export function clearSession(res: Response) {"
+      },
+      {
+       "kind": "del",
+       "old": 49,
+       "new": null,
+       "text": "  res.cookies.delete('sid');"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 61,
+       "text": "  res.cookies.set('sid', '', { maxAge: 0, httpOnly: true, secure: true, sameSite: 'lax' });"
+      },
+      {
+       "kind": "context",
+       "old": 50,
+       "new": 62,
+       "text": "}"
+      }
+     ]
+    }
+   ],
+   "truncated": false,
+   "analysis": null
+  },
+  {
+   "path": "tests/auth/session.test.ts",
+   "old_path": null,
+   "status": "added",
+   "additions": 14,
+   "deletions": 0,
+   "binary": false,
+   "hunks": [
+    {
+     "header": "@@ -0,0 +1,14 @@",
+     "old_start": 0,
+     "old_lines": 0,
+     "new_start": 1,
+     "new_lines": 14,
+     "lines": [
+      {
+       "kind": "add",
+       "old": null,
+       "new": 1,
+       "text": "import { loadSession } from '../../src/auth/session';"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 2,
+       "text": ""
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 3,
+       "text": "describe('loadSession', () => {"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 4,
+       "text": "  it('refreshes an expired access token', async () => {"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 5,
+       "text": "    seed({ accessExpiresAt: Date.now() - 1, refreshExpiresAt: Date.now() + 1e6 });"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 6,
+       "text": "    const s = await loadSession(reqWithCookie('abc'));"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 7,
+       "text": "    expect(oauth.refresh).toHaveBeenCalledTimes(1);"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 8,
+       "text": "    expect(s?.accessToken).toBe('new');"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 9,
+       "text": "  });"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 10,
+       "text": "  it('drops the session when the refresh token expired', async () => {"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 11,
+       "text": "    seed({ accessExpiresAt: 0, refreshExpiresAt: 0 });"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 12,
+       "text": "    expect(await loadSession(reqWithCookie('abc'))).toBeNull();"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 13,
+       "text": "  });"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 14,
+       "text": "});"
+      }
+     ]
+    }
+   ],
+   "truncated": false,
+   "analysis": null
+  },
+  {
+   "path": "package.json",
+   "old_path": null,
+   "status": "modified",
+   "additions": 2,
+   "deletions": 0,
+   "binary": false,
+   "hunks": [
+    {
+     "header": "@@ -18,5 +18,7 @@",
+     "old_start": 18,
+     "old_lines": 5,
+     "new_start": 18,
+     "new_lines": 7,
+     "lines": [
+      {
+       "kind": "context",
+       "old": 18,
+       "new": 18,
+       "text": "  \"dependencies\": {"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 19,
+       "text": "    \"redis\": \"^4.6.13\","
+      },
+      {
+       "kind": "context",
+       "old": 19,
+       "new": 20,
+       "text": "    \"react\": \"^18.3.1\""
+      },
+      {
+       "kind": "context",
+       "old": 20,
+       "new": 21,
+       "text": "  },"
+      },
+      {
+       "kind": "context",
+       "old": 21,
+       "new": 22,
+       "text": "  \"devDependencies\": {"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 23,
+       "text": "    \"@playwright/test\": \"^1.44.0\","
+      },
+      {
+       "kind": "context",
+       "old": 22,
+       "new": 24,
+       "text": "    \"typescript\": \"^5.4.5\""
+      }
+     ]
+    }
+   ],
+   "truncated": false,
+   "analysis": null
+  },
+  {
+   "path": "package-lock.json",
+   "old_path": null,
+   "status": "modified",
+   "additions": 412,
+   "deletions": 18,
+   "binary": false,
+   "hunks": [
+    {
+     "header": "@@ -1,3 +1,3 @@",
+     "old_start": 1,
+     "old_lines": 3,
+     "new_start": 1,
+     "new_lines": 3,
+     "lines": [
+      {
+       "kind": "context",
+       "old": 1,
+       "new": 1,
+       "text": "{"
+      },
+      {
+       "kind": "context",
+       "old": 2,
+       "new": 2,
+       "text": "  \"name\": \"web-platform\","
+      },
+      {
+       "kind": "del",
+       "old": 3,
+       "new": null,
+       "text": "  \"lockfileVersion\": 3,"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 3,
+       "text": "  \"lockfileVersion\": 3,"
+      }
+     ]
+    }
+   ],
+   "truncated": false,
+   "analysis": null
+  },
+  {
+   "path": "src/util/crypto.ts",
+   "old_path": "src/util/hash.ts",
+   "status": "renamed",
+   "additions": 6,
+   "deletions": 1,
+   "binary": false,
+   "hunks": [
+    {
+     "header": "@@ -3,5 +3,10 @@",
+     "old_start": 3,
+     "old_lines": 5,
+     "new_start": 3,
+     "new_lines": 10,
+     "lines": [
+      {
+       "kind": "context",
+       "old": 3,
+       "new": 3,
+       "text": "import { createHash, timingSafeEqual } from 'node:crypto';"
+      },
+      {
+       "kind": "context",
+       "old": 4,
+       "new": 4,
+       "text": ""
+      },
+      {
+       "kind": "del",
+       "old": 5,
+       "new": null,
+       "text": "export function sha(s: string) {"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 5,
+       "text": "export function sha256(s: string) {"
+      },
+      {
+       "kind": "context",
+       "old": 6,
+       "new": 6,
+       "text": "  return createHash('sha256').update(s).digest('hex');"
+      },
+      {
+       "kind": "context",
+       "old": 7,
+       "new": 7,
+       "text": "}"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 8,
+       "text": ""
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 9,
+       "text": "export function safeEqual(a: string, b: string) {"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 10,
+       "text": "  const x = Buffer.from(a), y = Buffer.from(b);"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 11,
+       "text": "  return x.length === y.length && timingSafeEqual(x, y);"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 12,
+       "text": "}"
+      }
+     ]
+    }
+   ],
+   "truncated": false,
+   "analysis": null
+  }
+ ]
+}
