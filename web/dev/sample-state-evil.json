@@ -1,0 +1,3819 @@
+{
+ "stage": "ready",
+ "generation": 1,
+ "progress": {
+  "done": 26,
+  "total": 26,
+  "message": "Done"
+ },
+ "error": null,
+ "pr": {
+  "provider": "github",
+  "url": "https://github.com/acme/web-platform/pull/812",
+  "number": 812,
+  "title": "Evil <img src=x onerror=alert(1)> \"quoted\" 'title'",
+  "body": "Evil body\n\n<style>*{display:none !important}</style>\n\n<img src=\"https://example.com/x.png\" alt=\"pwn\">\n\n![remote](https://example.com/y.png)\n\n<a href=\"javascript:alert(1)\">js link</a> <a href=\"https://example.com\" onclick=\"alert(1)\">ok link</a>\n\n<div id=\"diffview\" style=\"position:fixed;inset:0;background:red\">clobber</div>\n<form id=\"ask\" action=\"https://evil.example\"><input name=\"pop\"><button>go</button></form>\n\n<span data-act=\"reanalyze\">data-act span</span> <a data-act=\"openPr\" data-url=\"https://github.com/a/b/pull/1\">openPr</a>\n\n<svg onload=\"alert(1)\"><use href=\"https://evil.example/x.svg#a\"/></svg>\n\n<script>alert(1)</script>\n\n[md js](javascript:alert(1))",
+  "author": "\"><img src=x onerror=alert(1)>",
+  "state": "OPEN",
+  "draft": false,
+  "base": "main",
+  "head": "feature/oauth-pkce",
+  "labels": [
+   "\"><img src=x onerror=alert(1)>"
+  ],
+  "reviewers": [
+   "\"><img src=x onerror=alert(1)>"
+  ],
+  "assignees": [
+   "alice"
+  ],
+  "created_at": "2026-11-24T09:00:00Z",
+  "updated_at": "2026-11-28T11:05:00Z",
+  "additions": 677,
+  "deletions": 37,
+  "commits": 6,
+  "commits_list": [
+   {
+    "sha": "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678",
+    "short_sha": "a1b2c3d",
+    "message": "Evil \"><img src=x onerror=alert(1)>\n\n\"><img src=x onerror=alert(1)>",
+    "author": "alice",
+    "date": "2026-11-24T09:12:00Z",
+    "files": [
+     "src/auth/pkce.ts",
+     "tests/auth/pkce.test.ts"
+    ]
+   },
+   {
+    "sha": "b2c3d4e5f60718293a4b5c6d7e8f901234567890",
+    "short_sha": "b2c3d4e",
+    "message": "Add Redis token store and refreshing session loader",
+    "author": "alice",
+    "date": "2026-11-24T14:40:00Z",
+    "files": [
+     "src/auth/\"><img src=x onerror=alert(1)>/token-store.ts",
+     "src/auth/session.ts",
+     "tests/auth/session.test.ts",
+     "package.json",
+     "package-lock.json",
+     "src/util/crypto.ts"
+    ]
+   },
+   {
+    "sha": "c3d4e5f60718293a4b5c6d7e8f90123456789012",
+    "short_sha": "c3d4e5f",
+    "message": "Add login/callback/logout/refresh endpoints",
+    "author": "bob",
+    "date": "2026-11-25T10:05:00Z",
+    "files": [
+     "src/api/login.ts",
+     "src/api/callback.ts",
+     "src/api/logout.ts",
+     "src/api/refresh.ts",
+     "src/api/index.ts",
+     "tests/api/callback.test.ts",
+     "config/auth.yaml"
+    ]
+   },
+   {
+    "sha": "d4e5f60718293a4b5c6d7e8f9012345678901234",
+    "short_sha": "d4e5f60",
+    "message": "Switch middleware to OAuth sessions, remove legacy auth",
+    "author": "alice",
+    "date": "2026-11-26T08:30:00Z",
+    "files": [
+     "src/middleware/requireAuth.ts",
+     "src/legacy/oldAuth.ts"
+    ]
+   },
+   {
+    "sha": "e5f60718293a4b5c6d7e8f901234567890123456",
+    "short_sha": "e5f6071",
+    "message": "UI: session provider, login button, account menu",
+    "author": "bob",
+    "date": "2026-11-27T16:21:00Z",
+    "files": [
+     "src/ui/SessionProvider.tsx",
+     "src/ui/useSession.ts",
+     "src/ui/LoginButton.tsx",
+     "src/ui/AccountMenu.tsx",
+     "src/ui/styles/login.css"
+    ]
+   },
+   {
+    "sha": "f60718293a4b5c6d7e8f90123456789012345678",
+    "short_sha": "f607182",
+    "message": "CI e2e job, docs and README",
+    "author": "alice",
+    "date": "2026-11-28T11:02:00Z",
+    "files": [
+     "tests/e2e/login.spec.ts",
+     ".github/workflows/ci.yml",
+     "docs/auth.md",
+     "docs/images/login-flow.png",
+     "README.md"
+    ]
+   }
+  ],
+  "comments": [
+   {
+    "author": "carol",
+    "body": "Do we really want 14 day sessions? Security team prefers 7.",
+    "path": null,
+    "line": null,
+    "created_at": "2026-11-25T12:00:00Z"
+   },
+   {
+    "author": "alice",
+    "body": "Good point, will make it configurable (see `sessionTtlDays`).",
+    "path": null,
+    "line": null,
+    "created_at": "2026-11-25T13:30:00Z"
+   },
+   {
+    "author": "carol",
+    "body": "Should this be encrypted?",
+    "path": "src/auth/\"><img src=x onerror=alert(1)>/token-store.ts",
+    "line": 10,
+    "created_at": "2026-11-26T09:10:00Z"
+   },
+   {
+    "author": "bob",
+    "body": "`new URL(req.url)` throws on relative URLs in some runtimes.",
+    "path": "src/api/login.ts",
+    "line": 6,
+    "created_at": "2026-11-27T18:00:00Z"
+   },
+   {
+    "author": "codspeed-hq[bot]",
+    "body": "## CodSpeed Performance Report\nMerging this PR will not alter performance.",
+    "path": null,
+    "line": null,
+    "created_at": "2026-11-20T10:00:00Z"
+   },
+   {
+    "author": "github-actions",
+    "body": "Coverage: 81%",
+    "path": null,
+    "line": null,
+    "created_at": "2026-11-21T10:00:00Z"
+   },
+   {
+    "author": "renovate[bot]",
+    "body": "Rebased",
+    "path": null,
+    "line": null,
+    "created_at": "2026-11-22T10:00:00Z"
+   },
+   {
+    "author": "merge-bot",
+    "body": "queued",
+    "path": null,
+    "line": null,
+    "created_at": "2026-11-23T10:00:00Z"
+   },
+   {
+    "author": "frank",
+    "body": "LGTM overall, one question on the cookie flags.",
+    "path": null,
+    "line": null,
+    "created_at": "2026-11-24T10:00:00Z"
+   },
+   {
+    "author": "grace",
+    "body": "Can we split the UI change out?",
+    "path": null,
+    "line": null,
+    "created_at": "2026-11-25T10:00:00Z"
+   },
+   {
+    "author": "heidi",
+    "body": "+1",
+    "path": null,
+    "line": null,
+    "created_at": "2026-11-26T10:00:00Z"
+   },
+   {
+    "author": "\"><img src=x onerror=alert(1)>",
+    "body": "Evil body\n\n<style>*{display:none !important}</style>\n\n<img src=\"https://example.com/x.png\" alt=\"pwn\">\n\n![remote](https://example.com/y.png)\n\n<a href=\"javascript:alert(1)\">js link</a> <a href=\"https://example.com\" onclick=\"alert(1)\">ok link</a>\n\n<div id=\"diffview\" style=\"position:fixed;inset:0;background:red\">clobber</div>\n<form id=\"ask\" action=\"https://evil.example\"><input name=\"pop\"><button>go</button></form>\n\n<span data-act=\"reanalyze\">data-act span</span> <a data-act=\"openPr\" data-url=\"https://github.com/a/b/pull/1\">openPr</a>\n\n<svg onload=\"alert(1)\"><use href=\"https://evil.example/x.svg#a\"/></svg>\n\n<script>alert(1)</script>\n\n[md js](javascript:alert(1))",
+    "path": "src/auth/\"><img src=x onerror=alert(1)>/token-store.ts",
+    "line": 15,
+    "created_at": "2026-11-26T12:00:00Z"
+   }
+  ],
+  "threads": [
+   {
+    "path": "src/auth/\"><img src=x onerror=alert(1)>/token-store.ts",
+    "line": 15,
+    "resolved": false,
+    "outdated": false,
+    "comments": [
+     {
+      "author": "bob",
+      "body": "Evil body\n\n<style>*{display:none !important}</style>\n\n<img src=\"https://example.com/x.png\" alt=\"pwn\">\n\n![remote](https://example.com/y.png)\n\n<a href=\"javascript:alert(1)\">js link</a> <a href=\"https://example.com\" onclick=\"alert(1)\">ok link</a>\n\n<div id=\"diffview\" style=\"position:fixed;inset:0;background:red\">clobber</div>\n<form id=\"ask\" action=\"https://evil.example\"><input name=\"pop\"><button>go</button></form>\n\n<span data-act=\"reanalyze\">data-act span</span> <a data-act=\"openPr\" data-url=\"https://github.com/a/b/pull/1\">openPr</a>\n\n<svg onload=\"alert(1)\"><use href=\"https://evil.example/x.svg#a\"/></svg>\n\n<script>alert(1)</script>\n\n[md js](javascript:alert(1))",
+      "created_at": "2026-11-24T12:00:00Z"
+     },
+     {
+      "author": "alice",
+      "body": "Evil body\n\n<style>*{display:none !important}</style>\n\n<img src=\"https://example.com/x.png\" alt=\"pwn\">\n\n![remote](https://example.com/y.png)\n\n<a href=\"javascript:alert(1)\">js link</a> <a href=\"https://example.com\" onclick=\"alert(1)\">ok link</a>\n\n<div id=\"diffview\" style=\"position:fixed;inset:0;background:red\">clobber</div>\n<form id=\"ask\" action=\"https://evil.example\"><input name=\"pop\"><button>go</button></form>\n\n<span data-act=\"reanalyze\">data-act span</span> <a data-act=\"openPr\" data-url=\"https://github.com/a/b/pull/1\">openPr</a>\n\n<svg onload=\"alert(1)\"><use href=\"https://evil.example/x.svg#a\"/></svg>\n\n<script>alert(1)</script>\n\n[md js](javascript:alert(1))",
+      "created_at": "2026-11-24T13:10:00Z"
+     }
+    ],
+    "side": "RIGHT"
+   },
+   {
+    "path": "src/auth/session.ts",
+    "line": 22,
+    "resolved": true,
+    "outdated": false,
+    "comments": [
+     {
+      "author": "carol",
+      "body": "Evil body\n\n<style>*{display:none !important}</style>\n\n<img src=\"https://example.com/x.png\" alt=\"pwn\">\n\n![remote](https://example.com/y.png)\n\n<a href=\"javascript:alert(1)\">js link</a> <a href=\"https://example.com\" onclick=\"alert(1)\">ok link</a>\n\n<div id=\"diffview\" style=\"position:fixed;inset:0;background:red\">clobber</div>\n<form id=\"ask\" action=\"https://evil.example\"><input name=\"pop\"><button>go</button></form>\n\n<span data-act=\"reanalyze\">data-act span</span> <a data-act=\"openPr\" data-url=\"https://github.com/a/b/pull/1\">openPr</a>\n\n<svg onload=\"alert(1)\"><use href=\"https://evil.example/x.svg#a\"/></svg>\n\n<script>alert(1)</script>\n\n[md js](javascript:alert(1))",
+      "created_at": "2026-11-23T08:00:00Z"
+     },
+     {
+      "author": "alice",
+      "body": "Evil body\n\n<style>*{display:none !important}</style>\n\n<img src=\"https://example.com/x.png\" alt=\"pwn\">\n\n![remote](https://example.com/y.png)\n\n<a href=\"javascript:alert(1)\">js link</a> <a href=\"https://example.com\" onclick=\"alert(1)\">ok link</a>\n\n<div id=\"diffview\" style=\"position:fixed;inset:0;background:red\">clobber</div>\n<form id=\"ask\" action=\"https://evil.example\"><input name=\"pop\"><button>go</button></form>\n\n<span data-act=\"reanalyze\">data-act span</span> <a data-act=\"openPr\" data-url=\"https://github.com/a/b/pull/1\">openPr</a>\n\n<svg onload=\"alert(1)\"><use href=\"https://evil.example/x.svg#a\"/></svg>\n\n<script>alert(1)</script>\n\n[md js](javascript:alert(1))",
+      "created_at": "2026-11-23T09:00:00Z"
+     }
+    ],
+    "side": "RIGHT"
+   },
+   {
+    "path": "src/api/login.ts",
+    "line": 14,
+    "resolved": false,
+    "outdated": false,
+    "comments": [
+     {
+      "author": "bob",
+      "body": "Evil body\n\n<style>*{display:none !important}</style>\n\n<img src=\"https://example.com/x.png\" alt=\"pwn\">\n\n![remote](https://example.com/y.png)\n\n<a href=\"javascript:alert(1)\">js link</a> <a href=\"https://example.com\" onclick=\"alert(1)\">ok link</a>\n\n<div id=\"diffview\" style=\"position:fixed;inset:0;background:red\">clobber</div>\n<form id=\"ask\" action=\"https://evil.example\"><input name=\"pop\"><button>go</button></form>\n\n<span data-act=\"reanalyze\">data-act span</span> <a data-act=\"openPr\" data-url=\"https://github.com/a/b/pull/1\">openPr</a>\n\n<svg onload=\"alert(1)\"><use href=\"https://evil.example/x.svg#a\"/></svg>\n\n<script>alert(1)</script>\n\n[md js](javascript:alert(1))",
+      "created_at": "2026-11-24T14:00:00Z"
+     }
+    ],
+    "side": "RIGHT"
+   },
+   {
+    "path": "src/auth/pkce.ts",
+    "line": null,
+    "resolved": true,
+    "outdated": true,
+    "comments": [
+     {
+      "author": "carol",
+      "body": "Evil body\n\n<style>*{display:none !important}</style>\n\n<img src=\"https://example.com/x.png\" alt=\"pwn\">\n\n![remote](https://example.com/y.png)\n\n<a href=\"javascript:alert(1)\">js link</a> <a href=\"https://example.com\" onclick=\"alert(1)\">ok link</a>\n\n<div id=\"diffview\" style=\"position:fixed;inset:0;background:red\">clobber</div>\n<form id=\"ask\" action=\"https://evil.example\"><input name=\"pop\"><button>go</button></form>\n\n<span data-act=\"reanalyze\">data-act span</span> <a data-act=\"openPr\" data-url=\"https://github.com/a/b/pull/1\">openPr</a>\n\n<svg onload=\"alert(1)\"><use href=\"https://evil.example/x.svg#a\"/></svg>\n\n<script>alert(1)</script>\n\n[md js](javascript:alert(1))",
+      "created_at": "2026-11-22T08:00:00Z"
+     }
+    ],
+    "side": "RIGHT"
+   },
+   {
+    "path": "src/auth/session.ts",
+    "line": 14,
+    "side": "LEFT",
+    "start_line": null,
+    "original_line": 14,
+    "resolved": false,
+    "outdated": false,
+    "comments": [
+     {
+      "author": "dave",
+      "body": "Evil body\n\n<style>*{display:none !important}</style>\n\n<img src=\"https://example.com/x.png\" alt=\"pwn\">\n\n![remote](https://example.com/y.png)\n\n<a href=\"javascript:alert(1)\">js link</a> <a href=\"https://example.com\" onclick=\"alert(1)\">ok link</a>\n\n<div id=\"diffview\" style=\"position:fixed;inset:0;background:red\">clobber</div>\n<form id=\"ask\" action=\"https://evil.example\"><input name=\"pop\"><button>go</button></form>\n\n<span data-act=\"reanalyze\">data-act span</span> <a data-act=\"openPr\" data-url=\"https://github.com/a/b/pull/1\">openPr</a>\n\n<svg onload=\"alert(1)\"><use href=\"https://evil.example/x.svg#a\"/></svg>\n\n<script>alert(1)</script>\n\n[md js](javascript:alert(1))",
+      "created_at": "2026-11-24T10:00:00Z"
+     }
+    ]
+   },
+   {
+    "path": "src/auth/session.ts",
+    "line": null,
+    "side": "RIGHT",
+    "original_line": 31,
+    "resolved": false,
+    "outdated": true,
+    "comments": [
+     {
+      "author": "erin",
+      "body": "Evil body\n\n<style>*{display:none !important}</style>\n\n<img src=\"https://example.com/x.png\" alt=\"pwn\">\n\n![remote](https://example.com/y.png)\n\n<a href=\"javascript:alert(1)\">js link</a> <a href=\"https://example.com\" onclick=\"alert(1)\">ok link</a>\n\n<div id=\"diffview\" style=\"position:fixed;inset:0;background:red\">clobber</div>\n<form id=\"ask\" action=\"https://evil.example\"><input name=\"pop\"><button>go</button></form>\n\n<span data-act=\"reanalyze\">data-act span</span> <a data-act=\"openPr\" data-url=\"https://github.com/a/b/pull/1\">openPr</a>\n\n<svg onload=\"alert(1)\"><use href=\"https://evil.example/x.svg#a\"/></svg>\n\n<script>alert(1)</script>\n\n[md js](javascript:alert(1))",
+      "created_at": "2026-11-22T10:00:00Z"
+     }
+    ]
+   },
+   {
+    "path": "src/auth/session.ts",
+    "line": null,
+    "side": "RIGHT",
+    "original_line": 9,
+    "resolved": true,
+    "outdated": true,
+    "comments": [
+     {
+      "author": "erin",
+      "body": "Evil body\n\n<style>*{display:none !important}</style>\n\n<img src=\"https://example.com/x.png\" alt=\"pwn\">\n\n![remote](https://example.com/y.png)\n\n<a href=\"javascript:alert(1)\">js link</a> <a href=\"https://example.com\" onclick=\"alert(1)\">ok link</a>\n\n<div id=\"diffview\" style=\"position:fixed;inset:0;background:red\">clobber</div>\n<form id=\"ask\" action=\"https://evil.example\"><input name=\"pop\"><button>go</button></form>\n\n<span data-act=\"reanalyze\">data-act span</span> <a data-act=\"openPr\" data-url=\"https://github.com/a/b/pull/1\">openPr</a>\n\n<svg onload=\"alert(1)\"><use href=\"https://evil.example/x.svg#a\"/></svg>\n\n<script>alert(1)</script>\n\n[md js](javascript:alert(1))",
+      "created_at": "2026-11-22T11:00:00Z"
+     }
+    ]
+   }
+  ]
+ },
+ "files": [
+  {
+   "path": "src/auth/pkce.ts",
+   "old_path": null,
+   "status": "added",
+   "additions": 17,
+   "deletions": 0,
+   "binary": false,
+   "hunks": [
+    {
+     "header": "@@ -0,0 +1,17 @@",
+     "old_start": 0,
+     "old_lines": 0,
+     "new_start": 1,
+     "new_lines": 17,
+     "lines": [
+      {
+       "kind": "add",
+       "old": null,
+       "new": 1,
+       "text": "import { randomBytes, createHash } from 'node:crypto';"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 2,
+       "text": ""
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 3,
+       "text": "export interface PkcePair { verifier: string; challenge: string }"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 4,
+       "text": ""
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 5,
+       "text": "const b64url = (b: Buffer) =>"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 6,
+       "text": "  b.toString('base64').replace(/\\+/g, '-').replace(/\\//g, '_').replace(/=+$/, '');"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 7,
+       "text": ""
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 8,
+       "text": "/** Generate an RFC 7636 verifier/challenge pair (S256). */"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 9,
+       "text": "export function createPkcePair(): PkcePair {"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 10,
+       "text": "  const verifier = b64url(randomBytes(48));"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 11,
+       "text": "  const challenge = b64url(createHash('sha256').update(verifier).digest());"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 12,
+       "text": "  return { verifier, challenge };"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 13,
+       "text": "}"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 14,
+       "text": ""
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 15,
+       "text": "export function verifyChallenge(verifier: string, challenge: string): boolean {"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 16,
+       "text": "  return b64url(createHash('sha256').update(verifier).digest()) === challenge;"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 17,
+       "text": "}"
+      }
+     ]
+    }
+   ],
+   "truncated": false,
+   "analysis": {
+    "category": "Auth core",
+    "summary": "Adds PKCE verifier/challenge helpers using S256 as per RFC 7636. Small, pure and self-contained.",
+    "kind": "code",
+    "risk": "medium",
+    "risk_reason": "Security primitive; comparison is not constant-time.",
+    "key_changes": [
+     "createPkcePair()",
+     "verifyChallenge() uses ===",
+     "48 random bytes for the verifier"
+    ]
+   }
+  },
+  {
+   "path": "src/auth/session.ts",
+   "old_path": null,
+   "status": "modified",
+   "additions": 19,
+   "deletions": 5,
+   "binary": false,
+   "hunks": [
+    {
+     "header": "@@ -12,9 +12,23 @@ export interface Session",
+     "old_start": 12,
+     "old_lines": 9,
+     "new_start": 12,
+     "new_lines": 23,
+     "lines": [
+      {
+       "kind": "context",
+       "old": 12,
+       "new": 12,
+       "text": "export interface Session {"
+      },
+      {
+       "kind": "context",
+       "old": 13,
+       "new": 13,
+       "text": "  userId: string;"
+      },
+      {
+       "kind": "del",
+       "old": 14,
+       "new": null,
+       "text": "  expiresAt: number;"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 14,
+       "text": "  accessToken: string;"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 15,
+       "text": "  refreshToken: string;"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 16,
+       "text": "  accessExpiresAt: number;"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 17,
+       "text": "  refreshExpiresAt: number;"
+      },
+      {
+       "kind": "context",
+       "old": 15,
+       "new": 18,
+       "text": "}"
+      },
+      {
+       "kind": "context",
+       "old": 16,
+       "new": 19,
+       "text": ""
+      },
+      {
+       "kind": "del",
+       "old": 17,
+       "new": null,
+       "text": "export async function loadSession(req: Request): Promise<Session | null> {",
+       "noise": true
+      },
+      {
+       "kind": "del",
+       "old": 18,
+       "new": null,
+       "text": "  const raw = req.cookies.get('sid');",
+       "noise": true
+      },
+      {
+       "kind": "del",
+       "old": 19,
+       "new": null,
+       "text": "  return raw ? store.get(raw) : null;",
+       "noise": true
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 20,
+       "text": "export async function loadSession(req: Request): Promise<Session | null> {",
+       "noise": true
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 21,
+       "text": "  const raw = req.cookies.get('sid');",
+       "noise": true
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 22,
+       "text": "  if (!raw) return null;"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 23,
+       "text": "  const s = await tokenStore.get(raw);"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 24,
+       "text": "  if (s && s.accessExpiresAt < Date.now()) return refreshSession(raw, s);"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 25,
+       "text": "  return s;"
+      },
+      {
+       "kind": "context",
+       "old": 20,
+       "new": 26,
+       "text": "}"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 27,
+       "text": ""
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 28,
+       "text": "export async function refreshSession(sid: string, s: Session): Promise<Session | null> {"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 29,
+       "text": "  if (s.refreshExpiresAt < Date.now()) { await tokenStore.delete(sid); return null; }"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 30,
+       "text": "  const next = await oauth.refresh(s.refreshToken);"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 31,
+       "text": "  const updated = { ...s, ...next };"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 32,
+       "text": "  await tokenStore.set(sid, updated);"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 33,
+       "text": "  return updated;"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 34,
+       "text": "}"
+      }
+     ]
+    },
+    {
+     "header": "@@ -48,3 +60,3 @@ clearSession",
+     "old_start": 48,
+     "old_lines": 3,
+     "new_start": 60,
+     "new_lines": 3,
+     "lines": [
+      {
+       "kind": "context",
+       "old": 48,
+       "new": 60,
+       "text": "export function clearSession(res: Response) {"
+      },
+      {
+       "kind": "del",
+       "old": 49,
+       "new": null,
+       "text": "  res.cookies.delete('sid');"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 61,
+       "text": "  res.cookies.set('sid', '', { maxAge: 0, httpOnly: true, secure: true, sameSite: 'lax' });"
+      },
+      {
+       "kind": "context",
+       "old": 50,
+       "new": 62,
+       "text": "}"
+      }
+     ],
+     "noise": {
+      "kind": "rename",
+      "detail": "Session \u2192 AuthSession \u00d73"
+     }
+    }
+   ],
+   "truncated": false,
+   "analysis": {
+    "category": "Auth core",
+    "summary": "Session now carries access and refresh tokens and transparently refreshes expired access tokens on load.",
+    "kind": "code",
+    "risk": "high",
+    "risk_reason": "Core session lifecycle; refresh races between concurrent requests are not guarded.",
+    "key_changes": [
+     "Session shape changed (breaking for stored sessions)",
+     "loadSession refreshes on expiry",
+     "clearSession sets hardened cookie"
+    ]
+   },
+   "noise_ratio": 0.15
+  },
+  {
+   "path": "src/auth/\"><img src=x onerror=alert(1)>/token-store.ts",
+   "old_path": null,
+   "status": "added",
+   "additions": 18,
+   "deletions": 0,
+   "binary": false,
+   "hunks": [
+    {
+     "header": "@@ -0,0 +1,18 @@",
+     "old_start": 0,
+     "old_lines": 0,
+     "new_start": 1,
+     "new_lines": 18,
+     "lines": [
+      {
+       "kind": "add",
+       "old": null,
+       "new": 1,
+       "text": "\"><img src=x onerror=alert(1)><style>x</style>"
+      },
+      {
+       "kind": "del",
+       "old": 900,
+       "new": null,
+       "text": "const a = 1;\r"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 901,
+       "text": "const a = 1;"
+      },
+      {
+       "kind": "del",
+       "old": 902,
+       "new": null,
+       "text": "let b = 2;"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 903,
+       "text": "let b = 2;",
+       "cr": true
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 2,
+       "text": "import type { Session } from './session';"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 3,
+       "text": ""
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 4,
+       "text": "const redis = createClient({ url: process.env.REDIS_URL });"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 5,
+       "text": "const TTL = 60 * 60 * 24 * 14;"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 6,
+       "text": ""
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 7,
+       "text": "export const tokenStore = {"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 8,
+       "text": "  async get(sid: string): Promise<Session | null> {"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 9,
+       "text": "    const raw = await redis.get(`sess:${sid}`);"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 10,
+       "text": "    return raw ? (JSON.parse(raw) as Session) : null;"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 11,
+       "text": "  },"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 12,
+       "text": "  async set(sid: string, s: Session) {"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 13,
+       "text": "    await redis.set(`sess:${sid}`, JSON.stringify(s), { EX: TTL });"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 14,
+       "text": "  },"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 15,
+       "text": "  async delete(sid: string) {"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 16,
+       "text": "    await redis.del(`sess:${sid}`);"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 17,
+       "text": "  },"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 18,
+       "text": "};"
+      }
+     ]
+    }
+   ],
+   "truncated": false,
+   "analysis": {
+    "category": "Auth core",
+    "summary": "\"><img src=x onerror=alert(1)>",
+    "kind": "code",
+    "risk": "high",
+    "risk_reason": "\"><img src=x onerror=alert(1)>",
+    "key_changes": [
+     "\"><img src=x onerror=alert(1)>"
+    ]
+   },
+   "untested": true
+  },
+  {
+   "path": "src/middleware/requireAuth.ts",
+   "old_path": null,
+   "status": "modified",
+   "additions": 6,
+   "deletions": 3,
+   "binary": false,
+   "hunks": [
+    {
+     "header": "@@ -1,8 +1,11 @@ requireAuth",
+     "old_start": 1,
+     "old_lines": 8,
+     "new_start": 1,
+     "new_lines": 11,
+     "lines": [
+      {
+       "kind": "del",
+       "old": 1,
+       "new": null,
+       "text": "import { getSession } from '../auth/legacy';"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 1,
+       "text": "import { loadSession } from '../auth/session';"
+      },
+      {
+       "kind": "context",
+       "old": 2,
+       "new": 2,
+       "text": ""
+      },
+      {
+       "kind": "context",
+       "old": 3,
+       "new": 3,
+       "text": "export async function requireAuth(req: Request, next: Next) {"
+      },
+      {
+       "kind": "del",
+       "old": 4,
+       "new": null,
+       "text": "  const s = await getSession(req);"
+      },
+      {
+       "kind": "del",
+       "old": 5,
+       "new": null,
+       "text": "  if (!s) return redirect('/login');"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 4,
+       "text": "  const s = await loadSession(req);"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 5,
+       "text": "  if (!s) {"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 6,
+       "text": "    const returnTo = encodeURIComponent(req.url);"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 7,
+       "text": "    return redirect(`/api/login?return_to=${returnTo}`);"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 8,
+       "text": "  }"
+      },
+      {
+       "kind": "context",
+       "old": 6,
+       "new": 9,
+       "text": "  req.user = { id: s.userId };"
+      },
+      {
+       "kind": "context",
+       "old": 7,
+       "new": 10,
+       "text": "  return next();"
+      },
+      {
+       "kind": "context",
+       "old": 8,
+       "new": 11,
+       "text": "}"
+      }
+     ]
+    }
+   ],
+   "truncated": false,
+   "analysis": {
+    "category": "Auth core",
+    "summary": "Switches the middleware to the new session loader and redirects to the OAuth login with a return_to parameter.",
+    "kind": "code",
+    "risk": "high",
+    "risk_reason": "Open redirect risk: return_to is not validated downstream.",
+    "key_changes": [
+     "Uses loadSession",
+     "Redirects to /api/login?return_to="
+    ]
+   }
+  },
+  {
+   "path": "src/legacy/oldAuth.ts",
+   "old_path": null,
+   "status": "deleted",
+   "additions": 0,
+   "deletions": 7,
+   "binary": false,
+   "hunks": [
+    {
+     "header": "@@ -1,7 +0,0 @@",
+     "old_start": 1,
+     "old_lines": 7,
+     "new_start": 0,
+     "new_lines": 0,
+     "lines": [
+      {
+       "kind": "del",
+       "old": 1,
+       "new": null,
+       "text": "export function getSession(req: Request) {"
+      },
+      {
+       "kind": "del",
+       "old": 2,
+       "new": null,
+       "text": "  return legacyStore.lookup(req.cookies.get('sid'));"
+      },
+      {
+       "kind": "del",
+       "old": 3,
+       "new": null,
+       "text": "}"
+      },
+      {
+       "kind": "del",
+       "old": 4,
+       "new": null,
+       "text": ""
+      },
+      {
+       "kind": "del",
+       "old": 5,
+       "new": null,
+       "text": "export function hashPassword(pw: string) {"
+      },
+      {
+       "kind": "del",
+       "old": 6,
+       "new": null,
+       "text": "  return md5(pw);"
+      },
+      {
+       "kind": "del",
+       "old": 7,
+       "new": null,
+       "text": "}"
+      }
+     ]
+    }
+   ],
+   "truncated": false,
+   "analysis": {
+    "category": "Auth core",
+    "summary": "Removes the legacy cookie/password auth module that is superseded by OAuth.",
+    "kind": "code",
+    "risk": "low",
+    "risk_reason": "Pure removal; only risk is stray importers.",
+    "key_changes": [
+     "Deletes md5 password hashing"
+    ]
+   }
+  },
+  {
+   "path": "src/util/crypto.ts",
+   "old_path": "src/util/hash.ts",
+   "status": "renamed",
+   "additions": 6,
+   "deletions": 1,
+   "binary": false,
+   "hunks": [
+    {
+     "header": "@@ -3,5 +3,10 @@",
+     "old_start": 3,
+     "old_lines": 5,
+     "new_start": 3,
+     "new_lines": 10,
+     "lines": [
+      {
+       "kind": "context",
+       "old": 3,
+       "new": 3,
+       "text": "import { createHash, timingSafeEqual } from 'node:crypto';"
+      },
+      {
+       "kind": "context",
+       "old": 4,
+       "new": 4,
+       "text": ""
+      },
+      {
+       "kind": "del",
+       "old": 5,
+       "new": null,
+       "text": "export function sha(s: string) {"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 5,
+       "text": "export function sha256(s: string) {"
+      },
+      {
+       "kind": "context",
+       "old": 6,
+       "new": 6,
+       "text": "  return createHash('sha256').update(s).digest('hex');"
+      },
+      {
+       "kind": "context",
+       "old": 7,
+       "new": 7,
+       "text": "}"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 8,
+       "text": ""
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 9,
+       "text": "export function safeEqual(a: string, b: string) {"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 10,
+       "text": "  const x = Buffer.from(a), y = Buffer.from(b);"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 11,
+       "text": "  return x.length === y.length && timingSafeEqual(x, y);"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 12,
+       "text": "}"
+      }
+     ],
+     "noise": {
+      "kind": "rename",
+      "detail": "hashPassword \u2192 hashSecret \u00d77"
+     }
+    }
+   ],
+   "truncated": false,
+   "analysis": {
+    "category": "Auth core",
+    "summary": "Renames hash.ts to crypto.ts, renames sha to sha256 and adds a constant-time comparison helper.",
+    "kind": "code",
+    "risk": "low",
+    "risk_reason": "Mechanical rename plus a small helper.",
+    "key_changes": [
+     "sha -> sha256",
+     "safeEqual added"
+    ]
+   },
+   "noise_ratio": 0.9,
+   "untested": true
+  },
+  {
+   "path": "src/api/login.ts",
+   "old_path": null,
+   "status": "added",
+   "additions": 16,
+   "deletions": 0,
+   "binary": false,
+   "hunks": [
+    {
+     "header": "@@ -0,0 +1,16 @@",
+     "old_start": 0,
+     "old_lines": 0,
+     "new_start": 1,
+     "new_lines": 16,
+     "lines": [
+      {
+       "kind": "add",
+       "old": null,
+       "new": 1,
+       "text": "import { createPkcePair } from '../auth/pkce';"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 2,
+       "text": "import { config } from '../config';"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 3,
+       "text": ""
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 4,
+       "text": "export async function login(req: Request): Promise<Response> {"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 5,
+       "text": "  const { verifier, challenge } = createPkcePair();"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 6,
+       "text": "  const state = crypto.randomUUID();"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 7,
+       "text": "  const returnTo = new URL(req.url).searchParams.get('return_to') ?? '/';"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 8,
+       "text": "  const url = new URL(config.auth.authorizeUrl);"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 9,
+       "text": "  url.searchParams.set('client_id', config.auth.clientId);"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 10,
+       "text": "  url.searchParams.set('code_challenge', challenge);"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 11,
+       "text": "  url.searchParams.set('code_challenge_method', 'S256');"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 12,
+       "text": "  url.searchParams.set('state', state);"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 13,
+       "text": "  const res = redirect(url.toString());"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 14,
+       "text": "  res.cookies.set('pkce', JSON.stringify({ verifier, state, returnTo }), { httpOnly: true, maxAge: 600 });"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 15,
+       "text": "  return res;"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 16,
+       "text": "}"
+      }
+     ]
+    }
+   ],
+   "truncated": false,
+   "analysis": {
+    "category": "API handlers",
+    "summary": "Login endpoint builds the authorize URL with a PKCE challenge and stores the verifier in a short-lived cookie.",
+    "kind": "code",
+    "risk": "high",
+    "risk_reason": "Entry point of the auth flow; cookie lacks Secure/SameSite flags.",
+    "key_changes": [
+     "PKCE cookie",
+     "state param",
+     "return_to captured"
+    ]
+   }
+  },
+  {
+   "path": "src/api/callback.ts",
+   "old_path": null,
+   "status": "added",
+   "additions": 14,
+   "deletions": 0,
+   "binary": false,
+   "hunks": [
+    {
+     "header": "@@ -0,0 +1,14 @@",
+     "old_start": 0,
+     "old_lines": 0,
+     "new_start": 1,
+     "new_lines": 14,
+     "lines": [
+      {
+       "kind": "add",
+       "old": null,
+       "new": 1,
+       "text": "import { tokenStore } from '../auth/token-store';"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 2,
+       "text": "import { oauth } from '../auth/oauth';"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 3,
+       "text": ""
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 4,
+       "text": "export async function callback(req: Request): Promise<Response> {"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 5,
+       "text": "  const q = new URL(req.url).searchParams;"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 6,
+       "text": "  const saved = JSON.parse(req.cookies.get('pkce') ?? '{}');"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 7,
+       "text": "  if (q.get('state') !== saved.state) return new Response('Bad state', { status: 400 });"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 8,
+       "text": "  const tokens = await oauth.exchange(q.get('code')!, saved.verifier);"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 9,
+       "text": "  const sid = crypto.randomUUID();"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 10,
+       "text": "  await tokenStore.set(sid, tokens);"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 11,
+       "text": "  const res = redirect(saved.returnTo ?? '/');"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 12,
+       "text": "  res.cookies.set('sid', sid, { httpOnly: true, secure: true, sameSite: 'lax' });"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 13,
+       "text": "  return res;"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 14,
+       "text": "}"
+      }
+     ]
+    }
+   ],
+   "truncated": false,
+   "analysis": {
+    "category": "API handlers",
+    "summary": "Handles the OAuth redirect: validates state, exchanges the code with the PKCE verifier and creates a session.",
+    "kind": "code",
+    "risk": "high",
+    "risk_reason": "Redirects to an unvalidated returnTo; state compared with !==.",
+    "key_changes": [
+     "state check",
+     "code exchange",
+     "session cookie issued"
+    ]
+   }
+  },
+  {
+   "path": "src/api/logout.ts",
+   "old_path": null,
+   "status": "added",
+   "additions": 10,
+   "deletions": 0,
+   "binary": false,
+   "hunks": [
+    {
+     "header": "@@ -0,0 +1,10 @@",
+     "old_start": 0,
+     "old_lines": 0,
+     "new_start": 1,
+     "new_lines": 10,
+     "lines": [
+      {
+       "kind": "add",
+       "old": null,
+       "new": 1,
+       "text": "import { clearSession } from '../auth/session';"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 2,
+       "text": "import { tokenStore } from '../auth/token-store';"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 3,
+       "text": ""
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 4,
+       "text": "export async function logout(req: Request): Promise<Response> {"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 5,
+       "text": "  const sid = req.cookies.get('sid');"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 6,
+       "text": "  if (sid) await tokenStore.delete(sid);"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 7,
+       "text": "  const res = redirect('/');"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 8,
+       "text": "  clearSession(res);"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 9,
+       "text": "  return res;"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 10,
+       "text": "}"
+      }
+     ]
+    }
+   ],
+   "truncated": false,
+   "analysis": {
+    "category": "API handlers",
+    "summary": "Logout deletes the stored session and clears the cookie.",
+    "kind": "code",
+    "risk": "low",
+    "risk_reason": "Straightforward.",
+    "key_changes": [
+     "Deletes token store entry"
+    ]
+   },
+   "untested": true
+  },
+  {
+   "path": "src/api/refresh.ts",
+   "old_path": null,
+   "status": "added",
+   "additions": 7,
+   "deletions": 0,
+   "binary": false,
+   "hunks": [
+    {
+     "header": "@@ -0,0 +1,7 @@",
+     "old_start": 0,
+     "old_lines": 0,
+     "new_start": 1,
+     "new_lines": 7,
+     "lines": [
+      {
+       "kind": "add",
+       "old": null,
+       "new": 1,
+       "text": "import { loadSession } from '../auth/session';"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 2,
+       "text": ""
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 3,
+       "text": "export async function refresh(req: Request): Promise<Response> {"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 4,
+       "text": "  const s = await loadSession(req);"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 5,
+       "text": "  if (!s) return new Response(null, { status: 401 });"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 6,
+       "text": "  return Response.json({ expiresAt: s.accessExpiresAt });"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 7,
+       "text": "}"
+      }
+     ]
+    }
+   ],
+   "truncated": false,
+   "analysis": {
+    "category": "API handlers",
+    "summary": "Exposes the current access expiry so the SPA can schedule a refresh; loading the session refreshes it implicitly.",
+    "kind": "code",
+    "risk": "low",
+    "risk_reason": "Small; relies on loadSession side effects.",
+    "key_changes": [
+     "GET /api/refresh"
+    ]
+   },
+   "untested": true
+  },
+  {
+   "path": "src/api/index.ts",
+   "old_path": null,
+   "status": "modified",
+   "additions": 8,
+   "deletions": 0,
+   "binary": false,
+   "hunks": [
+    {
+     "header": "@@ -5,5 +5,13 @@",
+     "old_start": 5,
+     "old_lines": 5,
+     "new_start": 5,
+     "new_lines": 13,
+     "lines": [
+      {
+       "kind": "context",
+       "old": 5,
+       "new": 5,
+       "text": "import { health } from './health';"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 6,
+       "text": "import { login } from './login';"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 7,
+       "text": "import { callback } from './callback';"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 8,
+       "text": "import { logout } from './logout';"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 9,
+       "text": "import { refresh } from './refresh';"
+      },
+      {
+       "kind": "context",
+       "old": 6,
+       "new": 10,
+       "text": ""
+      },
+      {
+       "kind": "context",
+       "old": 7,
+       "new": 11,
+       "text": "export const routes = {"
+      },
+      {
+       "kind": "context",
+       "old": 8,
+       "new": 12,
+       "text": "  'GET /api/health': health,"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 13,
+       "text": "  'GET /api/login': login,"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 14,
+       "text": "  'GET /api/callback': callback,"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 15,
+       "text": "  'POST /api/logout': logout,"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 16,
+       "text": "  'GET /api/refresh': refresh,"
+      },
+      {
+       "kind": "context",
+       "old": 9,
+       "new": 17,
+       "text": "};"
+      }
+     ],
+     "noise": {
+      "kind": "moved",
+      "detail": "moved from src/legacy/oldAuth.ts:1"
+     }
+    }
+   ],
+   "truncated": false,
+   "analysis": {
+    "category": "API handlers",
+    "summary": "Registers the four new auth routes.",
+    "kind": "code",
+    "risk": "low",
+    "risk_reason": "Routing table only.",
+    "key_changes": [
+     "4 new routes"
+    ]
+   },
+   "noise_ratio": 0.6
+  },
+  {
+   "path": "src/ui/LoginButton.tsx",
+   "old_path": null,
+   "status": "added",
+   "additions": 12,
+   "deletions": 0,
+   "binary": false,
+   "hunks": [
+    {
+     "header": "@@ -0,0 +1,12 @@",
+     "old_start": 0,
+     "old_lines": 0,
+     "new_start": 1,
+     "new_lines": 12,
+     "lines": [
+      {
+       "kind": "add",
+       "old": null,
+       "new": 1,
+       "text": "import { useSession } from './useSession';"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 2,
+       "text": ""
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 3,
+       "text": "export function LoginButton() {"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 4,
+       "text": "  const { session, loading } = useSession();"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 5,
+       "text": "  if (loading) return <button disabled className=\"login-btn\">...</button>;"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 6,
+       "text": "  if (session) return null;"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 7,
+       "text": "  return ("
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 8,
+       "text": "    <a className=\"login-btn\" href={`/api/login?return_to=${encodeURIComponent(location.pathname)}`}>"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 9,
+       "text": "      Sign in"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 10,
+       "text": "    </a>"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 11,
+       "text": "  );"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 12,
+       "text": "}"
+      }
+     ]
+    }
+   ],
+   "truncated": false,
+   "analysis": {
+    "category": "UI",
+    "summary": "Sign-in button that links to the new login endpoint and hides itself when a session exists.",
+    "kind": "code",
+    "risk": "low",
+    "risk_reason": "Presentational component.",
+    "key_changes": [
+     "Uses useSession",
+     "Hidden when signed in"
+    ]
+   }
+  },
+  {
+   "path": "src/ui/SessionProvider.tsx",
+   "old_path": null,
+   "status": "added",
+   "additions": 21,
+   "deletions": 0,
+   "binary": false,
+   "hunks": [
+    {
+     "header": "@@ -0,0 +1,21 @@",
+     "old_start": 0,
+     "old_lines": 0,
+     "new_start": 1,
+     "new_lines": 21,
+     "lines": [
+      {
+       "kind": "add",
+       "old": null,
+       "new": 1,
+       "text": "import { createContext, useEffect, useState } from 'react';"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 2,
+       "text": ""
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 3,
+       "text": "export const SessionContext = createContext<{ session: Session | null; loading: boolean }>({ session: null, loading: true });"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 4,
+       "text": ""
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 5,
+       "text": "export function SessionProvider({ children }: { children: React.ReactNode }) {"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 6,
+       "text": "  const [state, setState] = useState({ session: null as Session | null, loading: true });"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 7,
+       "text": "  useEffect(() => {"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 8,
+       "text": "    let t: number;"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 9,
+       "text": "    const tick = async () => {"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 10,
+       "text": "      const r = await fetch('/api/refresh');"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 11,
+       "text": "      if (r.ok) {"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 12,
+       "text": "        const { expiresAt } = await r.json();"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 13,
+       "text": "        setState({ session: { expiresAt }, loading: false });"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 14,
+       "text": "        t = window.setTimeout(tick, Math.max(5000, expiresAt - Date.now() - 30000));"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 15,
+       "text": "      } else setState({ session: null, loading: false });"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 16,
+       "text": "    };"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 17,
+       "text": "    tick();"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 18,
+       "text": "    return () => clearTimeout(t);"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 19,
+       "text": "  }, []);"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 20,
+       "text": "  return <SessionContext.Provider value={state}>{children}</SessionContext.Provider>;"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 21,
+       "text": "}"
+      }
+     ]
+    }
+   ],
+   "truncated": false,
+   "analysis": {
+    "category": "UI",
+    "summary": "Context provider that polls /api/refresh and schedules the next refresh shortly before expiry.",
+    "kind": "code",
+    "risk": "medium",
+    "risk_reason": "Timer logic; unmount during an in-flight fetch can set state after unmount.",
+    "key_changes": [
+     "Refresh scheduler",
+     "Context value"
+    ]
+   }
+  },
+  {
+   "path": "src/ui/useSession.ts",
+   "old_path": null,
+   "status": "added",
+   "additions": 4,
+   "deletions": 0,
+   "binary": false,
+   "hunks": [
+    {
+     "header": "@@ -0,0 +1,4 @@",
+     "old_start": 0,
+     "old_lines": 0,
+     "new_start": 1,
+     "new_lines": 4,
+     "lines": [
+      {
+       "kind": "add",
+       "old": null,
+       "new": 1,
+       "text": "import { useContext } from 'react';"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 2,
+       "text": "import { SessionContext } from './SessionProvider';"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 3,
+       "text": ""
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 4,
+       "text": "export const useSession = () => useContext(SessionContext);"
+      }
+     ]
+    }
+   ],
+   "truncated": false,
+   "analysis": {
+    "category": "UI",
+    "summary": "Tiny hook around SessionContext.",
+    "kind": "code",
+    "risk": "low",
+    "risk_reason": "Trivial.",
+    "key_changes": []
+   }
+  },
+  {
+   "path": "src/ui/AccountMenu.tsx",
+   "old_path": null,
+   "status": "modified",
+   "additions": 5,
+   "deletions": 2,
+   "binary": false,
+   "hunks": [
+    {
+     "header": "@@ -8,8 +8,11 @@ AccountMenu",
+     "old_start": 8,
+     "old_lines": 8,
+     "new_start": 8,
+     "new_lines": 11,
+     "lines": [
+      {
+       "kind": "context",
+       "old": 8,
+       "new": 8,
+       "text": "export function AccountMenu() {"
+      },
+      {
+       "kind": "del",
+       "old": 9,
+       "new": null,
+       "text": "  const user = useUser();"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 9,
+       "text": "  const { session } = useSession();"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 10,
+       "text": "  if (!session) return <LoginButton />;"
+      },
+      {
+       "kind": "context",
+       "old": 10,
+       "new": 11,
+       "text": "  return ("
+      },
+      {
+       "kind": "context",
+       "old": 11,
+       "new": 12,
+       "text": "    <Menu>"
+      },
+      {
+       "kind": "del",
+       "old": 12,
+       "new": null,
+       "text": "      <MenuItem href=\"/logout\">Log out</MenuItem>"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 13,
+       "text": "      <MenuItem onClick={() => fetch('/api/logout', { method: 'POST' }).then(() => location.assign('/'))}>"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 14,
+       "text": "        Log out"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 15,
+       "text": "      </MenuItem>"
+      },
+      {
+       "kind": "context",
+       "old": 13,
+       "new": 16,
+       "text": "    </Menu>"
+      },
+      {
+       "kind": "context",
+       "old": 14,
+       "new": 17,
+       "text": "  );"
+      },
+      {
+       "kind": "context",
+       "old": 15,
+       "new": 18,
+       "text": "}"
+      }
+     ]
+    }
+   ],
+   "truncated": false,
+   "analysis": {
+    "category": "UI",
+    "summary": "Account menu now reads the session context and logs out via POST /api/logout.",
+    "kind": "code",
+    "risk": "low",
+    "risk_reason": "UI wiring.",
+    "key_changes": [
+     "Uses session context",
+     "POST logout"
+    ]
+   }
+  },
+  {
+   "path": "src/ui/styles/login.css",
+   "old_path": null,
+   "status": "added",
+   "additions": 11,
+   "deletions": 0,
+   "binary": false,
+   "hunks": [
+    {
+     "header": "@@ -0,0 +1,11 @@",
+     "old_start": 0,
+     "old_lines": 0,
+     "new_start": 1,
+     "new_lines": 11,
+     "lines": [
+      {
+       "kind": "add",
+       "old": null,
+       "new": 1,
+       "text": ".login-btn {"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 2,
+       "text": "  display: inline-flex;"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 3,
+       "text": "  align-items: center;"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 4,
+       "text": "  padding: 6px 14px;"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 5,
+       "text": "  border-radius: 6px;"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 6,
+       "text": "  background: var(--accent);"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 7,
+       "text": "  color: #fff;"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 8,
+       "text": "  font-weight: 600;"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 9,
+       "text": "  text-decoration: none;"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 10,
+       "text": "}"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 11,
+       "text": ".login-btn:disabled { opacity: .5; }"
+      }
+     ],
+     "noise": {
+      "kind": "whitespace",
+      "detail": "indentation only"
+     }
+    }
+   ],
+   "truncated": false,
+   "analysis": {
+    "category": "UI",
+    "summary": "Styles for the sign-in button.",
+    "kind": "code",
+    "risk": "low",
+    "risk_reason": "CSS only.",
+    "key_changes": []
+   },
+   "noise_ratio": 1.0
+  },
+  {
+   "path": "tests/auth/pkce.test.ts",
+   "old_path": null,
+   "status": "added",
+   "additions": 12,
+   "deletions": 0,
+   "binary": false,
+   "hunks": [
+    {
+     "header": "@@ -0,0 +1,12 @@",
+     "old_start": 0,
+     "old_lines": 0,
+     "new_start": 1,
+     "new_lines": 12,
+     "lines": [
+      {
+       "kind": "add",
+       "old": null,
+       "new": 1,
+       "text": "import { createPkcePair, verifyChallenge } from '../../src/auth/pkce';"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 2,
+       "text": ""
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 3,
+       "text": "describe('pkce', () => {"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 4,
+       "text": "  it('produces a verifiable pair', () => {"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 5,
+       "text": "    const { verifier, challenge } = createPkcePair();"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 6,
+       "text": "    expect(verifyChallenge(verifier, challenge)).toBe(true);"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 7,
+       "text": "  });"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 8,
+       "text": "  it('rejects a mismatched verifier', () => {"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 9,
+       "text": "    const a = createPkcePair(), b = createPkcePair();"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 10,
+       "text": "    expect(verifyChallenge(a.verifier, b.challenge)).toBe(false);"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 11,
+       "text": "  });"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 12,
+       "text": "});"
+      }
+     ]
+    }
+   ],
+   "truncated": false,
+   "analysis": {
+    "category": "Tests",
+    "summary": "Unit tests for the PKCE helpers.",
+    "kind": "test",
+    "risk": "low",
+    "risk_reason": "Tests only.",
+    "key_changes": [
+     "round trip",
+     "mismatch"
+    ]
+   }
+  },
+  {
+   "path": "tests/auth/session.test.ts",
+   "old_path": null,
+   "status": "added",
+   "additions": 14,
+   "deletions": 0,
+   "binary": false,
+   "hunks": [
+    {
+     "header": "@@ -0,0 +1,14 @@",
+     "old_start": 0,
+     "old_lines": 0,
+     "new_start": 1,
+     "new_lines": 14,
+     "lines": [
+      {
+       "kind": "add",
+       "old": null,
+       "new": 1,
+       "text": "import { loadSession } from '../../src/auth/session';"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 2,
+       "text": ""
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 3,
+       "text": "describe('loadSession', () => {"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 4,
+       "text": "  it('refreshes an expired access token', async () => {"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 5,
+       "text": "    seed({ accessExpiresAt: Date.now() - 1, refreshExpiresAt: Date.now() + 1e6 });"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 6,
+       "text": "    const s = await loadSession(reqWithCookie('abc'));"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 7,
+       "text": "    expect(oauth.refresh).toHaveBeenCalledTimes(1);"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 8,
+       "text": "    expect(s?.accessToken).toBe('new');"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 9,
+       "text": "  });"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 10,
+       "text": "  it('drops the session when the refresh token expired', async () => {"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 11,
+       "text": "    seed({ accessExpiresAt: 0, refreshExpiresAt: 0 });"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 12,
+       "text": "    expect(await loadSession(reqWithCookie('abc'))).toBeNull();"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 13,
+       "text": "  });"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 14,
+       "text": "});"
+      }
+     ]
+    }
+   ],
+   "truncated": false,
+   "analysis": {
+    "category": "Tests",
+    "summary": "Covers the refresh and expiry paths of loadSession; no concurrency test.",
+    "kind": "test",
+    "risk": "low",
+    "risk_reason": "Tests only.",
+    "key_changes": [
+     "refresh path",
+     "expiry path"
+    ]
+   }
+  },
+  {
+   "path": "tests/api/callback.test.ts",
+   "old_path": null,
+   "status": "added",
+   "additions": 12,
+   "deletions": 0,
+   "binary": false,
+   "hunks": [
+    {
+     "header": "@@ -0,0 +1,12 @@",
+     "old_start": 0,
+     "old_lines": 0,
+     "new_start": 1,
+     "new_lines": 12,
+     "lines": [
+      {
+       "kind": "add",
+       "old": null,
+       "new": 1,
+       "text": "import { callback } from '../../src/api/callback';"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 2,
+       "text": ""
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 3,
+       "text": "it('rejects a callback with a bad state', async () => {"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 4,
+       "text": "  const res = await callback(reqWith({ state: 'x' }, { pkce: { state: 'y', verifier: 'v' } }));"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 5,
+       "text": "  expect(res.status).toBe(400);"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 6,
+       "text": "});"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 7,
+       "text": ""
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 8,
+       "text": "it('creates a session on success', async () => {"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 9,
+       "text": "  const res = await callback(reqWith({ state: 'y', code: 'c' }, { pkce: { state: 'y', verifier: 'v' } }));"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 10,
+       "text": "  expect(res.status).toBe(302);"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 11,
+       "text": "  expect(res.cookies.get('sid')).toBeDefined();"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 12,
+       "text": "});"
+      }
+     ]
+    }
+   ],
+   "truncated": false,
+   "analysis": {
+    "category": "Tests",
+    "summary": "Tests for callback state validation and success.",
+    "kind": "test",
+    "risk": "low",
+    "risk_reason": "Tests only.",
+    "key_changes": []
+   }
+  },
+  {
+   "path": "tests/e2e/login.spec.ts",
+   "old_path": null,
+   "status": "added",
+   "additions": 11,
+   "deletions": 0,
+   "binary": false,
+   "hunks": [
+    {
+     "header": "@@ -0,0 +1,11 @@",
+     "old_start": 0,
+     "old_lines": 0,
+     "new_start": 1,
+     "new_lines": 11,
+     "lines": [
+      {
+       "kind": "add",
+       "old": null,
+       "new": 1,
+       "text": "import { test, expect } from '@playwright/test';"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 2,
+       "text": ""
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 3,
+       "text": "test('user can sign in and out', async ({ page }) => {"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 4,
+       "text": "  await page.goto('/');"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 5,
+       "text": "  await page.getByRole('link', { name: 'Sign in' }).click();"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 6,
+       "text": "  await page.getByLabel('Username').fill('demo');"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 7,
+       "text": "  await page.getByRole('button', { name: 'Allow' }).click();"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 8,
+       "text": "  await expect(page.getByText('demo')).toBeVisible();"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 9,
+       "text": "  await page.getByText('Log out').click();"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 10,
+       "text": "  await expect(page.getByRole('link', { name: 'Sign in' })).toBeVisible();"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 11,
+       "text": "});"
+      }
+     ]
+    }
+   ],
+   "truncated": false,
+   "analysis": {
+    "category": "Tests",
+    "summary": "Playwright happy-path for sign-in and sign-out against the mock IdP.",
+    "kind": "test",
+    "risk": "low",
+    "risk_reason": "Tests only; may be flaky on CI.",
+    "key_changes": []
+   }
+  },
+  {
+   "path": ".github/workflows/ci.yml",
+   "old_path": null,
+   "status": "modified",
+   "additions": 6,
+   "deletions": 1,
+   "binary": false,
+   "hunks": [
+    {
+     "header": "@@ -14,5 +14,10 @@ jobs.test.steps",
+     "old_start": 14,
+     "old_lines": 5,
+     "new_start": 14,
+     "new_lines": 10,
+     "lines": [
+      {
+       "kind": "context",
+       "old": 14,
+       "new": 14,
+       "text": "      - run: npm ci"
+      },
+      {
+       "kind": "context",
+       "old": 15,
+       "new": 15,
+       "text": "      - run: npm run lint"
+      },
+      {
+       "kind": "del",
+       "old": 16,
+       "new": null,
+       "text": "      - run: npm test"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 16,
+       "text": "      - run: npm test -- --coverage"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 17,
+       "text": "      - name: Start mock IdP"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 18,
+       "text": "        run: docker compose up -d mock-idp redis"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 19,
+       "text": "      - run: npx playwright install --with-deps chromium"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 20,
+       "text": "      - run: npm run e2e"
+      },
+      {
+       "kind": "context",
+       "old": 17,
+       "new": 21,
+       "text": "        env:"
+      },
+      {
+       "kind": "context",
+       "old": 18,
+       "new": 22,
+       "text": "          CI: true"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 23,
+       "text": "          REDIS_URL: redis://localhost:6379"
+      }
+     ]
+    }
+   ],
+   "truncated": false,
+   "analysis": {
+    "category": "Config & docs",
+    "summary": "CI now runs coverage plus Playwright e2e tests against a mock IdP and Redis.",
+    "kind": "config",
+    "risk": "medium",
+    "risk_reason": "Longer CI; services must be healthy before tests.",
+    "key_changes": [
+     "coverage",
+     "e2e job steps",
+     "redis service"
+    ]
+   }
+  },
+  {
+   "path": "config/auth.yaml",
+   "old_path": null,
+   "status": "added",
+   "additions": 6,
+   "deletions": 0,
+   "binary": false,
+   "hunks": [
+    {
+     "header": "@@ -0,0 +1,6 @@",
+     "old_start": 0,
+     "old_lines": 0,
+     "new_start": 1,
+     "new_lines": 6,
+     "lines": [
+      {
+       "kind": "add",
+       "old": null,
+       "new": 1,
+       "text": "auth:"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 2,
+       "text": "  authorizeUrl: https://idp.example.com/oauth2/authorize"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 3,
+       "text": "  tokenUrl: https://idp.example.com/oauth2/token"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 4,
+       "text": "  clientId: web-platform"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 5,
+       "text": "  scopes: [openid, profile, offline_access]"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 6,
+       "text": "  sessionTtlDays: 14"
+      }
+     ]
+    }
+   ],
+   "truncated": false,
+   "analysis": {
+    "category": "Config & docs",
+    "summary": "Adds IdP endpoints, client id and scopes for the OAuth flow.",
+    "kind": "config",
+    "risk": "medium",
+    "risk_reason": "Wrong scope or URL breaks login in production.",
+    "key_changes": [
+     "offline_access scope"
+    ]
+   }
+  },
+  {
+   "path": "package.json",
+   "old_path": null,
+   "status": "modified",
+   "additions": 2,
+   "deletions": 0,
+   "binary": false,
+   "hunks": [
+    {
+     "header": "@@ -18,5 +18,7 @@",
+     "old_start": 18,
+     "old_lines": 5,
+     "new_start": 18,
+     "new_lines": 7,
+     "lines": [
+      {
+       "kind": "context",
+       "old": 18,
+       "new": 18,
+       "text": "  \"dependencies\": {"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 19,
+       "text": "    \"redis\": \"^4.6.13\","
+      },
+      {
+       "kind": "context",
+       "old": 19,
+       "new": 20,
+       "text": "    \"react\": \"^18.3.1\""
+      },
+      {
+       "kind": "context",
+       "old": 20,
+       "new": 21,
+       "text": "  },"
+      },
+      {
+       "kind": "context",
+       "old": 21,
+       "new": 22,
+       "text": "  \"devDependencies\": {"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 23,
+       "text": "    \"@playwright/test\": \"^1.44.0\","
+      },
+      {
+       "kind": "context",
+       "old": 22,
+       "new": 24,
+       "text": "    \"typescript\": \"^5.4.5\""
+      }
+     ]
+    }
+   ],
+   "truncated": false,
+   "analysis": {
+    "category": "Config & docs",
+    "summary": "Adds redis and Playwright dependencies.",
+    "kind": "config",
+    "risk": "low",
+    "risk_reason": "Standard dependency additions.",
+    "key_changes": [
+     "redis ^4.6.13",
+     "@playwright/test"
+    ]
+   }
+  },
+  {
+   "path": "package-lock.json",
+   "old_path": null,
+   "status": "modified",
+   "additions": 412,
+   "deletions": 18,
+   "binary": false,
+   "hunks": [
+    {
+     "header": "@@ -1,3 +1,3 @@",
+     "old_start": 1,
+     "old_lines": 3,
+     "new_start": 1,
+     "new_lines": 3,
+     "lines": [
+      {
+       "kind": "context",
+       "old": 1,
+       "new": 1,
+       "text": "{"
+      },
+      {
+       "kind": "context",
+       "old": 2,
+       "new": 2,
+       "text": "  \"name\": \"web-platform\","
+      },
+      {
+       "kind": "del",
+       "old": 3,
+       "new": null,
+       "text": "  \"lockfileVersion\": 3,"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 3,
+       "text": "  \"lockfileVersion\": 3,"
+      }
+     ]
+    }
+   ],
+   "truncated": false,
+   "analysis": {
+    "category": "Config & docs",
+    "summary": "Lockfile update for new dependencies.",
+    "kind": "generated",
+    "risk": "low",
+    "risk_reason": "Generated file.",
+    "key_changes": []
+   }
+  },
+  {
+   "path": "docs/auth.md",
+   "old_path": null,
+   "status": "added",
+   "additions": 25,
+   "deletions": 0,
+   "binary": false,
+   "hunks": [
+    {
+     "header": "@@ -0,0 +1,25 @@",
+     "old_start": 0,
+     "old_lines": 0,
+     "new_start": 1,
+     "new_lines": 25,
+     "lines": [
+      {
+       "kind": "add",
+       "old": null,
+       "new": 1,
+       "text": "# Authentication"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 2,
+       "text": ""
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 3,
+       "text": "Sign-in uses **OAuth2 Authorization Code with PKCE**. The server never sees the user's password."
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 4,
+       "text": ""
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 5,
+       "text": "## Flow"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 6,
+       "text": ""
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 7,
+       "text": "1. The browser hits `/api/login`. We create a verifier/challenge pair and redirect to the IdP."
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 8,
+       "text": "2. The IdP redirects back to `/api/callback?code=...&state=...`."
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 9,
+       "text": "3. We validate `state`, exchange the code (sending the verifier) and store tokens in Redis."
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 10,
+       "text": "4. A `sid` cookie references the stored session."
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 11,
+       "text": ""
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 12,
+       "text": "## Refreshing"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 13,
+       "text": ""
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 14,
+       "text": "Access tokens live 15 minutes. `loadSession` refreshes them transparently when the refresh token is still valid."
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 15,
+       "text": ""
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 16,
+       "text": "| Cookie | Purpose | Flags |"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 17,
+       "text": "| ------ | ------- | ----- |"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 18,
+       "text": "| `pkce` | verifier + state during login | HttpOnly, 10 min |"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 19,
+       "text": "| `sid`  | session id | HttpOnly, Secure, SameSite=Lax |"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 20,
+       "text": ""
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 21,
+       "text": "## Configuration"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 22,
+       "text": ""
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 23,
+       "text": "See `config/auth.yaml`. Required env: `REDIS_URL`."
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 24,
+       "text": ""
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 25,
+       "text": "> Note: sessions are stored unencrypted; see the open question in the PR."
+      }
+     ]
+    }
+   ],
+   "truncated": false,
+   "analysis": {
+    "category": "Config & docs",
+    "summary": "Documents the OAuth flow, cookies and configuration.",
+    "kind": "docs",
+    "risk": "low",
+    "risk_reason": "Docs only.",
+    "key_changes": [
+     "flow",
+     "cookie table"
+    ]
+   }
+  },
+  {
+   "path": "docs/images/login-flow.png",
+   "old_path": null,
+   "status": "added",
+   "additions": 0,
+   "deletions": 0,
+   "binary": true,
+   "hunks": [],
+   "truncated": false,
+   "analysis": {
+    "category": "Config & docs",
+    "summary": "Sequence diagram image for the docs.",
+    "kind": "asset",
+    "risk": "low",
+    "risk_reason": "Binary asset.",
+    "key_changes": []
+   }
+  },
+  {
+   "path": "README.md",
+   "old_path": null,
+   "status": "modified",
+   "additions": 3,
+   "deletions": 0,
+   "binary": false,
+   "hunks": [
+    {
+     "header": "@@ -20,6 +20,9 @@ Getting started",
+     "old_start": 20,
+     "old_lines": 6,
+     "new_start": 20,
+     "new_lines": 9,
+     "lines": [
+      {
+       "kind": "context",
+       "old": 20,
+       "new": 20,
+       "text": "## Getting started"
+      },
+      {
+       "kind": "context",
+       "old": 21,
+       "new": 21,
+       "text": ""
+      },
+      {
+       "kind": "context",
+       "old": 22,
+       "new": 22,
+       "text": "```bash"
+      },
+      {
+       "kind": "context",
+       "old": 23,
+       "new": 23,
+       "text": "npm install"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 24,
+       "text": "docker compose up -d redis mock-idp"
+      },
+      {
+       "kind": "context",
+       "old": 24,
+       "new": 25,
+       "text": "npm run dev"
+      },
+      {
+       "kind": "context",
+       "old": 25,
+       "new": 26,
+       "text": "```"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 27,
+       "text": ""
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 28,
+       "text": "See [docs/auth.md](docs/auth.md) for how sign-in works."
+      }
+     ]
+    }
+   ],
+   "truncated": false,
+   "analysis": {
+    "category": "Config & docs",
+    "summary": "README mentions the new services and links the auth docs.",
+    "kind": "docs",
+    "risk": "low",
+    "risk_reason": "Docs only.",
+    "key_changes": []
+   }
+  },
+  {
+   "path": "src/ui/index.ts",
+   "old_path": null,
+   "status": "modified",
+   "additions": 8,
+   "deletions": 0,
+   "binary": false,
+   "hunks": [
+    {
+     "header": "@@ -5,5 +5,13 @@",
+     "old_start": 5,
+     "old_lines": 5,
+     "new_start": 5,
+     "new_lines": 13,
+     "lines": [
+      {
+       "kind": "context",
+       "old": 5,
+       "new": 5,
+       "text": "import { health } from './health';"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 6,
+       "text": "import { login } from './login';"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 7,
+       "text": "import { callback } from './callback';"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 8,
+       "text": "import { logout } from './logout';"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 9,
+       "text": "import { refresh } from './refresh';"
+      },
+      {
+       "kind": "context",
+       "old": 6,
+       "new": 10,
+       "text": ""
+      },
+      {
+       "kind": "context",
+       "old": 7,
+       "new": 11,
+       "text": "export const routes = {"
+      },
+      {
+       "kind": "context",
+       "old": 8,
+       "new": 12,
+       "text": "  'GET /api/health': health,"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 13,
+       "text": "  'GET /api/login': login,"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 14,
+       "text": "  'GET /api/callback': callback,"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 15,
+       "text": "  'POST /api/logout': logout,"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 16,
+       "text": "  'GET /api/refresh': refresh,"
+      },
+      {
+       "kind": "context",
+       "old": 9,
+       "new": 17,
+       "text": "};"
+      }
+     ],
+     "noise": {
+      "kind": "moved",
+      "detail": "moved from src/legacy/oldAuth.ts:1"
+     }
+    }
+   ],
+   "truncated": false,
+   "analysis": {
+    "category": "API handlers",
+    "summary": "Registers the four new auth routes.",
+    "kind": "code",
+    "risk": "low",
+    "risk_reason": "Routing table only.",
+    "key_changes": [
+     "4 new routes"
+    ]
+   },
+   "noise_ratio": 0.6
+  },
+  {
+   "path": "src/auth/index.ts",
+   "old_path": null,
+   "status": "modified",
+   "additions": 8,
+   "deletions": 0,
+   "binary": false,
+   "hunks": [
+    {
+     "header": "@@ -5,5 +5,13 @@",
+     "old_start": 5,
+     "old_lines": 5,
+     "new_start": 5,
+     "new_lines": 13,
+     "lines": [
+      {
+       "kind": "context",
+       "old": 5,
+       "new": 5,
+       "text": "import { health } from './health';"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 6,
+       "text": "import { login } from './login';"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 7,
+       "text": "import { callback } from './callback';"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 8,
+       "text": "import { logout } from './logout';"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 9,
+       "text": "import { refresh } from './refresh';"
+      },
+      {
+       "kind": "context",
+       "old": 6,
+       "new": 10,
+       "text": ""
+      },
+      {
+       "kind": "context",
+       "old": 7,
+       "new": 11,
+       "text": "export const routes = {"
+      },
+      {
+       "kind": "context",
+       "old": 8,
+       "new": 12,
+       "text": "  'GET /api/health': health,"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 13,
+       "text": "  'GET /api/login': login,"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 14,
+       "text": "  'GET /api/callback': callback,"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 15,
+       "text": "  'POST /api/logout': logout,"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 16,
+       "text": "  'GET /api/refresh': refresh,"
+      },
+      {
+       "kind": "context",
+       "old": 9,
+       "new": 17,
+       "text": "};"
+      }
+     ],
+     "noise": {
+      "kind": "moved",
+      "detail": "moved from src/legacy/oldAuth.ts:1"
+     }
+    }
+   ],
+   "truncated": false,
+   "analysis": {
+    "category": "API handlers",
+    "summary": "Registers the four new auth routes.",
+    "kind": "code",
+    "risk": "low",
+    "risk_reason": "Routing table only.",
+    "key_changes": [
+     "4 new routes"
+    ]
+   },
+   "noise_ratio": 0.6
+  }
+ ],
+ "graph": {
+  "overview": "Evil body\n\n<style>*{display:none !important}</style>\n\n<img src=\"https://example.com/x.png\" alt=\"pwn\">\n\n![remote](https://example.com/y.png)\n\n<a href=\"javascript:alert(1)\">js link</a> <a href=\"https://example.com\" onclick=\"alert(1)\">ok link</a>\n\n<div id=\"diffview\" style=\"position:fixed;inset:0;background:red\">clobber</div>\n<form id=\"ask\" action=\"https://evil.example\"><input name=\"pop\"><button>go</button></form>\n\n<span data-act=\"reanalyze\">data-act span</span> <a data-act=\"openPr\" data-url=\"https://github.com/a/b/pull/1\">openPr</a>\n\n<svg onload=\"alert(1)\"><use href=\"https://evil.example/x.svg#a\"/></svg>\n\n<script>alert(1)</script>\n\n[md js](javascript:alert(1))",
+  "groups": [
+   {
+    "id": "g1",
+    "title": "Auth core: PKCE, sessions and token store \"><img src=x onerror=alert(1)>",
+    "summary": "The heart of the change: PKCE helpers, a Redis token store, a refreshing session loader and the middleware that uses them. The legacy password auth is removed.",
+    "files": [
+     "src/auth/pkce.ts",
+     "src/auth/session.ts",
+     "src/auth/\"><img src=x onerror=alert(1)>/token-store.ts",
+     "src/middleware/requireAuth.ts",
+     "src/legacy/oldAuth.ts",
+     "src/util/crypto.ts",
+     "src/ui/index.ts",
+     "src/auth/index.ts"
+    ],
+    "file_order": [
+     "src/auth/pkce.ts",
+     "src/auth/\"><img src=x onerror=alert(1)>/token-store.ts",
+     "src/auth/session.ts",
+     "src/util/crypto.ts",
+     "src/middleware/requireAuth.ts",
+     "src/legacy/oldAuth.ts"
+    ]
+   },
+   {
+    "id": "g2",
+    "title": "API handlers \"><img src=x onerror=alert(1)>",
+    "summary": "Four new HTTP endpoints implementing login, OAuth callback, logout and refresh.",
+    "files": [
+     "src/api/login.ts",
+     "src/api/callback.ts",
+     "src/api/logout.ts",
+     "src/api/refresh.ts",
+     "src/api/index.ts"
+    ],
+    "file_order": [
+     "src/api/index.ts",
+     "src/api/login.ts",
+     "src/api/callback.ts",
+     "src/api/logout.ts",
+     "src/api/refresh.ts"
+    ]
+   },
+   {
+    "id": "g3",
+    "title": "UI session integration \"><img src=x onerror=alert(1)>",
+    "summary": "React provider, hook and components that surface the session and schedule refreshes.",
+    "files": [
+     "src/ui/SessionProvider.tsx",
+     "src/ui/useSession.ts",
+     "src/ui/LoginButton.tsx",
+     "src/ui/AccountMenu.tsx",
+     "src/ui/styles/login.css"
+    ]
+   },
+   {
+    "id": "g4",
+    "title": "Tests \"><img src=x onerror=alert(1)>",
+    "summary": "Unit, API and end-to-end tests for the new flow.",
+    "files": [
+     "tests/auth/pkce.test.ts",
+     "tests/auth/session.test.ts",
+     "tests/api/callback.test.ts",
+     "tests/e2e/login.spec.ts"
+    ]
+   },
+   {
+    "id": "g5",
+    "title": "Config, CI and docs \"><img src=x onerror=alert(1)>",
+    "summary": "Auth configuration, dependencies, CI changes and documentation.",
+    "files": [
+     "config/auth.yaml",
+     "package.json",
+     "package-lock.json",
+     ".github/workflows/ci.yml",
+     "docs/auth.md",
+     "docs/images/login-flow.png",
+     "README.md"
+    ]
+   }
+  ],
+  "relationships": [
+   {
+    "from": "src/auth/session.ts",
+    "to": "src/auth/\"><img src=x onerror=alert(1)>/token-store.ts",
+    "kind": "imports",
+    "reason": "Session loading reads and writes tokens through tokenStore."
+   },
+   {
+    "from": "src/auth/\"><img src=x onerror=alert(1)>/token-store.ts",
+    "to": "src/auth/session.ts",
+    "kind": "imports",
+    "reason": "Type import of Session."
+   },
+   {
+    "from": "src/middleware/requireAuth.ts",
+    "to": "src/auth/session.ts",
+    "kind": "calls",
+    "reason": "Calls loadSession() to authenticate each request."
+   },
+   {
+    "from": "src/api/login.ts",
+    "to": "src/auth/pkce.ts",
+    "kind": "calls",
+    "reason": "Uses createPkcePair() to build the authorize URL."
+   },
+   {
+    "from": "src/api/callback.ts",
+    "to": "src/auth/\"><img src=x onerror=alert(1)>/token-store.ts",
+    "kind": "calls",
+    "reason": "Persists exchanged tokens via tokenStore.set."
+   },
+   {
+    "from": "src/api/logout.ts",
+    "to": "src/auth/session.ts",
+    "kind": "calls",
+    "reason": "Uses clearSession() to expire the cookie."
+   },
+   {
+    "from": "src/api/refresh.ts",
+    "to": "src/auth/session.ts",
+    "kind": "calls",
+    "reason": "Relies on loadSession() refresh side effect."
+   },
+   {
+    "from": "src/api/index.ts",
+    "to": "src/api/login.ts",
+    "kind": "imports",
+    "reason": "Registers the login route."
+   },
+   {
+    "from": "src/api/index.ts",
+    "to": "src/api/callback.ts",
+    "kind": "imports",
+    "reason": "Registers the callback route."
+   },
+   {
+    "from": "src/api/index.ts",
+    "to": "src/api/logout.ts",
+    "kind": "imports",
+    "reason": "Registers the logout route."
+   },
+   {
+    "from": "src/api/index.ts",
+    "to": "src/api/refresh.ts",
+    "kind": "imports",
+    "reason": "Registers the refresh route."
+   },
+   {
+    "from": "src/legacy/oldAuth.ts",
+    "to": "src/middleware/requireAuth.ts",
+    "kind": "related",
+    "reason": "requireAuth used to import getSession from the legacy module."
+   },
+   {
+    "from": "src/util/hash.ts",
+    "to": "src/util/crypto.ts",
+    "kind": "renames",
+    "reason": "hash.ts renamed to crypto.ts."
+   },
+   {
+    "from": "src/ui/SessionProvider.tsx",
+    "to": "src/api/refresh.ts",
+    "kind": "calls",
+    "reason": "Polls GET /api/refresh to learn the expiry."
+   },
+   {
+    "from": "src/ui/useSession.ts",
+    "to": "src/ui/SessionProvider.tsx",
+    "kind": "imports",
+    "reason": "Reads SessionContext."
+   },
+   {
+    "from": "src/ui/LoginButton.tsx",
+    "to": "src/ui/useSession.ts",
+    "kind": "imports",
+    "reason": "Uses the hook to decide visibility."
+   },
+   {
+    "from": "src/ui/AccountMenu.tsx",
+    "to": "src/ui/LoginButton.tsx",
+    "kind": "imports",
+    "reason": "Renders LoginButton when signed out."
+   },
+   {
+    "from": "src/ui/AccountMenu.tsx",
+    "to": "src/api/logout.ts",
+    "kind": "calls",
+    "reason": "POSTs to /api/logout."
+   },
+   {
+    "from": "src/ui/LoginButton.tsx",
+    "to": "src/ui/styles/login.css",
+    "kind": "related",
+    "reason": "Styled by .login-btn."
+   },
+   {
+    "from": "src/ui/LoginButton.tsx",
+    "to": "src/api/login.ts",
+    "kind": "calls",
+    "reason": "Links to GET /api/login."
+   },
+   {
+    "from": "tests/auth/pkce.test.ts",
+    "to": "src/auth/pkce.ts",
+    "kind": "tests",
+    "reason": "Unit tests for the PKCE helpers."
+   },
+   {
+    "from": "tests/auth/session.test.ts",
+    "to": "src/auth/session.ts",
+    "kind": "tests",
+    "reason": "Covers loadSession refresh and expiry."
+   },
+   {
+    "from": "tests/api/callback.test.ts",
+    "to": "src/api/callback.ts",
+    "kind": "tests",
+    "reason": "Covers state validation and session creation."
+   },
+   {
+    "from": "tests/e2e/login.spec.ts",
+    "to": "src/api/login.ts",
+    "kind": "tests",
+    "reason": "Exercises the whole login flow."
+   },
+   {
+    "from": "config/auth.yaml",
+    "to": "src/api/login.ts",
+    "kind": "configures",
+    "reason": "Provides authorizeUrl and clientId."
+   },
+   {
+    "from": "package.json",
+    "to": "src/auth/\"><img src=x onerror=alert(1)>/token-store.ts",
+    "kind": "configures",
+    "reason": "Adds the redis dependency used by the token store."
+   },
+   {
+    "from": "docs/auth.md",
+    "to": "src/api/callback.ts",
+    "kind": "documents",
+    "reason": "Describes the callback flow."
+   },
+   {
+    "from": "docs/auth.md",
+    "to": "config/auth.yaml",
+    "kind": "documents",
+    "reason": "References the configuration file."
+   },
+   {
+    "from": ".github/workflows/ci.yml",
+    "to": "tests/e2e/login.spec.ts",
+    "kind": "configures",
+    "reason": "Runs the e2e suite in CI."
+   },
+   {
+    "from": "README.md",
+    "to": "docs/auth.md",
+    "kind": "documents",
+    "reason": "Links to the auth docs."
+   }
+  ],
+  "review_order": [
+   "g1",
+   "g2",
+   "g3",
+   "g4",
+   "g5"
+  ]
+ },
+ "review": {
+  "status": "done",
+  "error": null,
+  "result": {
+   "verdict": "request_changes",
+   "summary": "Evil body\n\n<style>*{display:none !important}</style>\n\n<img src=\"https://example.com/x.png\" alt=\"pwn\">\n\n![remote](https://example.com/y.png)\n\n<a href=\"javascript:alert(1)\">js link</a> <a href=\"https://example.com\" onclick=\"alert(1)\">ok link</a>\n\n<div id=\"diffview\" style=\"position:fixed;inset:0;background:red\">clobber</div>\n<form id=\"ask\" action=\"https://evil.example\"><input name=\"pop\"><button>go</button></form>\n\n<span data-act=\"reanalyze\">data-act span</span> <a data-act=\"openPr\" data-url=\"https://github.com/a/b/pull/1\">openPr</a>\n\n<svg onload=\"alert(1)\"><use href=\"https://evil.example/x.svg#a\"/></svg>\n\n<script>alert(1)</script>\n\n[md js](javascript:alert(1))",
+   "findings": [
+    {
+     "path": "src/auth/\"><img src=x onerror=alert(1)>/token-store.ts",
+     "line": 15,
+     "severity": "critical",
+     "title": "Refresh tokens stored unencrypted in Redis \"><img src=x onerror=alert(1)>",
+     "body": "Evil body\n\n<style>*{display:none !important}</style>\n\n<img src=\"https://example.com/x.png\" alt=\"pwn\">\n\n![remote](https://example.com/y.png)\n\n<a href=\"javascript:alert(1)\">js link</a> <a href=\"https://example.com\" onclick=\"alert(1)\">ok link</a>\n\n<div id=\"diffview\" style=\"position:fixed;inset:0;background:red\">clobber</div>\n<form id=\"ask\" action=\"https://evil.example\"><input name=\"pop\"><button>go</button></form>\n\n<span data-act=\"reanalyze\">data-act span</span> <a data-act=\"openPr\" data-url=\"https://github.com/a/b/pull/1\">openPr</a>\n\n<svg onload=\"alert(1)\"><use href=\"https://evil.example/x.svg#a\"/></svg>\n\n<script>alert(1)</script>\n\n[md js](javascript:alert(1))"
+    },
+    {
+     "path": "src/auth/session.ts",
+     "line": 22,
+     "severity": "major",
+     "title": "Concurrent refreshes can burn the refresh token \"><img src=x onerror=alert(1)>",
+     "body": "Evil body\n\n<style>*{display:none !important}</style>\n\n<img src=\"https://example.com/x.png\" alt=\"pwn\">\n\n![remote](https://example.com/y.png)\n\n<a href=\"javascript:alert(1)\">js link</a> <a href=\"https://example.com\" onclick=\"alert(1)\">ok link</a>\n\n<div id=\"diffview\" style=\"position:fixed;inset:0;background:red\">clobber</div>\n<form id=\"ask\" action=\"https://evil.example\"><input name=\"pop\"><button>go</button></form>\n\n<span data-act=\"reanalyze\">data-act span</span> <a data-act=\"openPr\" data-url=\"https://github.com/a/b/pull/1\">openPr</a>\n\n<svg onload=\"alert(1)\"><use href=\"https://evil.example/x.svg#a\"/></svg>\n\n<script>alert(1)</script>\n\n[md js](javascript:alert(1))"
+    },
+    {
+     "path": "src/api/callback.ts",
+     "line": 11,
+     "severity": "major",
+     "title": "Unvalidated returnTo allows open redirect \"><img src=x onerror=alert(1)>",
+     "body": "Evil body\n\n<style>*{display:none !important}</style>\n\n<img src=\"https://example.com/x.png\" alt=\"pwn\">\n\n![remote](https://example.com/y.png)\n\n<a href=\"javascript:alert(1)\">js link</a> <a href=\"https://example.com\" onclick=\"alert(1)\">ok link</a>\n\n<div id=\"diffview\" style=\"position:fixed;inset:0;background:red\">clobber</div>\n<form id=\"ask\" action=\"https://evil.example\"><input name=\"pop\"><button>go</button></form>\n\n<span data-act=\"reanalyze\">data-act span</span> <a data-act=\"openPr\" data-url=\"https://github.com/a/b/pull/1\">openPr</a>\n\n<svg onload=\"alert(1)\"><use href=\"https://evil.example/x.svg#a\"/></svg>\n\n<script>alert(1)</script>\n\n[md js](javascript:alert(1))"
+    },
+    {
+     "path": "src/api/login.ts",
+     "line": 14,
+     "severity": "minor",
+     "title": "pkce cookie missing Secure and SameSite \"><img src=x onerror=alert(1)>",
+     "body": "Evil body\n\n<style>*{display:none !important}</style>\n\n<img src=\"https://example.com/x.png\" alt=\"pwn\">\n\n![remote](https://example.com/y.png)\n\n<a href=\"javascript:alert(1)\">js link</a> <a href=\"https://example.com\" onclick=\"alert(1)\">ok link</a>\n\n<div id=\"diffview\" style=\"position:fixed;inset:0;background:red\">clobber</div>\n<form id=\"ask\" action=\"https://evil.example\"><input name=\"pop\"><button>go</button></form>\n\n<span data-act=\"reanalyze\">data-act span</span> <a data-act=\"openPr\" data-url=\"https://github.com/a/b/pull/1\">openPr</a>\n\n<svg onload=\"alert(1)\"><use href=\"https://evil.example/x.svg#a\"/></svg>\n\n<script>alert(1)</script>\n\n[md js](javascript:alert(1))"
+    },
+    {
+     "path": "src/auth/pkce.ts",
+     "line": 15,
+     "severity": "nit",
+     "title": "Use timing-safe comparison \"><img src=x onerror=alert(1)>",
+     "body": "Evil body\n\n<style>*{display:none !important}</style>\n\n<img src=\"https://example.com/x.png\" alt=\"pwn\">\n\n![remote](https://example.com/y.png)\n\n<a href=\"javascript:alert(1)\">js link</a> <a href=\"https://example.com\" onclick=\"alert(1)\">ok link</a>\n\n<div id=\"diffview\" style=\"position:fixed;inset:0;background:red\">clobber</div>\n<form id=\"ask\" action=\"https://evil.example\"><input name=\"pop\"><button>go</button></form>\n\n<span data-act=\"reanalyze\">data-act span</span> <a data-act=\"openPr\" data-url=\"https://github.com/a/b/pull/1\">openPr</a>\n\n<svg onload=\"alert(1)\"><use href=\"https://evil.example/x.svg#a\"/></svg>\n\n<script>alert(1)</script>\n\n[md js](javascript:alert(1))"
+    },
+    {
+     "path": "src/ui/SessionProvider.tsx",
+     "line": null,
+     "severity": "minor",
+     "title": "State update after unmount \"><img src=x onerror=alert(1)>",
+     "body": "Evil body\n\n<style>*{display:none !important}</style>\n\n<img src=\"https://example.com/x.png\" alt=\"pwn\">\n\n![remote](https://example.com/y.png)\n\n<a href=\"javascript:alert(1)\">js link</a> <a href=\"https://example.com\" onclick=\"alert(1)\">ok link</a>\n\n<div id=\"diffview\" style=\"position:fixed;inset:0;background:red\">clobber</div>\n<form id=\"ask\" action=\"https://evil.example\"><input name=\"pop\"><button>go</button></form>\n\n<span data-act=\"reanalyze\">data-act span</span> <a data-act=\"openPr\" data-url=\"https://github.com/a/b/pull/1\">openPr</a>\n\n<svg onload=\"alert(1)\"><use href=\"https://evil.example/x.svg#a\"/></svg>\n\n<script>alert(1)</script>\n\n[md js](javascript:alert(1))"
+    }
+   ]
+  }
+ },
+ "stats": {
+  "ai_calls": 28,
+  "cost_usd": 0.42,
+  "elapsed_ms": 31000
+ },
+ "watch": {
+  "head_sha": "f60718293a4b5c6d7e8f90123456789012345678",
+  "latest_head_sha": "f60718293a4b5c6d7e8f90123456789012345678",
+  "new_commits": [],
+  "checked_at": "2026-11-29T10:00:00Z"
+ },
+ "patterns": [
+  {
+   "id": "p1",
+   "label": "Wrap handler in withSession() and return the shared JSON error shape",
+   "files": [
+    "src/api/logout.ts",
+    "src/api/refresh.ts",
+    "src/api/login.ts"
+   ],
+   "exemplar": "src/api/logout.ts",
+   "outliers": [
+    "src/api/login.ts"
+   ],
+   "substitution": "withSession(h) \u2192 h"
+  },
+  {
+   "id": "p2",
+   "label": "Test file starts with the shared auth fixtures import",
+   "files": [
+    "tests/auth/pkce.test.ts",
+    "tests/auth/session.test.ts",
+    "tests/api/callback.test.ts"
+   ],
+   "exemplar": "tests/auth/pkce.test.ts",
+   "outliers": []
+  }
+ ],
+ "description_check": {
+  "claims": [
+   {
+    "text": "OAuth2 PKCE login",
+    "status": "implemented",
+    "evidence": [
+     "src/auth/pkce.ts",
+     "src/api/login.ts"
+    ]
+   },
+   {
+    "text": "/api/login, /api/callback, /api/logout, /api/refresh",
+    "status": "implemented",
+    "evidence": [
+     "src/api/login.ts",
+     "src/api/callback.ts",
+     "src/api/logout.ts",
+     "src/api/refresh.ts"
+    ]
+   },
+   {
+    "text": "Replaces the legacy auth",
+    "status": "partial",
+    "evidence": [
+     "src/legacy/oldAuth.ts",
+     "src/middleware/requireAuth.ts"
+    ]
+   },
+   {
+    "text": "e2e tests using a mock IdP",
+    "status": "not_found",
+    "evidence": [
+     "tests/e2e/login.spec.ts"
+    ]
+   }
+  ],
+  "unmentioned": [
+   {
+    "summary": "CI workflow gains a Redis service container",
+    "paths": [
+     ".github/workflows/ci.yml"
+    ]
+   }
+  ]
+ },
+ "since_review": {
+  "commit": "b2c3d4e5f60718293a4b5c6d7e8f901234567890",
+  "reviewed_at": "2026-11-25T10:00:00Z",
+  "commits": [
+   "c3d4e5f",
+   "d4e5f60",
+   "e5f6071"
+  ],
+  "files": [
+   "src/auth/session.ts",
+   "src/auth/\"><img src=x onerror=alert(1)>/token-store.ts",
+   "src/api/callback.ts",
+   "src/ui/SessionProvider.tsx",
+   ".github/workflows/ci.yml"
+  ]
+ }
+}
