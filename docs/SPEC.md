@@ -185,3 +185,26 @@ src/server.rs         # axum routes, embedded assets
 web/index.html, web/app.js, web/style.css, web/vendor/*
 README.md
 ```
+
+## Commits, timeline and new-commit watch (added)
+
+- **Commits**: `pr.commits_list: [{ sha, short_sha, message (full), author, date, files: [path] | null }]`
+  in chronological order (GitHub: `gh pr view --json commits` + `gh api repos/o/r/pulls/n/commits --paginate`;
+  Bitbucket: `/pullrequests/{id}/commits`). `pr.commits` stays the count.
+- `GET /api/commit/<sha>` → `{ sha, message, author, date, files: [File] }` where `File` has the same shape as
+  `files[]` (with hunks, `analysis: null`). GitHub: `gh api repos/o/r/commits/<sha>` with
+  `-H "Accept: application/vnd.github.diff"` (or the JSON `files[].patch`); Bitbucket: `/2.0/repositories/{ws}/{repo}/diff/{sha}`.
+  Fetched lazily on request, kept in memory for the session only. Each commit's `files` list is filled from this.
+- **Stepping through commits** (frontend): a commit timeline strip/panel (toggle in the header) listing commits
+  with message first line, author, relative time. Selecting a commit highlights the file nodes it touched in the
+  graph (others dimmed) and the side panel shows the commit message + its file list; "View commit diff" opens the
+  diff view for that commit's own changes (same diff renderer), with prev/next commit navigation (`[` / `]`).
+  "All changes" returns to the full PR diff.
+- **Timeline**: the PR panel has a "Timeline" tab merging commits and comments (PR comments + review comments)
+  by date, so the reviewer sees what was made when, and what was said.
+- **New-commit watch**: the backend polls the PR's head SHA every 60s (GitHub: `gh pr view --json headRefOid,commits`;
+  Bitbucket: PR `source.commit.hash`). State gets `"watch": { "head_sha": "...", "latest_head_sha": "...", "new_commits": [Commit], "checked_at": "..." }`.
+  When `new_commits` is non-empty the frontend shows a prominent banner ("2 new commits pushed — re-analyze")
+  plus a browser Notification (request permission on first user interaction; fall back to banner + title badge
+  `(2) vpr`). "Re-analyze" calls `POST /api/open` with the same URL (everything recomputed from scratch, no storage).
+  New commits are also listed in the commit timeline marked "new — not analyzed yet".
