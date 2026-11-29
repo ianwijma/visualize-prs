@@ -312,7 +312,7 @@ function onState(st) {
   if (firstState) {
     firstState = false;
     const want = qs.get('pr');
-    if (want && !MOCK && (st.stage === 'idle' || (st.pr && st.pr.url !== want))) autoOpen(want);
+    if (want && !MOCK && (st.stage === 'idle' || (st.pr && st.pr.url.toLowerCase() !== want.toLowerCase()))) autoOpen(want);
   }
   syncUrl();
   maybeNotify();
@@ -323,7 +323,7 @@ let pendingOpen = null, devNotice = '';
 async function autoOpen(want) {
   if (!/^https?:\/\//i.test(want)) return;
   const ses = await getSession();
-  const norm = (u) => String(u || '').replace(/\/+$/, '');
+  const norm = (u) => String(u || '').replace(/\/+$/, '').toLowerCase();
   if (ses && ses.some((x) => norm(x.url) === norm(want))) { openPr(want); return; }
   pendingOpen = want; refresh();
 }
