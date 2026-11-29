@@ -20,12 +20,16 @@ export function addFindingNote(c) {
   l.push({ id: nextNoteSeq(), path: c.path, line: c.line || null, end_line: c.end_line || null, side: c.side === 'LEFT' ? 'o' : 'n', commit: null, quote: '', text: noteDraft(c), src: c.key });
   toast('Added to notes'); bump();
 }
-export function ghRepo() { const mm = S && S.pr && S.pr.provider === 'github' && /github\.com\/([^/]+)\/([^/]+)\/pull\//.exec(S.pr.url || ''); return mm ? mm[1] + '/' + mm[2] : null; }
+// 'owner/repo' of the PR's own repository (GitHub or Bitbucket) from its URL, or null
+export function ghRepo() {
+  const mm = S && S.pr && /(?:github\.com|bitbucket\.org)\/([^/]+)\/([^/]+)\/pull(?:-requests?)?\//.exec(S.pr.url || '');
+  return mm ? mm[1] + '/' + mm[2] : null;
+}
 export function sortedNotes() {
   const m = model(), ord = new Map(m.order.map((p, i) => [p, i]));
   return notesNow().slice().sort((a, b) => ((ord.has(a.path) ? ord.get(a.path) : 1e6) - (ord.has(b.path) ? ord.get(b.path) : 1e6)) || a.path.localeCompare(b.path) || (a.line || 0) - (b.line || 0) || a.id - b.id);
 }
-export function notesMarkdown() { return notesToMarkdown(sortedNotes(), { repo: ghRepo(), pr: S.pr || null, bitbucket: isBb() }); }
+export function notesMarkdown() { return notesToMarkdown(sortedNotes(), { repo: ghRepo(), headRepo: (S.pr && S.pr.head_repo) || null, pr: S.pr || null, bitbucket: isBb() }); }
 
 /* explain / ask (POST /api/ask) */
 export async function explainHunk(path, hi) {

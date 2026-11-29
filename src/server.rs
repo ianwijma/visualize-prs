@@ -253,7 +253,8 @@ async fn ask(State(app): State<App>, Json(req): Json<crate::ai::AskReq>) -> Resp
 }
 
 async fn inbox(State(app): State<App>) -> Response {
-    let inbox = crate::provider::inbox().await;
+    let mut inbox = crate::provider::inbox().await;
+    inbox.hints.extend(crate::provider::bitbucket::inbox_hints(crate::provider::bitbucket::seen(), crate::provider::bitbucket::has_credentials()));
     let mut v = serde_json::to_value(&inbox).unwrap_or_else(|_| json!({}));
     v["session"] = json!(app.session());
     Json(v).into_response()

@@ -38,6 +38,7 @@ export function inboxHtml(drawer) {
     ${ui.openErr ? `<div class="errbox" role="alert">${esc(ui.openErr)}</div>` : ''}
     ${filter}${sess}
     ${(inbox && inbox.errors || []).map((e) => `<div class="errbox" style="margin-bottom:var(--sp-4)">${esc(e)}</div>`).join('')}
+    ${(inbox && inbox.hints || []).map((h) => `<div class="sesnote" style="margin-bottom:var(--sp-4)">${esc(h)}</div>`).join('')}
     ${inboxLoading && !inbox ? '<div class="progmsg" style="max-width:none"><span class="spinner"></span><span>Loading your pull requests…</span></div>' : inbox ? `${sect('Needs my review', inbox.review_requested)}${sect('Opened by me', inbox.authored, { noAuthor: true })}` : '<div class="empty">Inbox unavailable.</div>'}</div>`;
 }
 export async function loadSession() {

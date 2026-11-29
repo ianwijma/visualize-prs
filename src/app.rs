@@ -526,6 +526,9 @@ impl Shared {
     /// Work for other PRs keeps running in the background; the 5 most recently used open PRs are watched.
     pub fn open(self: &Arc<Self>, url_str: &str, refresh: bool) -> Result<u64> {
         let r = url::parse(url_str)?;
+        if matches!(r, PrRef::Bitbucket { .. }) {
+            provider::bitbucket::note_seen();
+        }
         let key = r.canonical_url();
         let mut g = self.inner.write();
         if let Some(old) = g.slots.get(&key) {
@@ -594,15 +597,21 @@ impl Shared {
 
     async fn run_pipeline(self: &Arc<Self>, sid: u64, r: &PrRef) -> Result<()> {
         // ---- fetching
-        let fetched = provider::fetch(r).await?;
-        let provider::Fetched { pr, mut files } = fetched;
+        let progress: provider::bitbucket::Progress = {
+            let me = self.clone();
+            Arc::new(move |m: &str| {
+                me.update(sid, |s| s.progress.message = m.to_string());
+            })
+        };
+        let fetched = provider::fetch(r, progress).await?;
+        let provider::Fetched { pr, mut files, warnings: fetch_warnings } = fetched;
         for f in files.iter_mut() {
             f.analysis = analyze::deterministic_analysis(f);
         }
         noise::annotate_noise(&mut files);
         let patterns = noise::find_patterns(&files);
         noise::add_pattern_hints(&mut files, &patterns);
-        let mut warnings: Vec<String> = Vec::new();
+        let mut warnings: Vec<String> = fetch_warnings;
         if files.is_empty() && pr.additions + pr.deletions > 0 {
             warnings.push(format!(
                 "The diff came back empty although the PR reports +{}/-{} changed lines; nothing can be analysed or reviewed. \
@@ -936,24 +945,27 @@ impl Shared {
         if !context::eligible(f) || !provider::is_hex_sha(&pr.head_sha) {
             return None;
         }
-        let c = tokio::time::timeout(Duration::from_secs(20), provider::fetch_file(r, &pr.head_sha, path)).await.ok()?.ok()?;
+        let c = tokio::time::timeout(Duration::from_secs(20), provider::fetch_file(r, &pr.head_repo, &pr.head_sha, path)).await.ok()?.ok()?;
         Some(Arc::new(FileContext { files: vec![(path.to_string(), c)] }))
     }
 
     /// Head content of every eligible changed file of the PR `pr` (else the active one); for `digest --out`.
     pub async fn file_context(self: &Arc<Self>, pr: Option<&str>) -> Option<Arc<FileContext>> {
-        let (r, head, files) = {
+        let (sid, r, head_repo, head, files) = {
             let g = self.inner.read();
             let slot = g.target(pr).ok()?;
-            (slot.pr_ref.clone(), slot.state.pr.as_ref()?.head_sha.clone(), slot.state.files.clone())
+            let p = slot.state.pr.as_ref()?;
+            (slot.id, slot.pr_ref.clone(), p.head_repo.clone(), p.head_sha.clone(), slot.state.files.clone())
         };
         // Every eligible file (not the trimmed review selection), so not shared with the review's cache.
-        Some(Arc::new(context::fetch(&r, &head, &files, None).await))
+        let (ctx, report) = context::fetch(&r, &head_repo, &head, &files, None).await;
+        self.update(sid, |s| s.review_context = Some(report));
+        Some(Arc::new(ctx))
     }
 
     /// Head content of one changed file of the PR `pr` (else the active one), for `GET /api/file`.
     pub async fn file_content(self: &Arc<Self>, pr: Option<&str>, path: &str) -> Result<FileContent, FileError> {
-        let (cell, r, head) = {
+        let (cell, r, head_repo, head) = {
             let g = self.inner.read();
             let slot = g.target(pr).map_err(|e| match e {
                 TargetError::NoPr => FileError::NotFound(e.to_string()),
@@ -967,7 +979,8 @@ impl Shared {
                 return Err(FileError::Binary);
             }
             let head = slot.state.pr.as_ref().map(|p| p.head_sha.clone()).unwrap_or_default();
-            (slot.file_ctx.clone(), slot.pr_ref.clone(), head)
+            let head_repo = slot.state.pr.as_ref().map(|p| p.head_repo.clone()).unwrap_or_default();
+            (slot.file_ctx.clone(), slot.pr_ref.clone(), head_repo, head)
         };
         // Already fetched by a review: no new request.
         let content = match cell.get().and_then(|c| c.get(path)) {
@@ -976,7 +989,7 @@ impl Shared {
                 if !provider::is_hex_sha(&head) {
                     return Err(FileError::Failed("the PR head commit is unknown".into()));
                 }
-                provider::fetch_file(&r, &head, path).await.map_err(|e| FileError::Failed(format!("{e:#}")))?
+                provider::fetch_file(&r, &head_repo, &head, path).await.map_err(|e| FileError::Failed(format!("{e:#}")))?
             }
         };
         if content.contains('\0') {
@@ -1066,7 +1079,14 @@ impl Shared {
             let h = tokio::spawn(async move {
               let body = async {
                 let t0 = Instant::now();
-                let fctx = cell.get_or_init(|| async { Arc::new(context::fetch(&pr_ref, &pr.head_sha, &files, Some(&graph)).await) }).await.clone();
+                let fctx = cell
+                    .get_or_init(|| async {
+                        let (ctx, report) = context::fetch(&pr_ref, &pr.head_repo, &pr.head_sha, &files, Some(&graph)).await;
+                        me.update(sid, |s| s.review_context = Some(report));
+                        Arc::new(ctx)
+                    })
+                    .await
+                    .clone();
                 let res = ai::review(agent, &opus, codex.as_deref(), &pr, &graph, &files, Some(&fctx), run_no).await;
                 let duration_ms = t0.elapsed().as_millis() as u64;
                 match res {
@@ -1130,7 +1150,7 @@ impl Shared {
             bail!("invalid commit sha");
         }
         let sha = sha.to_ascii_lowercase();
-        let (sid, r, full) = {
+        let (sid, r, head_repo, full) = {
             let g = self.inner.read();
             let slot = g.target(pr)?;
             let known = slot
@@ -1145,9 +1165,9 @@ impl Shared {
             if let Some(d) = slot.commit_cache.get(&full) {
                 return Ok(d);
             }
-            (slot.id, slot.pr_ref.clone(), full)
+            (slot.id, slot.pr_ref.clone(), slot.state.pr.as_ref().map(|p| p.head_repo.clone()).unwrap_or_default(), full)
         };
-        let mut detail = provider::fetch_commit(&r, &full).await?;
+        let mut detail = provider::fetch_commit(&r, &head_repo, &full).await?;
         noise::annotate_noise(&mut detail.files);
         let paths: Vec<String> = detail.files.iter().map(|f| f.path.clone()).collect();
         let d2 = detail.clone();
@@ -1191,7 +1211,7 @@ impl Shared {
             h.abort();
         }
         let (me, id, r) = (self.clone(), slot.id, slot.pr_ref.clone());
-        let interval = self.opts.watch_interval;
+        let interval = provider::watch_interval(&r, provider::bitbucket::has_credentials(), self.opts.watch_interval);
         slot.tasks.watcher = Some(tokio::spawn(async move {
             loop {
                 tokio::time::sleep(interval).await;
@@ -1606,6 +1626,7 @@ mod tests {
             analysis: None,
             noise_ratio: 0.0,
             untested: false,
+            note: String::new(),
             hint: String::new(),
         };
         sh.update(a, |s| {
@@ -1742,6 +1763,7 @@ mod tests {
                 analysis: None,
                 noise_ratio: 0.0,
                 untested: false,
+                note: String::new(),
                 hint: String::new(),
             }];
             s.pr = Some(Pr { head_sha: "not-a-sha".into(), ..Pr::default() });

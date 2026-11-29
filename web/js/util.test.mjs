@@ -2,7 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
-import { resolveRel, blobUrl, slugify, costRange, plural, ixPair, ixMap, notesToMarkdown, sugBlockFor, fenceFor, shortNames, blockLines, fmtN, normUrl, hashStr, codeSpan } from './util.js';
+import { resolveRel, blobUrl, slugify, costRange, plural, ixPair, ixMap, notesToMarkdown, sugBlockFor, fenceFor, shortNames, blockLines, fmtN, normUrl, hashStr, codeSpan, noteRef, reviewContextNote } from './util.js';
 
 const require = createRequire(import.meta.url);
 const marked = require('../vendor/marked.min.js');
@@ -124,4 +124,30 @@ test('blobUrl / slugify / costRange / plural', () => {
   assert.equal(plural(1, 'commit'), '1 commit');
   assert.equal(plural(2, 'file'), '2 files');
   assert.equal(plural(0, 'finding'), '0 findings');
+});
+
+test('fork PRs: head-side links use the head repository, base-side links the PR repository', () => {
+  assert.equal(blobUrl('https://bitbucket.org/atlassian/atlaskit-mk-2/pull-requests/3682', 'bitbucket', 'bd58', 'a b.js', 'jesstelford/atlaskit-mk-2'), 'https://bitbucket.org/jesstelford/atlaskit-mk-2/src/bd58/a%20b.js');
+  assert.equal(blobUrl('https://github.com/o/r/pull/5', 'github', 'abc', 'x.md', 'fork/r'), 'https://github.com/fork/r/blob/abc/x.md');
+  // missing or malformed head_repo falls back to the PR url
+  for (const h of [undefined, '', 'nonsense', 'a/b/c']) assert.equal(blobUrl('https://github.com/o/r/pull/5', 'github', 'abc', 'x', h), 'https://github.com/o/r/blob/abc/x');
+  const ctx = { repo: 'atlassian/atlaskit-mk-2', headRepo: 'jesstelford/atlaskit-mk-2', pr: { head_sha: 'H'.repeat(40), base_sha: 'B'.repeat(12) }, bitbucket: true };
+  const head = noteRef({ path: 'src/a b.js', line: 4, side: 'n' }, ctx);
+  assert.equal(head, `[\`src/a b.js:L4\`](https://bitbucket.org/jesstelford/atlaskit-mk-2/src/${'H'.repeat(40)}/src/a%20b.js#lines-4)`);
+  assert.ok(noteRef({ path: 'a.js', line: 4, end_line: 9, side: 'n' }, ctx).endsWith('/a.js#lines-4:9)'));
+  assert.ok(noteRef({ path: 'a.js', line: null, side: 'n' }, ctx).endsWith(`/src/${'H'.repeat(40)}/a.js)`), 'file-level note: no anchor');
+  const old = noteRef({ path: 'a.js', line: 2, side: 'o' }, ctx);
+  assert.ok(old.includes('(https://bitbucket.org/atlassian/atlaskit-mk-2/src/' + 'B'.repeat(12) + '/a.js#lines-2)'), old);
+  // GitHub fork: head side in the fork
+  const gh = noteRef({ path: 'a.js', line: 2, end_line: 3, side: 'n' }, { repo: 'o/r', headRepo: 'f/r', pr: { head_sha: 'abc' }, bitbucket: false });
+  assert.ok(gh.includes('(https://github.com/f/r/blob/abc/a.js#L2-L3)'), gh);
+  // no sha: plain code span
+  assert.equal(noteRef({ path: 'a.js', line: 1, side: 'n' }, { repo: 'o/r', pr: null, bitbucket: true }), '`a.js:L1`');
+});
+
+test('review context note', () => {
+  assert.equal(reviewContextNote(null), '');
+  assert.equal(reviewContextNote({ fetched: 5, failed: 0, reason: '' }), '');
+  const n = reviewContextNote({ fetched: 2, failed: 38, reason: 'HTTP 429' });
+  assert.ok(n.includes('2 of 40') && n.includes('HTTP 429'), n);
 });

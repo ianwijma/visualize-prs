@@ -244,7 +244,7 @@ export function renderDiff() {
         (dv.outdated.length ? `<details class="fold outdt" data-fold="out:${esc(f.path)}" ${ui.folds.has('out:' + f.path) ? 'open' : ''}><summary>${dv.outdated.length} outdated thread${dv.outdated.length > 1 ? 's' : ''}</summary><div class="in">${dv.outdated.map(threadHtml).join('')}</div></details>` : '') +
         `<table class="diff"><tbody>${dv.html}</tbody></table>` +
         (dv.truncated ? `<div style="margin-top:12px"><button class="btn" data-act="showAllDiff">Show remaining ${plural(dv.truncated, 'line')}</button></div>` : '') +
-        (f.truncated ? '<div class="partial" style="margin-top:10px">This diff was truncated by the server.</div>' : '');
+        (f.truncated ? `<div class="partial" style="margin-top:10px">${f.note ? 'No diff for this file: ' + esc(f.note) + '.' : 'This diff was truncated by the server.'}</div>` : '');
     }
     body = (sumBox ? '' : fl.chips.length ? `<div class="dv-flags">${fl.chips.join('')}</div>` : '') + sumBox + fl.more + commitBox + main;
   }

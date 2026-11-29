@@ -118,6 +118,10 @@ pub struct Pr {
     /// Base commit the PR targets (GitHub `baseRefOid`, Bitbucket `destination.commit.hash`, resolved to the full sha
     /// when possible); empty if unknown. Lets old-side note links be permalinks (additive).
     pub base_sha: String,
+    /// `workspace/repo` (owner/repo on GitHub) holding the head commit: the fork for a fork PR, else the PR's own
+    /// repository; empty when unknown. Head-side blob links, file/commit fetches and notes permalinks use it (additive).
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub head_repo: String,
     pub threads: Vec<Thread>,
 }
 
@@ -202,6 +206,9 @@ pub struct FileDiff {
     /// Share (0..1) of changed lines that sit in noisy hunks.
     pub noise_ratio: f64,
     pub untested: bool,
+    /// Why the hunks are missing (e.g. a file the host left out of its diff); omitted when empty (additive).
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub note: String,
     /// Deterministic hint for the AI prompts (moved code share, shared substitution); never serialized.
     #[serde(skip)]
     pub hint: String,
@@ -431,6 +438,17 @@ pub struct State {
     pub patterns: Vec<Pattern>,
     /// Per reviewer agent: expected input size and cost; empty until the PR is ready.
     pub review_estimate: BTreeMap<String, ReviewEstimate>,
+    /// How much of the head-file context the reviewers could fetch (null until a review fetched it; additive).
+    pub review_context: Option<ReviewContext>,
+}
+
+/// Outcome of fetching head file content for a review.
+#[derive(Serialize, Clone, Debug, PartialEq, Default)]
+pub struct ReviewContext {
+    pub fetched: usize,
+    pub failed: usize,
+    /// First failure reason (empty when nothing failed).
+    pub reason: String,
 }
 
 /// A PR as listed in the inbox.
@@ -457,6 +475,8 @@ pub struct Inbox {
     pub authored: Vec<InboxPr>,
     pub review_requested: Vec<InboxPr>,
     pub errors: Vec<String>,
+    /// Neutral one-line notes (not errors), e.g. how to enable the Bitbucket inbox (additive).
+    pub hints: Vec<String>,
 }
 
 /// One PR kept in the in-memory session (`GET /api/session`).

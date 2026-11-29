@@ -152,7 +152,7 @@ async fn run_digest(d: DigestArgs) -> Result<()> {
     }
     // Check the output directory before the (paid) analysis starts.
     if let Some(dir) = &d.out {
-        match digest::prepare_out(dir) {
+        match digest::check_out(dir) {
             Ok(()) => {}
             Err(digest::OutError::Refused(m)) => {
                 eprintln!("vpr: {m}");

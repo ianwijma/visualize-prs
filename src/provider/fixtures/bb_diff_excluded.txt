@@ -1,0 +1,26 @@
+diff --git a/.changeset/violet-cycles-laugh.md b/.changeset/violet-cycles-laugh.md
+new file mode 100644
+index 00000000000..a845151cc84
+--- /dev/null
++++ b/.changeset/violet-cycles-laugh.md
+@@ -0,0 +1,2 @@
++---
++---
+diff --git a/packages/spa/analytics-bridge/build/tsconfig.json b/packages/spa/analytics-bridge/build/tsconfig.json
+new file mode 100644
+index 00000000000..2a097a341d7
+--- /dev/null
++++ b/packages/spa/analytics-bridge/build/tsconfig.json
+@@ -0,0 +1,10 @@
++{
++  "extends": "../tsconfig",
++  "compilerOptions": {
++    "declaration": true,
++    "target": "es5",
++    "paths": {}
++  },
++  "include": ["../src/**/*.ts", "../src/**/*.tsx"],
++  "exclude": ["../src/**/*.test.*"]
++}
+diff --git a/yarn.lock b/yarn.lock
+File excluded by pattern "*.lock"

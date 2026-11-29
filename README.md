@@ -80,6 +80,23 @@ or copy the folder to `~/.claude/skills/vpr`.
   `BITBUCKET_APP_PASSWORD`. For the inbox also set `BITBUCKET_WORKSPACE`. Public repositories work without credentials.
 - Rust (stable) to build.
 
+### Bitbucket Cloud
+
+Public repositories work without any credentials, but slowly: unauthenticated Bitbucket allows about one API request a
+minute after a small burst. vpr then makes the minimum (PR, diff, commits, comments: four requests), waits and retries
+once on a rate limit ("Bitbucket rate limit, retrying in 65s"), fetches at most 5 files of review context and checks for
+new commits only every 10 minutes. Set credentials for normal speed, private repositories and the inbox.
+`VPR_DEBUG=1` prints every Bitbucket request to stderr. Fork PRs work (head files are read from the fork), and a declined
+PR whose branch was deleted still opens with its comments (no diff).
+
+Manual credential test (needs real credentials, which the automated tests cannot have):
+
+1. `export BITBUCKET_EMAIL=... BITBUCKET_API_TOKEN=... BITBUCKET_WORKSPACE=...`, run `vpr <a private PR URL>`: the files
+   have hunks, the commits step lists the commits, and opening a file shows its full content at the head.
+2. Open the inbox (Pull requests): your Bitbucket PRs are listed under "Needs my review" / "Opened by me".
+3. With only `BITBUCKET_TOKEN` set (and the other variables unset), the PR still opens by URL, and the inbox says it needs
+   an account API token (`BITBUCKET_EMAIL` + `BITBUCKET_API_TOKEN`).
+
 Bitbucket token scopes: an Atlassian API token needs `read:user`, `read:pullrequest`, `read:repository` and
 `read:workspace`. The **inbox** needs an account API token (`BITBUCKET_EMAIL` + `BITBUCKET_API_TOKEN`): workspace and
 repository access tokens (`BITBUCKET_TOKEN`) can open a PR by URL but cannot list "my" PRs (`/2.0/user` fails).

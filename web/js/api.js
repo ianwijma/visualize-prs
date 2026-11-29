@@ -215,7 +215,7 @@ export function onState(st) {
     }
     lastRev = { k, s: eff };
   }
-  st._sig = JSON.stringify([st.stage, st.error, st.pr, st.graph, st.reviews, st.review_agents, st.watch && { ...st.watch, checked_at: undefined }, st.description_check, st.since_review, st.patterns, st.files.map((f) => [f.path, f.status, f.additions, f.deletions, f.analysis, f.binary, f.truncated, f.noise_ratio, f.untested])]);
+  st._sig = JSON.stringify([st.stage, st.error, st.pr, st.graph, st.reviews, st.review_agents, st.watch && { ...st.watch, checked_at: undefined }, st.description_check, st.since_review, st.patterns, st.review_context, st.files.map((f) => [f.path, f.status, f.additions, f.deletions, f.analysis, f.binary, f.truncated, f.note, f.noise_ratio, f.untested])]);
   const sessSig = st.stage + '|' + Object.values(st.reviews || {}).map((r) => r && r.status).join();
   if (lastSessSig !== null && lastSessSig !== sessSig && !MOCK) loadSession(); // the "This session" list shows stage / review status
   lastSessSig = sessSig;

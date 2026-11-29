@@ -57,12 +57,15 @@ fn segment(s: &str, what: &str) -> Result<String> {
     Ok(s.to_string())
 }
 
+const EXPECTED: &str = "https://github.com/<owner>/<repo>/pull/<n> or https://bitbucket.org/<workspace>/<repo>/pull-requests/<n>";
+
 pub fn parse(input: &str) -> Result<PrRef> {
     let input = input.trim();
-    let rest = input
-        .strip_prefix("https://")
-        .or_else(|| input.strip_prefix("http://"))
-        .ok_or_else(|| anyhow::anyhow!("not a URL: {input:?} (expected https://github.com/<owner>/<repo>/pull/<n>)"))?;
+    // A scheme-less `github.com/...` / `bitbucket.org/...` (as copied from an address bar) is fine.
+    let rest = input.strip_prefix("https://").or_else(|| input.strip_prefix("http://")).unwrap_or(input);
+    if !rest.contains('/') {
+        bail!("not a pull request URL: {input:?} (expected {EXPECTED})");
+    }
     let rest = rest.split(['?', '#']).next().unwrap_or("");
     let mut parts = rest.split('/').filter(|s| !s.is_empty());
     let host = parts.next().unwrap_or("").to_ascii_lowercase();
@@ -79,10 +82,10 @@ pub fn parse(input: &str) -> Result<PrRef> {
                     });
                 }
             }
-            bail!("not a GitHub pull request URL: {input} (expected https://github.com/<owner>/<repo>/pull/<n>)")
+            bail!("not a GitHub pull request URL: {input} (expected {EXPECTED})")
         }
         "bitbucket.org" => {
-            if segs.len() >= 4 && segs[2] == "pull-requests" {
+            if segs.len() >= 4 && matches!(segs[2], "pull-requests" | "pull-request") {
                 if let Ok(n) = segs[3].parse::<u64>() {
                     return Ok(PrRef::Bitbucket {
                         workspace: segment(segs[0], "workspace")?,
@@ -91,9 +94,9 @@ pub fn parse(input: &str) -> Result<PrRef> {
                     });
                 }
             }
-            bail!("not a Bitbucket pull request URL: {input} (expected https://bitbucket.org/<ws>/<repo>/pull-requests/<n>)")
+            bail!("not a Bitbucket pull request URL: {input} (expected {EXPECTED})")
         }
-        _ => bail!("unsupported host {host:?}: only github.com and bitbucket.org are supported"),
+        _ => bail!("unsupported host {host:?}: only github.com and bitbucket.org are supported (expected {EXPECTED})"),
     }
 }
 
@@ -135,6 +138,30 @@ mod tests {
     }
 
     #[test]
+    fn url_forms() {
+        let bb = PrRef::Bitbucket { workspace: "ws".into(), repo: "r".into(), id: 9 };
+        for u in [
+            "https://bitbucket.org/ws/r/pull-requests/9",
+            "https://bitbucket.org/ws/r/pull-request/9",
+            "bitbucket.org/ws/r/pull-requests/9",
+            "www.bitbucket.org/ws/r/pull-request/9/diff",
+            "  http://bitbucket.org/ws/r/pull-requests/9#comment-1 ",
+        ] {
+            assert_eq!(parse(u).unwrap(), bb, "{u}");
+        }
+        let gh = PrRef::GitHub { owner: "o".into(), repo: "r".into(), number: 3 };
+        for u in ["github.com/o/r/pull/3", "www.github.com/o/r/pull/3/files", "https://github.com/o/r/pull/3"] {
+            assert_eq!(parse(u).unwrap(), gh, "{u}");
+        }
+        // the error names both hosts
+        for bad in ["nonsense", "https://bitbucket.org/ws/r/issues/9", "gitlab.com/o/r/pull/1", "github.com/o/r/pull/x"] {
+            let e = parse(bad).unwrap_err().to_string();
+            assert!(e.contains("github.com") && e.contains("bitbucket.org"), "{bad}: {e}");
+        }
+        assert!(parse("github.com/o/r/pull-requests/3").is_err());
+    }
+
+    #[test]
     fn segment_validation() {
         for u in [
             "https://github.com/o%2f..%2fx/r/pull/1",
@@ -167,7 +194,8 @@ mod tests {
 
     #[test]
     fn rejects() {
-        assert!(parse("github.com/o/r/pull/1").is_err());
+        assert!(parse("github.com/o/r").is_err());
+        assert!(parse("example.com/o/r/pull/1").is_err());
         assert!(parse("https://github.com/o/r/issues/1").is_err());
         assert!(parse("https://github.com/o/r/pull/abc").is_err());
         assert!(parse("https://gitlab.com/o/r/pull/1").is_err());

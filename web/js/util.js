@@ -91,12 +91,28 @@ export const arcDist = (a, b) => (a && b ? Math.hypot(b.x - a.x, b.y - a.y) * 0.
 // notes as a markdown checklist in review order, ready to paste into a GitHub review (links to the exact line when we know the head sha)
 export const codeSpan = (t) => { t = String(t).replace(/\s+/g, ' ').trim(); const fence = t.includes('`') ? '``' : '`'; return fence + (t.startsWith('`') || t.endsWith('`') ? ' ' + t + ' ' : t) + fence; };
 // ctx = { repo: 'owner/name' | null, pr: { head_sha, base_sha, base } | null, bitbucket: bool }
+// ctx.repo = the PR's repository (base side), ctx.headRepo = the repository holding the head commit (a fork); both 'owner/name'
 export function noteRef(n, ctx) {
   const old = n.side === 'o', pr = ctx.pr;
-  const label = n.line ? `${n.path}:L${n.line}${n.end_line && n.end_line > n.line ? '-L' + n.end_line : ''}${old ? ' (old)' : ''}` : n.path;
-  const repo = ctx.repo, ref = old ? (pr && (pr.base_sha || pr.base)) : (pr && pr.head_sha);
-  const url = repo && ref ? `https://github.com/${repo}/blob/${old && !(pr && pr.base_sha) ? ref.split('/').map(encodeURIComponent).join('/') : ref}/${n.path.split('/').map(encodeURIComponent).join('/')}${n.line ? '#L' + n.line + (n.end_line && n.end_line > n.line ? '-L' + n.end_line : '') : ''}` : null;
+  const range = n.end_line && n.end_line > n.line ? n.end_line : 0;
+  const label = n.line ? `${n.path}:L${n.line}${range ? '-L' + range : ''}${old ? ' (old)' : ''}` : n.path;
+  const repo = old ? ctx.repo : (ctx.headRepo || ctx.repo), ref = old ? (pr && (pr.base_sha || pr.base)) : (pr && pr.head_sha);
+  let url = null;
+  if (repo && ref) {
+    const r = old && !(pr && pr.base_sha) ? ref.split('/').map(encodeURIComponent).join('/') : ref; // a branch name may contain '/'
+    const p = n.path.split('/').map(encodeURIComponent).join('/');
+    // Bitbucket: .../src/<sha>/<path>#lines-A:B ; GitHub: .../blob/<sha>/<path>#LA-LB
+    url = ctx.bitbucket
+      ? `https://bitbucket.org/${repo}/src/${r}/${p}${n.line ? '#lines-' + n.line + (range ? ':' + range : '') : ''}`
+      : `https://github.com/${repo}/blob/${r}/${p}${n.line ? '#L' + n.line + (range ? '-L' + range : '') : ''}`;
+  }
   return url ? `[${codeSpan(label)}](${url})` : codeSpan(label);
+}
+// small note under the AI review heading when fetching the head files for the reviewers mostly or partly failed; '' when fine
+export function reviewContextNote(rc) {
+  if (!rc || !(rc.failed > 0)) return '';
+  const total = num(rc.fetched) + num(rc.failed);
+  return `Reviewers could read ${num(rc.fetched)} of ${total} head files in full${rc.reason ? ' (' + rc.reason + ')' : ''}; findings that depend on code outside the diff may be missing.`;
 }
 export function notesToMarkdown(notes, ctx) {
   return notes.map((n) => {
@@ -164,11 +180,14 @@ export function resolveRel(base, href) {
   return { path: parts.join('/'), anchor };
 }
 // GitHub / Bitbucket permalink to a file at a commit; '' when the PR url is not understood
-export function blobUrl(prUrl, provider, sha, path) {
+// headRepo ('owner/name', optional): the repository holding the head commit, which differs from the PR's for a fork PR
+export function blobUrl(prUrl, provider, sha, path, headRepo) {
   const m = /^(https?:\/\/[^/]+)\/([^/]+)\/([^/]+)\//i.exec(String(prUrl || ''));
   if (!m || !sha) return '';
   const enc = String(path).split('/').map(encodeURIComponent).join('/');
-  return provider === 'bitbucket' ? `https://bitbucket.org/${m[2]}/${m[3]}/src/${sha}/${enc}` : `${m[1]}/${m[2]}/${m[3]}/blob/${sha}/${enc}`;
+  const h = /^([^/\s]+)\/([^/\s]+)$/.exec(String(headRepo || ''));
+  const [o, r] = h ? [h[1], h[2]] : [m[2], m[3]];
+  return provider === 'bitbucket' ? `https://bitbucket.org/${o}/${r}/src/${sha}/${enc}` : `${m[1]}/${o}/${r}/blob/${sha}/${enc}`;
 }
 // heading text -> GitHub-style anchor slug
 export function slugify(t) { return String(t).trim().toLowerCase().replace(/[^\p{L}\p{N}\s_-]/gu, '').replace(/\s/g, '-'); }

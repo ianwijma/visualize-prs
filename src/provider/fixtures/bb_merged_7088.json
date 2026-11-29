@@ -1,0 +1,167 @@
+{
+ "pr": {
+  "id": 7088,
+  "title": "Seancurtis/DS-6659 rename app navigation package",
+  "description": "* Renaming app-navigation to atlassian-navigation\r\n* renaming exports to support package rename.\r\n* Updating nav-next to use the renamed horizontal navigation package.\r\n\r\n\u200c",
+  "state": "MERGED",
+  "draft": false,
+  "created_on": "2019-09-19T02:29:21.801267+00:00",
+  "updated_on": "2019-09-19T07:17:56.346248+00:00",
+  "merge_commit": {
+   "hash": "a9e46015f51b"
+  },
+  "author": {
+   "display_name": "Sean Curtis",
+   "uuid": "{df80b26c-31cb-4dc7-826a-443fdce4b6e7}",
+   "account_id": "557057:abdc4f56-58c1-44db-a647-4531f709c366",
+   "nickname": "Sean Curtis",
+   "type": "user"
+  },
+  "reviewers": [
+   {
+    "display_name": "harsha",
+    "uuid": "{583f7ec5-ed93-49a9-b449-cfc4556cd7f8}",
+    "account_id": "5a8383aa89ef572e36a586ac",
+    "nickname": "harsha",
+    "type": "user"
+   },
+   {
+    "display_name": "Monica Olejniczak",
+    "uuid": "{e8fef889-3d84-4538-9d14-47506a1df1b5}",
+    "account_id": "5b985ebe7037cf2ba45cd7b4",
+    "nickname": "monica",
+    "type": "user"
+   }
+  ],
+  "participants": [
+   {
+    "user": {
+     "display_name": "Monica Olejniczak",
+     "uuid": "{e8fef889-3d84-4538-9d14-47506a1df1b5}",
+     "account_id": "5b985ebe7037cf2ba45cd7b4",
+     "nickname": "monica",
+     "type": "user"
+    },
+    "role": "REVIEWER"
+   },
+   {
+    "user": {
+     "display_name": "Sean Curtis",
+     "uuid": "{df80b26c-31cb-4dc7-826a-443fdce4b6e7}",
+     "account_id": "557057:abdc4f56-58c1-44db-a647-4531f709c366",
+     "nickname": "Sean Curtis",
+     "type": "user"
+    },
+    "role": "PARTICIPANT"
+   },
+   {
+    "user": {
+     "display_name": "harsha",
+     "uuid": "{583f7ec5-ed93-49a9-b449-cfc4556cd7f8}",
+     "account_id": "5a8383aa89ef572e36a586ac",
+     "nickname": "harsha",
+     "type": "user"
+    },
+    "role": "REVIEWER"
+   }
+  ],
+  "source": {
+   "branch": {
+    "name": "seancurtis/DS-6659-rename-app-navigation-package"
+   },
+   "commit": {
+    "hash": "5609077d6c17"
+   },
+   "repository": {
+    "full_name": "atlassian/atlaskit-mk-2"
+   }
+  },
+  "destination": {
+   "branch": {
+    "name": "master"
+   },
+   "commit": {
+    "hash": "814cf28cd379"
+   },
+   "repository": {
+    "full_name": "atlassian/atlaskit-mk-2"
+   }
+  },
+  "links": {
+   "html": {
+    "href": "https://bitbucket.org/atlassian/atlaskit-mk-2/pull-requests/7088"
+   }
+  }
+ },
+ "commits": [
+  {
+   "hash": "a9e46015f51b177e5db0f68355f2df342e680436",
+   "date": "2019-09-19T07:17:44+00:00",
+   "message": "pull request #7088 merged  by Landkid after a successful build rebased on Master\n",
+   "author": {
+    "raw": "Sean Curtis <scurtis@atlassian.com>",
+    "user": {
+     "display_name": "Sean Curtis",
+     "uuid": "{df80b26c-31cb-4dc7-826a-443fdce4b6e7}",
+     "account_id": "557057:abdc4f56-58c1-44db-a647-4531f709c366",
+     "nickname": "Sean Curtis",
+     "type": "user"
+    }
+   }
+  },
+  {
+   "hash": "5609077d6c17669cf7e721fd9a0045f7ccdf2f4f",
+   "date": "2019-09-19T05:45:31+00:00",
+   "message": "Fixing prettier file.\n",
+   "author": {
+    "raw": "Sean Curtis <scurtis@atlassian.com>",
+    "user": {
+     "display_name": "Sean Curtis",
+     "uuid": "{df80b26c-31cb-4dc7-826a-443fdce4b6e7}",
+     "account_id": "557057:abdc4f56-58c1-44db-a647-4531f709c366",
+     "nickname": "Sean Curtis",
+     "type": "user"
+    }
+   }
+  },
+  {
+   "hash": "e3507be9d770095bd51438e06929f4fa0bb0389d",
+   "date": "2019-09-19T05:22:51+00:00",
+   "message": "Fixing flow-type listing for new package.\n",
+   "author": {
+    "raw": "Sean Curtis <scurtis@atlassian.com>",
+    "user": {
+     "display_name": "Sean Curtis",
+     "uuid": "{df80b26c-31cb-4dc7-826a-443fdce4b6e7}",
+     "account_id": "557057:abdc4f56-58c1-44db-a647-4531f709c366",
+     "nickname": "Sean Curtis",
+     "type": "user"
+    }
+   }
+  }
+ ],
+ "comments": [
+  {
+   "id": 117482389,
+   "created_on": "2019-09-19T02:30:19.945655+00:00",
+   "deleted": false,
+   "inline": {
+    "from": null,
+    "to": 2,
+    "path": "packages/navigation/atlassian-navigation/src/index.ts",
+    "start_from": null,
+    "start_to": null
+   },
+   "content": {
+    "raw": "This is probably going to change soon too."
+   },
+   "user": {
+    "display_name": "Sean Curtis",
+    "uuid": "{df80b26c-31cb-4dc7-826a-443fdce4b6e7}",
+    "account_id": "557057:abdc4f56-58c1-44db-a647-4531f709c366",
+    "nickname": "Sean Curtis",
+    "type": "user"
+   }
+  }
+ ]
+}

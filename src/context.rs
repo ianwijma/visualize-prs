@@ -1,7 +1,7 @@
 //! Full new-side file content at the PR head, given to the reviewers (and `ask`) so they can check claims about
 //! code outside the diff. Fetched through the provider, concurrently, with timeouts; failures are never fatal.
 
-use crate::model::{FileDiff, FileStatus, Graph, Hunk};
+use crate::model::{FileDiff, FileStatus, Graph, Hunk, ReviewContext};
 use crate::provider;
 use crate::url::PrRef;
 use std::collections::HashMap;
@@ -114,42 +114,90 @@ fn usable(content: &str) -> bool {
 }
 
 /// Fetch the head content of changed files: every eligible file (`graph == None`, used by `digest --out`) or the
-/// [`review_selection`]. Never fails: unreadable files are skipped.
-pub async fn fetch(r: &PrRef, head_sha: &str, files: &[FileDiff], graph: Option<&Graph>) -> FileContext {
+/// [`review_selection`], from `head_repo` (the fork of a fork PR; empty = the PR's repository). Never fails:
+/// unreadable files are skipped and counted in the returned [`ReviewContext`].
+pub async fn fetch(r: &PrRef, head_repo: &str, head_sha: &str, files: &[FileDiff], graph: Option<&Graph>) -> (FileContext, ReviewContext) {
     if !provider::is_hex_sha(head_sha) {
-        return FileContext::default();
+        return (FileContext::default(), ReviewContext::default());
     }
-    let order: Vec<&FileDiff> = match graph {
+    let (parallel, max_files) = provider::context_limits(r, provider::bitbucket::has_credentials(), CONCURRENCY, MAX_FILES);
+    let order: Vec<String> = match graph {
         Some(_) => review_selection(files, graph),
         None => priority(files),
     }
     .into_iter()
-    .take(MAX_FILES)
+    .take(max_files)
+    .map(|f| f.path.clone())
     .collect();
-    let sem = Arc::new(tokio::sync::Semaphore::new(CONCURRENCY));
+    let (r, repo, sha) = (r.clone(), head_repo.to_string(), head_sha.to_string());
+    let (got, report) = fetch_paths(order, parallel, move |path| {
+        let (r, repo, sha) = (r.clone(), repo.clone(), sha.clone());
+        async move { provider::fetch_file(&r, &repo, &sha, &path).await }
+    })
+    .await;
+    eprintln!(
+        "vpr: [context] fetched {}/{} file(s) at head{}",
+        report.fetched,
+        report.fetched + report.failed,
+        if report.failed > 0 { format!(" ({} failed: {})", report.failed, report.reason) } else { String::new() }
+    );
+    (FileContext { files: got }, report)
+}
+
+/// Fetch `paths` (at most `parallel` at a time) through `get`; the result keeps `paths` order. After a rate-limit error
+/// the remaining files are not requested (they count as failed). Unusable content (huge, binary) is skipped silently.
+pub async fn fetch_paths<F, Fut>(paths: Vec<String>, parallel: usize, get: F) -> (Vec<(String, String)>, ReviewContext)
+where
+    F: Fn(String) -> Fut,
+    Fut: std::future::Future<Output = anyhow::Result<String>> + Send + 'static,
+{
+    let sem = Arc::new(tokio::sync::Semaphore::new(parallel.max(1)));
+    let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let mut set = tokio::task::JoinSet::new();
-    for f in &order {
-        let (r, sha, path, sem) = (r.clone(), head_sha.to_string(), f.path.clone(), sem.clone());
+    for path in &paths {
+        let (sem, stop, path) = (sem.clone(), stop.clone(), path.clone());
+        let fut = get(path.clone());
         set.spawn(async move {
             let _p = sem.acquire().await.ok();
-            let res = provider::fetch_file(&r, &sha, &path).await;
+            if stop.load(std::sync::atomic::Ordering::Relaxed) {
+                return (path, Err(anyhow::anyhow!("not fetched: stopped after a rate limit")));
+            }
+            let res = fut.await;
+            if res.as_ref().err().is_some_and(|e| format!("{e:#}").to_ascii_lowercase().contains("rate limit")) {
+                stop.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
             (path, res)
         });
     }
     let mut got: HashMap<String, String> = HashMap::new();
-    let mut failed = 0usize;
+    let mut report = ReviewContext::default();
+    let note = |reason: String, report: &mut ReviewContext| {
+        report.failed += 1;
+        if report.reason.is_empty() {
+            report.reason = reason.chars().take(240).collect();
+        }
+    };
     while let Some(j) = set.join_next().await {
         match j {
             Ok((path, Ok(c))) if usable(&c) => {
                 got.insert(path, c);
+                report.fetched += 1;
             }
             Ok((_, Ok(_))) => {}
-            _ => failed += 1,
+            Ok((_, Err(e))) => {
+                // The skipped ones are a consequence; keep the real first cause as the reason.
+                let m = format!("{e:#}");
+                if m.starts_with("not fetched: stopped") {
+                    report.failed += 1;
+                } else {
+                    note(m, &mut report);
+                }
+            }
+            Err(_) => note("a fetch task crashed".into(), &mut report),
         }
     }
-    eprintln!("vpr: [context] fetched {}/{} file(s) at head{}", got.len(), order.len(), if failed > 0 { format!(" ({failed} failed)") } else { String::new() });
-    let files = order.iter().filter_map(|f| got.remove(&f.path).map(|c| (f.path.clone(), c))).collect();
-    FileContext { files }
+    let files = paths.iter().filter_map(|p| got.remove(p).map(|c| (p.clone(), c))).collect();
+    (files, report)
 }
 
 fn numbered(lines: &[&str], from: u32, to: u32, out: &mut String) {
@@ -307,6 +355,7 @@ mod tests {
             analysis: Some(crate::model::Analysis { risk: risk.into(), kind: "logic".into(), ..Default::default() }),
             noise_ratio: 0.0,
             untested: false,
+            note: String::new(),
             hint: String::new(),
         }
     }
@@ -340,6 +389,7 @@ mod tests {
             analysis: None,
             noise_ratio: 0.0,
             untested: false,
+            note: String::new(),
             hint: String::new(),
         };
         let ctx = FileContext { files: vec![("a.rs".into(), big)] };
@@ -351,5 +401,41 @@ mod tests {
         f.noise_ratio = 0.0;
         f.status = FileStatus::Deleted;
         assert!(!eligible(&f));
+    }
+
+    #[tokio::test]
+    async fn fetch_paths_reports_failures_and_stops_after_a_rate_limit() {
+        let paths: Vec<String> = ["a", "b", "c", "d"].iter().map(|s| s.to_string()).collect();
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let c2 = calls.clone();
+        // one at a time; the second request is rate limited, so c and d are never asked for
+        let (got, rep) = fetch_paths(paths.clone(), 1, move |p| {
+            let n = c2.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            async move {
+                if n == 0 {
+                    Ok(format!("content of {p}"))
+                } else {
+                    Err(anyhow::anyhow!("Bitbucket rate limit hit (HTTP 429)"))
+                }
+            }
+        })
+        .await;
+        assert_eq!(got, vec![("a".to_string(), "content of a".to_string())]);
+        assert_eq!((rep.fetched, rep.failed), (1, 3));
+        assert!(rep.reason.contains("rate limit"), "{}", rep.reason);
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 4, "futures are created up front but only the first two ran");
+        // ordinary failures do not stop the others
+        let (got, rep) = fetch_paths(paths, 8, |p| async move { if p == "b" { Err(anyhow::anyhow!("404")) } else { Ok(p) } }).await;
+        assert_eq!(got.iter().map(|(p, _)| p.as_str()).collect::<Vec<_>>(), ["a", "c", "d"]);
+        assert_eq!((rep.fetched, rep.failed, rep.reason.as_str()), (3, 1, "404"));
+    }
+
+    #[test]
+    fn context_limits_are_small_for_unauthenticated_bitbucket() {
+        let bb = PrRef::Bitbucket { workspace: "w".into(), repo: "r".into(), id: 1 };
+        let gh = PrRef::GitHub { owner: "o".into(), repo: "r".into(), number: 1 };
+        assert_eq!(provider::context_limits(&bb, false, 8, 40), (1, 5));
+        assert_eq!(provider::context_limits(&bb, true, 8, 40), (8, 40));
+        assert_eq!(provider::context_limits(&gh, false, 8, 40), (8, 40));
     }
 }

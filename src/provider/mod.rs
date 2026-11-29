@@ -26,6 +26,8 @@ pub async fn since_review(
 pub struct Fetched {
     pub pr: Pr,
     pub files: Vec<FileDiff>,
+    /// Things the user should know about the data (e.g. the diff was replaced by a file list); shown as warnings.
+    pub warnings: Vec<String>,
 }
 
 /// Result of polling the PR head: the head SHA plus the full current commit list.
@@ -148,26 +150,45 @@ pub fn check_repo_path(p: &str) -> Result<()> {
     Ok(())
 }
 
-pub async fn fetch(r: &PrRef) -> Result<Fetched> {
+/// `progress` receives status text while a fetch waits (e.g. out a rate limit).
+pub async fn fetch(r: &PrRef, progress: bitbucket::Progress) -> Result<Fetched> {
     match r {
         PrRef::GitHub { .. } => github::fetch(r).await,
-        PrRef::Bitbucket { .. } => bitbucket::fetch(r).await,
+        PrRef::Bitbucket { .. } => bitbucket::fetch(r, progress).await,
     }
 }
 
-/// Raw content of one file at a commit of the PR's repository.
-pub async fn fetch_file(r: &PrRef, sha: &str, path: &str) -> Result<String> {
+/// Raw content of one file at a commit. `head_repo` (`owner/repo`; empty = the PR's repository) is the repository
+/// holding the commit: the fork for a fork PR (Bitbucket only serves head files from there).
+pub async fn fetch_file(r: &PrRef, head_repo: &str, sha: &str, path: &str) -> Result<String> {
     check_repo_path(path)?;
     match r {
         PrRef::GitHub { .. } => github::fetch_file(r, sha, path).await,
-        PrRef::Bitbucket { .. } => bitbucket::fetch_file(r, sha, path).await,
+        PrRef::Bitbucket { .. } => bitbucket::fetch_file(r, head_repo, sha, path).await,
     }
 }
 
-pub async fn fetch_commit(r: &PrRef, sha: &str) -> Result<CommitDetail> {
+pub async fn fetch_commit(r: &PrRef, head_repo: &str, sha: &str) -> Result<CommitDetail> {
     match r {
         PrRef::GitHub { .. } => github::fetch_commit(r, sha).await,
-        PrRef::Bitbucket { .. } => bitbucket::fetch_commit(r, sha).await,
+        PrRef::Bitbucket { .. } => bitbucket::fetch_commit(r, head_repo, sha).await,
+    }
+}
+
+/// (parallel requests, max files) for fetching head-file context: one at a time and few files on unauthenticated
+/// Bitbucket, whose budget is about one request a minute.
+pub fn context_limits(r: &PrRef, authed: bool, default_parallel: usize, default_files: usize) -> (usize, usize) {
+    match r {
+        PrRef::Bitbucket { .. } if !authed => (1, bitbucket::UNAUTH_CONTEXT_FILES.min(default_files)),
+        _ => (default_parallel, default_files),
+    }
+}
+
+/// Watcher poll interval: Bitbucket without credentials polls rarely (each poll is one request out of a tiny budget).
+pub fn watch_interval(r: &PrRef, authed: bool, base: Duration) -> Duration {
+    match r {
+        PrRef::Bitbucket { .. } if !authed => base.max(bitbucket::UNAUTH_WATCH_MIN),
+        _ => base,
     }
 }
 
@@ -227,7 +248,7 @@ mod tests {
     #[tokio::test]
     async fn fetch_file_rejects_unsafe_paths_without_running_anything() {
         let r = PrRef::GitHub { owner: "o".into(), repo: "r".into(), number: 1 };
-        let e = fetch_file(&r, "abcdef1", "../../etc/passwd").await.unwrap_err();
+        let e = fetch_file(&r, "", "abcdef1", "../../etc/passwd").await.unwrap_err();
         assert!(e.to_string().contains("unsafe"), "{e}");
     }
 
@@ -240,5 +261,16 @@ mod tests {
         assert!(t0.elapsed() < Duration::from_secs(10));
         let ok = run_capped("echo", args!["hi"], None, Duration::from_secs(5), 100).await.unwrap();
         assert_eq!(ok.trim(), "hi");
+    }
+
+    #[test]
+    fn unauthenticated_bitbucket_polls_rarely() {
+        let bb = PrRef::Bitbucket { workspace: "w".into(), repo: "r".into(), id: 1 };
+        let gh = PrRef::GitHub { owner: "o".into(), repo: "r".into(), number: 1 };
+        let base = Duration::from_secs(60);
+        assert_eq!(watch_interval(&bb, false, base), Duration::from_secs(600));
+        assert_eq!(watch_interval(&bb, false, Duration::from_secs(900)), Duration::from_secs(900));
+        assert_eq!(watch_interval(&bb, true, base), base);
+        assert_eq!(watch_interval(&gh, false, base), base);
     }
 }

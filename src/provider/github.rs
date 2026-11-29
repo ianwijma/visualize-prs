@@ -7,7 +7,7 @@ use crate::url::PrRef;
 use anyhow::{anyhow, Context, Result};
 use serde_json::Value;
 
-const VIEW_FIELDS: &str = "number,title,body,author,state,isDraft,baseRefName,headRefName,labels,reviewRequests,reviews,assignees,additions,deletions,changedFiles,createdAt,updatedAt,url,commits,files,comments,headRefOid,baseRefOid";
+const VIEW_FIELDS: &str = "number,title,body,author,state,isDraft,baseRefName,headRefName,labels,reviewRequests,reviews,assignees,additions,deletions,changedFiles,createdAt,updatedAt,url,commits,files,comments,headRefOid,baseRefOid,headRepository,headRepositoryOwner";
 
 fn parts(r: &PrRef) -> (String, String, String) {
     match r {
@@ -122,7 +122,18 @@ pub fn map_pr_view(v: &Value, r: &PrRef) -> Pr {
         comments,
         head_sha: s(v, &["headRefOid"]),
         base_sha: s(v, &["baseRefOid"]),
+        head_repo: head_repo(v),
         threads: Vec::new(),
+    }
+}
+
+/// `owner/repo` of the head repository (a fork, or the PR's own repository); empty when unknown (deleted fork).
+pub fn head_repo(v: &Value) -> String {
+    let (o, n) = (s(v, &["headRepositoryOwner", "login"]), s(v, &["headRepository", "name"]));
+    if o.is_empty() || n.is_empty() {
+        String::new()
+    } else {
+        format!("{o}/{n}")
     }
 }
 
@@ -357,7 +368,7 @@ pub async fn fetch(r: &PrRef) -> Result<Fetched> {
             files_from_api(&list)
         }
     };
-    Ok(Fetched { pr, files })
+    Ok(Fetched { pr, files, warnings: Vec::new() })
 }
 
 pub async fn fetch_commit(r: &PrRef, sha: &str) -> Result<CommitDetail> {

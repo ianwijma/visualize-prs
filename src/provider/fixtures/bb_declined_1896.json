@@ -1,0 +1,240 @@
+{
+ "pr": {
+  "id": 1896,
+  "title": "Vr/phase 1",
+  "description": "adding support for visual regression using **puppeteer** and **jest-image-snapshot** originally adapted from  \r\n[https://bitbucket.org/atlassian/atlaskit-mk-2/branch/rbellebon/vr-puppeteer-session-3](https://bitbucket.org/atlassian/atlaskit-mk-2/branch/rbellebon/vr-puppeteer-session-3)\r\n\r\n* this will allow user to run visual regression on local dev env against website.\r\n* this will run on CI when using the custom Bitbucket command build-visual-regression\r\n* we are **not** handling the case where the snapshot taken on website/master is wrong. \\(will do it once we measure adaption\\) \r\n* website is considered the source of truth.\r\n* visual regression test should be added under `__tests__/visual-regression` \r\n* support to run single pkg visual-regression \u2192 `yarn run test:vr <pkg_name>`\r\n* support to run all pkgs with visual-regression \u2192 `yarn run test:vr`\r\n* since this can take longer to run when run for all pkgs `jasmine.DEFAULT_TIMEOUT` has to be increased as part of test setup, so this config will be updated for running VR.  \r\n\r\n\u200c",
+  "state": "DECLINED",
+  "draft": false,
+  "created_on": "2018-05-30T07:01:25.668558+00:00",
+  "updated_on": "2026-03-11T21:23:52.959248+00:00",
+  "merge_commit": null,
+  "author": {
+   "display_name": "Chethana",
+   "uuid": "{3d7263e7-51e9-4b40-80ab-36c39badddda}",
+   "account_id": "557058:ffd3d35b-5342-4c5b-882b-dd2f18828914",
+   "nickname": "Chethana",
+   "type": "user"
+  },
+  "reviewers": [
+   {
+    "display_name": "James Kyle",
+    "uuid": "{934baab9-f2ba-4688-8118-6ba08781b7cc}",
+    "account_id": "557058:53bd7aca-6821-4a97-94cd-4d880f720b71",
+    "nickname": "thejameskyle",
+    "type": "user"
+   },
+   {
+    "display_name": "Luke Batchelor",
+    "uuid": "{62cc1a9a-9f43-4518-b604-9c044626bf10}",
+    "account_id": "557057:9512f4e4-3319-4d30-a78d-7d5f8ed243ae",
+    "nickname": "Luke",
+    "type": "user"
+   },
+   {
+    "display_name": "Stanislav Sysoev",
+    "uuid": "{795efb7f-3646-45d2-adf6-a162b9f52c54}",
+    "account_id": "557058:86cbafce-a3f7-41c4-b416-485b2959f3f3",
+    "nickname": "sysoev \ud83c\udfd3",
+    "type": "user"
+   },
+   {
+    "display_name": "Raja Bellebon",
+    "uuid": "{a5214d08-12bb-40f3-b98e-6fcfd071a0fe}",
+    "account_id": "557058:b8ef8c49-c789-4d00-a432-41c7b91a004b",
+    "nickname": "Raja",
+    "type": "user"
+   },
+   {
+    "display_name": "Maia Teegarden",
+    "uuid": "{56c5bc92-1809-4bcc-ab7c-7c95dbceac33}",
+    "account_id": "5ae907527b296356232e0d95",
+    "nickname": "maia",
+    "type": "user"
+   }
+  ],
+  "participants": [
+   {
+    "user": {
+     "display_name": "Raja Bellebon",
+     "uuid": "{a5214d08-12bb-40f3-b98e-6fcfd071a0fe}",
+     "account_id": "557058:b8ef8c49-c789-4d00-a432-41c7b91a004b",
+     "nickname": "Raja",
+     "type": "user"
+    },
+    "role": "REVIEWER"
+   },
+   {
+    "user": {
+     "display_name": "Luke Batchelor",
+     "uuid": "{62cc1a9a-9f43-4518-b604-9c044626bf10}",
+     "account_id": "557057:9512f4e4-3319-4d30-a78d-7d5f8ed243ae",
+     "nickname": "Luke",
+     "type": "user"
+    },
+    "role": "REVIEWER"
+   },
+   {
+    "user": {
+     "display_name": "Maia Teegarden",
+     "uuid": "{56c5bc92-1809-4bcc-ab7c-7c95dbceac33}",
+     "account_id": "5ae907527b296356232e0d95",
+     "nickname": "maia",
+     "type": "user"
+    },
+    "role": "REVIEWER"
+   },
+   {
+    "user": {
+     "display_name": "James Kyle",
+     "uuid": "{934baab9-f2ba-4688-8118-6ba08781b7cc}",
+     "account_id": "557058:53bd7aca-6821-4a97-94cd-4d880f720b71",
+     "nickname": "thejameskyle",
+     "type": "user"
+    },
+    "role": "REVIEWER"
+   },
+   {
+    "user": {
+     "display_name": "Chethana",
+     "uuid": "{3d7263e7-51e9-4b40-80ab-36c39badddda}",
+     "account_id": "557058:ffd3d35b-5342-4c5b-882b-dd2f18828914",
+     "nickname": "Chethana",
+     "type": "user"
+    },
+    "role": "PARTICIPANT"
+   },
+   {
+    "user": {
+     "display_name": "Stanislav Sysoev",
+     "uuid": "{795efb7f-3646-45d2-adf6-a162b9f52c54}",
+     "account_id": "557058:86cbafce-a3f7-41c4-b416-485b2959f3f3",
+     "nickname": "sysoev \ud83c\udfd3",
+     "type": "user"
+    },
+    "role": "REVIEWER"
+   }
+  ],
+  "source": {
+   "branch": {
+    "name": "vr/phase-1"
+   },
+   "commit": {
+    "hash": "ca71c35abb25"
+   },
+   "repository": {
+    "full_name": "atlassian/atlaskit-mk-2"
+   }
+  },
+  "destination": {
+   "branch": {
+    "name": "master"
+   },
+   "commit": {
+    "hash": "0029c60f8229"
+   },
+   "repository": {
+    "full_name": "atlassian/atlaskit-mk-2"
+   }
+  },
+  "links": {
+   "html": {
+    "href": "https://bitbucket.org/atlassian/atlaskit-mk-2/pull-requests/1896"
+   }
+  }
+ },
+ "commits": [],
+ "comments": [
+  {
+   "id": 65646982,
+   "created_on": "2018-05-30T07:09:16.619615+00:00",
+   "deleted": false,
+   "content": {
+    "raw": "@thejameskyle , @luke_batchelor , @imsysoev , Chethana and I finished the work to introduce VR in MK-@ repo as discussed in our meeting 2 weeks ago.\n\n\u200c\n\nAs it work:\n\n* it goes to prod examples and create baseline images\n* it goes to local examples, take a screenshot and compare with prod images.\n\n\u200c\n\nIt works locally and in CI in BB, it is currently available on a custom build `build:visual-regress"
+   },
+   "user": {
+    "display_name": "Raja Bellebon",
+    "uuid": "{a5214d08-12bb-40f3-b98e-6fcfd071a0fe}",
+    "account_id": "557058:b8ef8c49-c789-4d00-a432-41c7b91a004b",
+    "nickname": "Raja",
+    "type": "user"
+   }
+  },
+  {
+   "id": 65647522,
+   "created_on": "2018-05-30T07:13:10.085203+00:00",
+   "deleted": false,
+   "inline": {
+    "from": null,
+    "to": 1,
+    "path": "puppeteer.sh",
+    "start_from": null,
+    "start_to": null
+   },
+   "content": {
+    "raw": "This is required as per the issue [https://github.com/GoogleChrome/puppeteer/blob/master/docs/troubleshooting.md](https://github.com/GoogleChrome/puppeteer/blob/master/docs/troubleshooting.md) - There is an issue with Chromium lib in Linux\n\nA good improvement, would be to create a docker image with all we need inside and do the usual steps inside"
+   },
+   "user": {
+    "display_name": "Raja Bellebon",
+    "uuid": "{a5214d08-12bb-40f3-b98e-6fcfd071a0fe}",
+    "account_id": "557058:b8ef8c49-c789-4d00-a432-41c7b91a004b",
+    "nickname": "Raja",
+    "type": "user"
+   }
+  },
+  {
+   "id": 65888835,
+   "created_on": "2018-06-01T00:26:04.685463+00:00",
+   "deleted": false,
+   "inline": {
+    "from": null,
+    "to": 1,
+    "path": "build/visual-regression/example.js",
+    "start_from": null,
+    "start_to": null
+   },
+   "content": {
+    "raw": "Why are not exporting the function from webdriver?"
+   },
+   "user": {
+    "display_name": "Raja Bellebon",
+    "uuid": "{a5214d08-12bb-40f3-b98e-6fcfd071a0fe}",
+    "account_id": "557058:b8ef8c49-c789-4d00-a432-41c7b91a004b",
+    "nickname": "Raja",
+    "type": "user"
+   }
+  },
+  {
+   "id": 65890041,
+   "created_on": "2018-06-01T01:01:54.700182+00:00",
+   "deleted": false,
+   "inline": {
+    "from": null,
+    "to": null,
+    "path": "build/visual-regression/example.js",
+    "start_from": null,
+    "start_to": null
+   },
+   "parent": {
+    "id": 65888835,
+    "links": {
+     "self": {
+      "href": "https://api.bitbucket.org/2.0/repositories/atlassian/atlaskit-mk-2/pullrequests/1896/comments/65888835"
+     },
+     "html": {
+      "href": "https://bitbucket.org/atlassian/atlaskit-mk-2/pull-requests/1896/_/diff#comment-65888835"
+     }
+    }
+   },
+   "content": {
+    "raw": "at pkg levels we would have to use one dev dep instead of 2 if we import from webdriver-runner"
+   },
+   "user": {
+    "display_name": "Chethana",
+    "uuid": "{3d7263e7-51e9-4b40-80ab-36c39badddda}",
+    "account_id": "557058:ffd3d35b-5342-4c5b-882b-dd2f18828914",
+    "nickname": "Chethana",
+    "type": "user"
+   }
+  }
+ ]
+}

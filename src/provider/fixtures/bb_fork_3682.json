@@ -1,0 +1,148 @@
+{
+ "pr": {
+  "id": 3682,
+  "title": "Correctly handle when offsetPerLevel=0",
+  "description": "Correctly handle when offsetPerLevel=0",
+  "state": "OPEN",
+  "draft": false,
+  "created_on": "2018-11-04T04:34:32.380908+00:00",
+  "updated_on": "2018-11-04T21:50:25.382545+00:00",
+  "merge_commit": null,
+  "author": {
+   "display_name": "jesstelford",
+   "uuid": "{c2ae1c78-f488-4102-9746-19069413b5d5}",
+   "account_id": "557058:d89f19ea-809d-4b0c-bc41-3b06e308e721",
+   "nickname": "jesstelford",
+   "type": "user"
+  },
+  "reviewers": [],
+  "participants": [
+   {
+    "user": {
+     "display_name": "Raja Bellebon",
+     "uuid": "{a5214d08-12bb-40f3-b98e-6fcfd071a0fe}",
+     "account_id": "557058:b8ef8c49-c789-4d00-a432-41c7b91a004b",
+     "nickname": "Raja",
+     "type": "user"
+    },
+    "role": "PARTICIPANT"
+   },
+   {
+    "user": {
+     "display_name": "jesstelford",
+     "uuid": "{c2ae1c78-f488-4102-9746-19069413b5d5}",
+     "account_id": "557058:d89f19ea-809d-4b0c-bc41-3b06e308e721",
+     "nickname": "jesstelford",
+     "type": "user"
+    },
+    "role": "PARTICIPANT"
+   }
+  ],
+  "source": {
+   "branch": {
+    "name": "jesstelford/correctly-handle-when-offsetperlevel0-1541306044548"
+   },
+   "commit": {
+    "hash": "bd5884b0649b"
+   },
+   "repository": {
+    "full_name": "jesstelford/atlaskit-mk-2"
+   }
+  },
+  "destination": {
+   "branch": {
+    "name": "master"
+   },
+   "commit": {
+    "hash": "be4cdd0b1f95"
+   },
+   "repository": {
+    "full_name": "atlassian/atlaskit-mk-2"
+   }
+  },
+  "links": {
+   "html": {
+    "href": "https://bitbucket.org/atlassian/atlaskit-mk-2/pull-requests/3682"
+   }
+  }
+ },
+ "commits": [
+  {
+   "hash": "bd5884b0649b98604c74defc651ee3ee8f923fdc",
+   "date": "2018-11-04T04:34:28+00:00",
+   "message": "Correctly handle when offsetPerLevel=0",
+   "author": {
+    "raw": "jesstelford <hi+atlassian@jes.st>",
+    "user": {
+     "display_name": "jesstelford",
+     "uuid": "{c2ae1c78-f488-4102-9746-19069413b5d5}",
+     "account_id": "557058:d89f19ea-809d-4b0c-bc41-3b06e308e721",
+     "nickname": "jesstelford",
+     "type": "user"
+    }
+   }
+  }
+ ],
+ "comments": [
+  {
+   "id": 81261650,
+   "created_on": "2018-11-04T04:42:35.709891+00:00",
+   "deleted": false,
+   "content": {
+    "raw": "Without this check, `Tree.js` does a divide by zero [here](https://bitbucket.org/atlassian/atlaskit-mk-2/src/9b9a154443ba4dc03aab4cc07297c83205c4164f/packages/core/tree/src/components/Tree/Tree.js#lines-210), resulting in `NaN` getting passed through for the `level` value, eventually being returned to the `onDragEnd` function as `onDragEnd(.., { .., index: NaN })`"
+   },
+   "user": {
+    "display_name": "jesstelford",
+    "uuid": "{c2ae1c78-f488-4102-9746-19069413b5d5}",
+    "account_id": "557058:d89f19ea-809d-4b0c-bc41-3b06e308e721",
+    "nickname": "jesstelford",
+    "type": "user"
+   }
+  },
+  {
+   "id": 81261677,
+   "created_on": "2018-11-04T04:54:47.891037+00:00",
+   "deleted": false,
+   "content": {
+    "raw": "My usecase: I have a series of talks that need to be scheduled - the interaction here is to drag talks to the proper date they're being presented on. It doesn't make sense for them to ever change level, or for there to be padding injected by the `renderItem()` call.\n\n\u200c\n\n![](https://bitbucket.org/repo/rp79zeB/images/181807432-Screen%20Shot%202018-11-02%20at%206.25.22%20pm.png)\nThe workaround until "
+   },
+   "user": {
+    "display_name": "jesstelford",
+    "uuid": "{c2ae1c78-f488-4102-9746-19069413b5d5}",
+    "account_id": "557058:d89f19ea-809d-4b0c-bc41-3b06e308e721",
+    "nickname": "jesstelford",
+    "type": "user"
+   }
+  },
+  {
+   "id": 81272111,
+   "created_on": "2018-11-04T21:47:26.617869+00:00",
+   "deleted": false,
+   "content": {
+    "raw": "Hello\u00a0[@jesstelford](https://bitbucket.org/jesstelford), thanks for raising this PR. \n\nI guess that you review all our docs about contribution, docs and examples \\([https://atlaskit.atlassian.com/docs/getting-started](https://atlaskit.atlassian.com/docs/getting-started)\\).\n\nThe maintainers and reviewers will be\u00a0[@Balazs Nagy](https://bitbucket.org/balnagy83)\u00a0and\u00a0[@Alexander Reardon](https://bitbuc"
+   },
+   "user": {
+    "display_name": "Raja Bellebon",
+    "uuid": "{a5214d08-12bb-40f3-b98e-6fcfd071a0fe}",
+    "account_id": "557058:b8ef8c49-c789-4d00-a432-41c7b91a004b",
+    "nickname": "Raja",
+    "type": "user"
+   }
+  },
+  {
+   "id": 81272144,
+   "created_on": "2018-11-04T21:50:25.365628+00:00",
+   "deleted": false,
+   "content": {
+    "raw": "When this PR goes in we should be able to close this [https://bitbucket.org/atlassian/atlaskit-mk-2/issues/187/tree-allow-setting-isdragdisabled-on](https://bitbucket.org/atlassian/atlaskit-mk-2/issues/187/tree-allow-setting-isdragdisabled-on)"
+   },
+   "user": {
+    "display_name": "Raja Bellebon",
+    "uuid": "{a5214d08-12bb-40f3-b98e-6fcfd071a0fe}",
+    "account_id": "557058:b8ef8c49-c789-4d00-a432-41c7b91a004b",
+    "nickname": "Raja",
+    "type": "user"
+   }
+  }
+ ]
+}

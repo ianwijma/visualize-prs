@@ -1,0 +1,375 @@
+{
+ "pr": {
+  "id": 8024,
+  "title": "CHANGESET: sharp-pugs-deny. Change all the theme imports to use multi entry points",
+  "description": "",
+  "state": "OPEN",
+  "draft": false,
+  "created_on": "2019-12-31T01:46:03.911609+00:00",
+  "updated_on": "2020-01-03T10:54:43.870340+00:00",
+  "merge_commit": null,
+  "author": {
+   "display_name": "Marco",
+   "uuid": "{6cf2bbae-a4e8-44d4-8aae-79f64d14c859}",
+   "account_id": "557057:860315f5-afed-4c5c-9324-76623ffed63d",
+   "nickname": "Marco",
+   "type": "user"
+  },
+  "reviewers": [
+   {
+    "display_name": "Hannes Obweger",
+    "uuid": "{b5435314-af9a-48c1-bc87-45f349556f2b}",
+    "account_id": "557057:066e5b98-df16-4401-816c-1bb9197facfc",
+    "nickname": "hannes",
+    "type": "user"
+   },
+   {
+    "display_name": "Luke Batchelor",
+    "uuid": "{62cc1a9a-9f43-4518-b604-9c044626bf10}",
+    "account_id": "557057:9512f4e4-3319-4d30-a78d-7d5f8ed243ae",
+    "nickname": "Luke",
+    "type": "user"
+   }
+  ],
+  "participants": [
+   {
+    "user": {
+     "display_name": "Marco",
+     "uuid": "{6cf2bbae-a4e8-44d4-8aae-79f64d14c859}",
+     "account_id": "557057:860315f5-afed-4c5c-9324-76623ffed63d",
+     "nickname": "Marco",
+     "type": "user"
+    },
+    "role": "PARTICIPANT"
+   },
+   {
+    "user": {
+     "display_name": "Hannes Obweger",
+     "uuid": "{b5435314-af9a-48c1-bc87-45f349556f2b}",
+     "account_id": "557057:066e5b98-df16-4401-816c-1bb9197facfc",
+     "nickname": "hannes",
+     "type": "user"
+    },
+    "role": "REVIEWER"
+   },
+   {
+    "user": {
+     "display_name": "Nadia Makarevich",
+     "uuid": "{b1fd6f7a-3ef3-4ef5-8bc4-e8edd4b4e19b}",
+     "account_id": "557057:48061585-81e5-49e0-9bff-caffb94fa524",
+     "nickname": "Nadia Makarevich",
+     "type": "user"
+    },
+    "role": "PARTICIPANT"
+   },
+   {
+    "user": {
+     "display_name": "Luke Batchelor",
+     "uuid": "{62cc1a9a-9f43-4518-b604-9c044626bf10}",
+     "account_id": "557057:9512f4e4-3319-4d30-a78d-7d5f8ed243ae",
+     "nickname": "Luke",
+     "type": "user"
+    },
+    "role": "REVIEWER"
+   }
+  ],
+  "source": {
+   "branch": {
+    "name": "FixAllThemeImports"
+   },
+   "commit": {
+    "hash": "aa27dde752f0"
+   },
+   "repository": {
+    "full_name": "atlassian/atlaskit-mk-2"
+   }
+  },
+  "destination": {
+   "branch": {
+    "name": "develop"
+   },
+   "commit": {
+    "hash": "8f0b80632b1b"
+   },
+   "repository": {
+    "full_name": "atlassian/atlaskit-mk-2"
+   }
+  },
+  "links": {
+   "html": {
+    "href": "https://bitbucket.org/atlassian/atlaskit-mk-2/pull-requests/8024"
+   }
+  }
+ },
+ "commits": [
+  {
+   "hash": "aa27dde752f037af4a385846e25b3a09364289dd",
+   "date": "2019-12-31T03:04:41+00:00",
+   "message": "Partial revert of deprecation notice\n",
+   "author": {
+    "raw": "Marco De Jongh <mdejongh@atlassian.com>",
+    "user": {
+     "display_name": "Marco",
+     "uuid": "{6cf2bbae-a4e8-44d4-8aae-79f64d14c859}",
+     "account_id": "557057:860315f5-afed-4c5c-9324-76623ffed63d",
+     "nickname": "Marco",
+     "type": "user"
+    }
+   }
+  },
+  {
+   "hash": "ab112692ef5e9f5b626f2bf7f92ac55f990db8a3",
+   "date": "2019-12-31T02:52:39+00:00",
+   "message": "Manually fix some errors\n",
+   "author": {
+    "raw": "Marco De Jongh <mdejongh@atlassian.com>",
+    "user": {
+     "display_name": "Marco",
+     "uuid": "{6cf2bbae-a4e8-44d4-8aae-79f64d14c859}",
+     "account_id": "557057:860315f5-afed-4c5c-9324-76623ffed63d",
+     "nickname": "Marco",
+     "type": "user"
+    }
+   }
+  },
+  {
+   "hash": "142cdc954de6d6fe27f628b70664a03bf737355d",
+   "date": "2019-12-31T02:52:11+00:00",
+   "message": "CHANGESET: wicked-jeans-wonder. Added deprecation notice to src/index in theme\n",
+   "author": {
+    "raw": "Marco De Jongh <mdejongh@atlassian.com>",
+    "user": {
+     "display_name": "Marco",
+     "uuid": "{6cf2bbae-a4e8-44d4-8aae-79f64d14c859}",
+     "account_id": "557057:860315f5-afed-4c5c-9324-76623ffed63d",
+     "nickname": "Marco",
+     "type": "user"
+    }
+   }
+  },
+  {
+   "hash": "1eb85dcc2c11f0f1f73cadd3eed0e3663a946fc6",
+   "date": "2019-12-31T02:08:00+00:00",
+   "message": "CHANGESET: shy-walls-watch. Update all the theme imports to not use the index import anymore\n",
+   "author": {
+    "raw": "Marco De Jongh <mdejongh@atlassian.com>",
+    "user": {
+     "display_name": "Marco",
+     "uuid": "{6cf2bbae-a4e8-44d4-8aae-79f64d14c859}",
+     "account_id": "557057:860315f5-afed-4c5c-9324-76623ffed63d",
+     "nickname": "Marco",
+     "type": "user"
+    }
+   }
+  },
+  {
+   "hash": "a5a20892252d8b4973cd86f2da352f14feefc59c",
+   "date": "2019-12-31T02:06:33+00:00",
+   "message": "Add types import support to codeshift\n",
+   "author": {
+    "raw": "Marco De Jongh <mdejongh@atlassian.com>",
+    "user": {
+     "display_name": "Marco",
+     "uuid": "{6cf2bbae-a4e8-44d4-8aae-79f64d14c859}",
+     "account_id": "557057:860315f5-afed-4c5c-9324-76623ffed63d",
+     "nickname": "Marco",
+     "type": "user"
+    }
+   }
+  }
+ ],
+ "comments": [
+  {
+   "id": 130172066,
+   "created_on": "2019-12-31T01:48:02.700947+00:00",
+   "deleted": false,
+   "inline": {
+    "from": null,
+    "to": 7,
+    "path": "packages/editor/editor-common/src/styles/consts.ts",
+    "start_from": null,
+    "start_to": null
+   },
+   "content": {
+    "raw": "Btw this is a legitimate import \\* imo, I\u2019ve made the codemod use \\* imports whenever there are more than 6 imports from a particular entry point. Without this you end up having a 20\\+ line import statement."
+   },
+   "user": {
+    "display_name": "Marco",
+    "uuid": "{6cf2bbae-a4e8-44d4-8aae-79f64d14c859}",
+    "account_id": "557057:860315f5-afed-4c5c-9324-76623ffed63d",
+    "nickname": "Marco",
+    "type": "user"
+   }
+  },
+  {
+   "id": 130172079,
+   "created_on": "2019-12-31T01:49:38.769264+00:00",
+   "deleted": false,
+   "inline": {
+    "from": 3,
+    "to": null,
+    "path": "packages/editor/editor-core/src/styles/index.ts",
+    "start_from": null,
+    "start_to": null
+   },
+   "content": {
+    "raw": "lol\u2026 Okay maybe we should allow more than 6 imports from the same entry before we use \\*"
+   },
+   "user": {
+    "display_name": "Marco",
+    "uuid": "{6cf2bbae-a4e8-44d4-8aae-79f64d14c859}",
+    "account_id": "557057:860315f5-afed-4c5c-9324-76623ffed63d",
+    "nickname": "Marco",
+    "type": "user"
+   }
+  },
+  {
+   "id": 130172102,
+   "created_on": "2019-12-31T01:51:04.747009+00:00",
+   "deleted": false,
+   "inline": {
+    "from": null,
+    "to": 2,
+    "path": "packages/core/avatar/src/styled/utils.ts",
+    "start_from": null,
+    "start_to": null
+   },
+   "content": {
+    "raw": "This will break, so I guess we do need to do some work on the codemod. ThemedValue didn\u2019t exist when the codemod was written"
+   },
+   "user": {
+    "display_name": "Marco",
+    "uuid": "{6cf2bbae-a4e8-44d4-8aae-79f64d14c859}",
+    "account_id": "557057:860315f5-afed-4c5c-9324-76623ffed63d",
+    "nickname": "Marco",
+    "type": "user"
+   }
+  },
+  {
+   "id": 130193587,
+   "created_on": "2019-12-31T11:05:41.359184+00:00",
+   "deleted": false,
+   "inline": {
+    "from": null,
+    "to": 7,
+    "path": "packages/editor/editor-common/src/styles/consts.ts",
+    "start_from": null,
+    "start_to": null
+   },
+   "parent": {
+    "id": 130172066,
+    "links": {
+     "self": {
+      "href": "https://api.bitbucket.org/2.0/repositories/atlassian/atlaskit-mk-2/pullrequests/8024/comments/130172066"
+     },
+     "html": {
+      "href": "https://bitbucket.org/atlassian/atlaskit-mk-2/pull-requests/8024/_/diff#comment-130172066"
+     }
+    }
+   },
+   "content": {
+    "raw": "but why would \n\n```\nconst {\n   B100,\n   B300,\n   B400,\n   B50,\n   B75,\n   N0,\n   N20,\n   N40,\n   N50,\n   N100,\n   N500,\n   N700,\n   N900,\n   R300,\n   R400,\n   R50,\n   R75,\n   DN50,\n   DN70,\n } = colors;\n```\n\nbe better than\n\n```\nimport {\n   B100,\n   B300,\n   B400,\n   B50,\n   B75,\n   N0,\n   N20,\n   N40,\n   N50,\n   N100,\n   N500,\n   N700,\n   N900,\n   R300,\n   R400,\n   R50,\n   R75,\n   DN50,\n   DN70,\n "
+   },
+   "user": {
+    "display_name": "Hannes Obweger",
+    "uuid": "{b5435314-af9a-48c1-bc87-45f349556f2b}",
+    "account_id": "557057:066e5b98-df16-4401-816c-1bb9197facfc",
+    "nickname": "hannes",
+    "type": "user"
+   }
+  },
+  {
+   "id": 130193734,
+   "created_on": "2019-12-31T11:08:19.585626+00:00",
+   "deleted": false,
+   "content": {
+    "raw": "Awesome stuff @{557057:860315f5-afed-4c5c-9324-76623ffed63d} :heart:\n\nJust to clarify: Is `import { N30, N100 } from '@atlaskit/theme/colors';` the suggested way to consume from theme? I always thought it was `import { colors } from '@atlaskit/theme';`. If it\u2019s the former, we should arguably change this in Jira \\(and all other consumers, really\\), too? @{557057:48061585-81e5-49e0-9bff-caffb94fa524"
+   },
+   "user": {
+    "display_name": "Hannes Obweger",
+    "uuid": "{b5435314-af9a-48c1-bc87-45f349556f2b}",
+    "account_id": "557057:066e5b98-df16-4401-816c-1bb9197facfc",
+    "nickname": "hannes",
+    "type": "user"
+   }
+  },
+  {
+   "id": 130213219,
+   "created_on": "2019-12-31T17:15:55.492166+00:00",
+   "deleted": false,
+   "parent": {
+    "id": 130193734,
+    "links": {
+     "self": {
+      "href": "https://api.bitbucket.org/2.0/repositories/atlassian/atlaskit-mk-2/pullrequests/8024/comments/130193734"
+     },
+     "html": {
+      "href": "https://bitbucket.org/atlassian/atlaskit-mk-2/pull-requests/8024/_/diff#comment-130193734"
+     }
+    }
+   },
+   "content": {
+    "raw": "I assume it became only possible with the introduction or multy-entries, which is relatively recent. I raised an issue in JFP backlog for JFP rotation to look into it: [https://jdog.jira-dev.com/browse/JFP-2644](https://jdog.jira-dev.com/browse/JFP-2644), maybe they \\(or someone else who wants to\\) will pick it up."
+   },
+   "user": {
+    "display_name": "Nadia Makarevich",
+    "uuid": "{b1fd6f7a-3ef3-4ef5-8bc4-e8edd4b4e19b}",
+    "account_id": "557057:48061585-81e5-49e0-9bff-caffb94fa524",
+    "nickname": "Nadia Makarevich",
+    "type": "user"
+   }
+  },
+  {
+   "id": 130213616,
+   "created_on": "2019-12-31T17:25:56.338834+00:00",
+   "deleted": false,
+   "parent": {
+    "id": 130213219,
+    "links": {
+     "self": {
+      "href": "https://api.bitbucket.org/2.0/repositories/atlassian/atlaskit-mk-2/pullrequests/8024/comments/130213219"
+     },
+     "html": {
+      "href": "https://bitbucket.org/atlassian/atlaskit-mk-2/pull-requests/8024/_/diff#comment-130213219"
+     }
+    }
+   },
+   "content": {
+    "raw": "Good! After all we would carve off some kilobytes \\(see above\\)."
+   },
+   "user": {
+    "display_name": "Hannes Obweger",
+    "uuid": "{b5435314-af9a-48c1-bc87-45f349556f2b}",
+    "account_id": "557057:066e5b98-df16-4401-816c-1bb9197facfc",
+    "nickname": "hannes",
+    "type": "user"
+   }
+  },
+  {
+   "id": 130347841,
+   "created_on": "2020-01-03T01:16:09.413387+00:00",
+   "deleted": false,
+   "parent": {
+    "id": 130213616,
+    "links": {
+     "self": {
+      "href": "https://api.bitbucket.org/2.0/repositories/atlassian/atlaskit-mk-2/pullrequests/8024/comments/130213616"
+     },
+     "html": {
+      "href": "https://bitbucket.org/atlassian/atlaskit-mk-2/pull-requests/8024/_/diff#comment-130213616"
+     }
+    }
+   },
+   "content": {
+    "raw": "Correct we\u2019re trying to get rid of `import { colors } from '@atlaskit/theme'` with the multi entry point. Jira should be able to run the codemod I\u2019ve used for this PR after I figure out why the tests are broken"
+   },
+   "user": {
+    "display_name": "Marco",
+    "uuid": "{6cf2bbae-a4e8-44d4-8aae-79f64d14c859}",
+    "account_id": "557057:860315f5-afed-4c5c-9324-76623ffed63d",
+    "nickname": "Marco",
+    "type": "user"
+   }
+  }
+ ]
+}

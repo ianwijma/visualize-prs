@@ -98,6 +98,8 @@ struct Cur {
     rename_from: Option<String>,
     rename_to: Option<String>,
     binary: bool,
+    /// Bitbucket left the file out of its diff (`File excluded by pattern "..."`).
+    excluded: bool,
     hunks: Vec<Hunk>,
 }
 
@@ -113,6 +115,7 @@ impl Cur {
             rename_from: None,
             rename_to: None,
             binary: false,
+            excluded: false,
             hunks: Vec::new(),
         }
     }
@@ -166,14 +169,18 @@ impl Cur {
             deletions,
             binary: self.binary,
             hunks: self.hunks,
-            truncated: false,
+            truncated: self.excluded,
             analysis: None,
             noise_ratio: 0.0,
             hint: String::new(),
             untested: false,
+            note: if self.excluded { EXCLUDED_NOTE.into() } else { String::new() },
         })
     }
 }
+
+/// Note on a file Bitbucket left out of its diff.
+pub const EXCLUDED_NOTE: &str = "excluded from Bitbucket's diff";
 
 fn parse_range(s: &str) -> Option<(u32, u32)> {
     let s = s.trim_start_matches(['-', '+']);
@@ -267,7 +274,9 @@ pub fn parse_unified(text: &str) -> Vec<FileDiff> {
             continue;
         }
 
-        if line.starts_with("new file mode") {
+        if c.hunks.is_empty() && line.starts_with("File excluded by pattern") {
+            c.excluded = true;
+        } else if line.starts_with("new file mode") {
             c.status = FileStatus::Added;
         } else if line.starts_with("deleted file mode") {
             c.status = FileStatus::Deleted;
@@ -556,5 +565,22 @@ diff --git a/f b/f
         let l = &parse_unified(t)[0].hunks[0].lines;
         assert_eq!(l.len(), 3);
         assert_eq!(l[0].text, "ctx\r");
+    }
+
+    #[test]
+    fn bitbucket_excluded_files_are_truncated_with_a_note_not_modified_plus_zero() {
+        // real Bitbucket output: `File excluded by pattern "*.lock"` right after the diff --git line
+        let files = parse_unified(include_str!("provider/fixtures/bb_diff_excluded.txt"));
+        assert_eq!(files.len(), 3);
+        let lock = files.iter().find(|f| f.path == "yarn.lock").unwrap();
+        assert!(lock.truncated && lock.hunks.is_empty() && lock.note == "excluded from Bitbucket's diff", "{lock:?}");
+        assert_eq!((lock.additions, lock.deletions), (0, 0));
+        for f in files.iter().filter(|f| f.path != "yarn.lock") {
+            assert!(!f.truncated && f.note.is_empty() && !f.hunks.is_empty(), "{}", f.path);
+        }
+        // a line that merely looks like it, inside a hunk, is content
+        let d = "diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1,1 +1,1 @@\n-File excluded by pattern \"a\"\n+ok\n";
+        let f = &parse_unified(d)[0];
+        assert!(!f.truncated && f.deletions == 1);
     }
 }

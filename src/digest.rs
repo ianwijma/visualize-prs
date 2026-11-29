@@ -567,10 +567,26 @@ fn warnings(st: &State) -> Vec<String> {
     if let Some(e) = &st.error {
         w.push(clip(e, 400));
     }
+    if let Some(rc) = st.review_context.as_ref().filter(|rc| rc.failed > 0) {
+        w.push(format!(
+            "reviewer file context incomplete: {} of {} head file(s) could not be fetched ({}); reviewers saw the diff without those files",
+            rc.failed,
+            rc.failed + rc.fetched,
+            clip(&rc.reason, 160)
+        ));
+    }
+    // Files the host left out of its diff share one note each (a lock file or two is normal).
+    let mut noted: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
     for f in &st.files {
-        if f.truncated {
+        if f.truncated && !f.note.is_empty() {
+            noted.entry(f.note.as_str()).or_default().push(f.path.as_str());
+        } else if f.truncated {
             w.push(format!("diff of `{}` was truncated by the host", f.path));
         }
+    }
+    for (note, paths) in noted {
+        let shown: Vec<String> = paths.iter().take(3).map(|p| format!("`{p}`")).collect();
+        w.push(format!("{} file(s) {note}: {}{}", paths.len(), shown.join(", "), if paths.len() > 3 { ", ..." } else { "" }));
     }
     w.truncate(10);
     w
@@ -881,6 +897,12 @@ fn only_diffs(p: &Path) -> bool {
 /// Without the marker, `dir` must be new/empty, hold only earlier vpr output (digest.md/json plus `files/` and `full/`
 /// containing only `.diff` files), and not be a git checkout root. Nothing is deleted before this succeeds.
 pub fn prepare_out(dir: &Path) -> Result<(), OutError> {
+    check_out(dir)?;
+    init_out(dir)
+}
+
+/// The validation half of [`prepare_out`]: touches nothing. Run it before the (paid) analysis.
+pub fn check_out(dir: &Path) -> Result<(), OutError> {
     // A symlinked marker (or digest file) could point anywhere: it neither counts as ownership nor gets written through.
     for name in [MARKER, "digest.md", "digest.json"] {
         if is_symlink(&dir.join(name)) {
@@ -918,6 +940,12 @@ pub fn prepare_out(dir: &Path) -> Result<(), OutError> {
             )));
         }
     }
+    Ok(())
+}
+
+/// Create `dir`, clear the previous output and write the marker. Only after the analysis succeeded, so a failed
+/// run leaves no empty `files/` and `full/` behind.
+pub fn init_out(dir: &Path) -> Result<(), OutError> {
     std::fs::create_dir_all(dir)?;
     for sub in ["files", "full", "context"] {
         reset_dir(&dir.join(sub))?;
@@ -1009,6 +1037,7 @@ mod tests {
             }),
             noise_ratio: 0.0,
             untested: false,
+            note: String::new(),
             hint: String::new(),
         }
     }
@@ -1358,5 +1387,31 @@ mod tests {
         let _ = std::fs::remove_dir_all(&victim);
         let _ = std::fs::remove_dir_all(&d);
         let _ = std::fs::remove_dir_all(&d2);
+    }
+
+    #[test]
+    fn warnings_cover_failed_context_and_excluded_files() {
+        let mut st = State { review_context: Some(ReviewContext { fetched: 2, failed: 38, reason: "Bitbucket returned 404".into() }), ..State::default() };
+        let mut lock = file("yarn.lock", "low", 0, 0);
+        lock.truncated = true;
+        lock.note = "excluded from Bitbucket's diff".into();
+        st.files = vec![lock];
+        let w = warnings(&st);
+        assert!(w[0].contains("38 of 40") && w[0].contains("Bitbucket returned 404"), "{w:?}");
+        assert!(w[1].contains("1 file(s) excluded from Bitbucket's diff") && w[1].contains("yarn.lock"), "{w:?}");
+        assert!(json(&st)["warnings"].as_array().unwrap().len() == 2);
+        assert!(markdown(&st, false).contains("38 of 40"));
+        st.review_context = Some(ReviewContext { fetched: 5, failed: 0, reason: String::new() });
+        assert_eq!(warnings(&st).len(), 1);
+    }
+
+    #[test]
+    fn a_failed_run_leaves_no_output_directory_behind() {
+        let t = tempfile::tempdir().unwrap();
+        let out = t.path().join("o");
+        check_out(&out).unwrap();
+        assert!(!out.exists(), "validation alone creates nothing");
+        init_out(&out).unwrap();
+        assert!(out.join("files").is_dir() && out.join("full").is_dir() && out.join(MARKER).is_file());
     }
 }

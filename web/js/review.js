@@ -4,7 +4,7 @@ import { $, md, mdi, toast } from './dom.js';
 import { dvFiles, flashLine, openDiff } from './nav.js';
 import { saveFEdit } from './notes.js';
 import { S, agAvail, agLabel, agMark, agStatus, bump, cardsOf, isBb, isDis, model, noteOf, notesNow, openCards, ui } from './state.js';
-import { SEV, agName, basename, costRange, esc, fmtDur, fmtN, ic, ixPair, lineRef, lineText, num, sugBlockFor } from './util.js';
+import { SEV, agName, basename, costRange, esc, fmtDur, fmtN, ic, ixPair, lineRef, lineText, num, reviewContextNote, sugBlockFor } from './util.js';
 
 export function selAgents() {
   if (!ui.rvSel) ui.rvSel = new Set(S.review_agents.filter((a) => a.available !== false).map((a) => a.id));
@@ -169,7 +169,8 @@ export function reviewSection(m) {
     body += `<div class="fsum">${cards.length} finding${cards.length === 1 ? '' : 's'}${multi ? ` from ${withRes.length} agents · ${nAg} agreed${nSp ? ` · ${nSp} same spot` : ''}` : ''}${nDis ? ` · ${nDis} dismissed` : ''}${f !== 'all' ? ` · showing ${shown.length}` : ''}</div>`;
     body += shown.length ? `<div class="flist">${shown.map((c) => findingHtml(c, 'list')).join('')}</div>` : `<p class="lead">${cards.length ? 'No findings match this filter.' : 'No findings.'}</p>`;
   }
-  return `<div class="review"><div class="rh">AI review${priv}</div><div class="rb">${body}</div></div>`;
+  const cn = reviewContextNote(S.review_context);
+  return `<div class="review"><div class="rh">AI review${priv}</div><div class="rb">${cn ? `<p class="lead ctxnote" style="margin:0 0 var(--sp-3);font-size:12px;opacity:.8">${esc(cn)}</p>` : ''}${body}</div></div>`;
 }
 // mini diff for a suggestion: the current new-side lines (from the file's hunks) against the replacement
 export function sugDiffHtml(c) {

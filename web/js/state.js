@@ -257,5 +257,5 @@ export const nextNoteSeq = () => noteSeq++;
 export function linkCtx(base) {
   if (!S || !S.pr) return null;
   const pr = S.pr;
-  return { base: base || '', has: (p) => (S.files || []).some((f) => f.path === p), blob: (p) => blobUrl(pr.url, pr.provider, pr.head_sha, p) };
+  return { base: base || '', has: (p) => (S.files || []).some((f) => f.path === p), blob: (p) => blobUrl(pr.url, pr.provider, pr.head_sha, p, pr.head_repo) };
 }

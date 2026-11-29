@@ -119,7 +119,7 @@ All state is in memory (`Arc<RwLock<AppState>>`). The frontend is embedded in th
   (`stage` as in State; `review_status` is `idle|running|done|error`; `title` falls back to `owner/repo#n` before the
   PR is fetched; `files` is the changed-file count once fetched, else 0). The same array is returned as
   `session` in `GET /api/inbox`.
-- `GET /api/inbox` → `{ "authored": [InboxPr], "review_requested": [InboxPr], "session": [SessionPr], "errors": [string] }` where
+- `GET /api/inbox` → `{ "authored": [InboxPr], "review_requested": [InboxPr], "session": [SessionPr], "errors": [string], "hints": [string] }` (`hints` are neutral one-line notes, not errors: when a Bitbucket PR is in the session or was opened in this run and no Bitbucket credentials are set, `"Bitbucket inbox: set BITBUCKET_EMAIL, BITBUCKET_API_TOKEN, BITBUCKET_WORKSPACE"`) where
   `InboxPr = { provider, url, repo, number, title, author, draft, updated_at, additions?, deletions?, changed_files? }`
   (the size fields are omitted when unknown, always for Bitbucket).
   GitHub: one `gh api graphql` search per list (`is:pr is:open author:@me` and `is:pr is:open review-requested:@me`,
@@ -448,3 +448,46 @@ vpr digest <url> [--out DIR] [--format md|json] [--review] [--reviewers claude,c
 - `vpr digest --out DIR` writes a `.vpr-digest` marker and only clears `files/`, `full/`, `context/` when it exists
   (or the directory holds only earlier vpr output); other non-empty dirs and git checkout roots are refused (exit 2) before
   the analysis starts. `DIR/context/<path>` holds the head files. The digest header carries the full head SHA.
+
+## Bitbucket Cloud: forks, rate limits, missing diffs (round 11)
+
+Contract additions (all additive):
+
+- `pr.head_repo`: `"workspace/repo"` (GitHub: `"owner/repo"`) of the repository that holds the head commit; for a fork PR
+  it is the fork (Bitbucket `source.repository.full_name`; GitHub `headRepositoryOwner.login/headRepository.name`).
+  Omitted when unknown. Head-side requests (`/src/{sha}/{path}` for the file view and review context, `/commit/{sha}` and
+  `/diff/{sha}` for the commit view, the sha expansion) go to `head_repo`; base-side data stays with the destination repository.
+  The UI builds head-side blob links and notes permalinks from `head_repo`, base-side ones from the PR's repository.
+  Notes permalinks on Bitbucket: `https://bitbucket.org/{head_repo}/src/{sha}/{path}#lines-A:B` (`#lines-A` for one line).
+- `files[].note`: why a file has no hunks, omitted when empty. Bitbucket leaves files out of `/diff` with a line
+  `File excluded by pattern "*.lock"` right after the `diff --git` line; such a file is `truncated: true`,
+  `+0 -0`, `note: "excluded from Bitbucket's diff"`. A `null` `lines_added/lines_removed` in the diffstat is unknown (truncated, note), not zero.
+- `state.review_context`: `null` until a review (or `digest --out`) fetched the head files, then
+  `{ "fetched": n, "failed": n, "reason": "first failure" }`. When `failed > 0` the review panel shows a small note and
+  `digest.json` `warnings` / `digest.md` carry "reviewer file context incomplete: ...".
+- `inbox.hints` (see above).
+
+Unauthenticated Bitbucket: public repositories work without credentials, but Bitbucket allows roughly one API request
+a minute after a small burst (HTTP 429, no `Retry-After`). With `!has_credentials()`:
+
+- One open makes exactly four requests, one at a time: PR, `/diff`, `/commits?pagelen=100`, `/comments?pagelen=100`
+  (`bitbucket::plan_calls` is the pure rule; the tests assert it and count the requests of a fake transport). `/diffstat`
+  only when `/diff` timed out or is too large; no `/commit/{hash}` calls: the full head sha is taken from the commits list
+  (`commits[0].hash`, 40 characters; this holds with credentials too), the base sha stays abbreviated. With credentials
+  the base sha is resolved best-effort via `/commit/{hash}` in the destination repository, and the head sha too when the commit list is missing.
+- The PR and `/diff` calls are retried once: after 65 s on a 429 (progress message `Bitbucket rate limit, retrying in 65s`),
+  after 3 s on a 5xx. A 429/5xx that persists is an error (stage `error`, retryable by opening again), never a diff-less
+  analysis; the 429 message says "unauthenticated Bitbucket is limited to about one request a minute; set BITBUCKET_EMAIL + BITBUCKET_API_TOKEN".
+  The diffstat replaces the diff only for diff-too-large / timeout (HTTP 555/413, curl timeout); then `state.error` and the
+  digest warnings say that only the file list is shown. Comments or commits failing become a warning too.
+- Review context: one file at a time, at most 5 files, and the rest is skipped after a rate-limit error. The new-commit watcher polls every >= 10 minutes (override only upwards).
+- `VPR_DEBUG=1` logs one stderr line per Bitbucket request (`vpr: [bb] GET url -> status`).
+
+Other Bitbucket mappings: the merge commit of a merged PR (`merge_commit.hash`) is dropped from `commits_list`;
+`@{account_id}` mentions in the description and comments become `@Display Name` (from author, reviewers, participants and
+comment users; `@user` when unknown); inline comments without line numbers (`inline.to` and `from` both null) are
+file-level threads (`side: "RIGHT"`, `line: null`); a non-OPEN PR whose `/diff` returns 404 (deleted source branch) opens with
+metadata and comments, no files and the warning "source branch deleted, diff unavailable"; 404 errors include Bitbucket's message and,
+without credentials, say "private or nonexistent; set BITBUCKET_EMAIL + BITBUCKET_API_TOKEN for private repositories".
+URL forms accepted everywhere: `https://bitbucket.org/<ws>/<repo>/pull-requests/<n>`, the singular `pull-request`, and
+scheme-less `bitbucket.org/...` / `github.com/...`. `vpr digest --out DIR` creates `files/` and `full/` only after the analysis succeeded.
