@@ -147,6 +147,70 @@
     "line": 6,
     "created_at": "2026-11-27T18:00:00Z"
    }
+  ],
+  "threads": [
+   {
+    "path": "src/auth/token-store.ts",
+    "line": 15,
+    "resolved": false,
+    "outdated": false,
+    "comments": [
+     {
+      "author": "bob",
+      "body": "Should this key be namespaced per tenant? `sess:` alone will collide.",
+      "created_at": "2026-11-24T12:00:00Z"
+     },
+     {
+      "author": "alice",
+      "body": "Good point, will add a prefix.",
+      "created_at": "2026-11-24T13:10:00Z"
+     }
+    ]
+   },
+   {
+    "path": "src/auth/session.ts",
+    "line": 22,
+    "resolved": true,
+    "outdated": false,
+    "comments": [
+     {
+      "author": "carol",
+      "body": "nit: extract the refresh window into a constant.",
+      "created_at": "2026-11-23T08:00:00Z"
+     },
+     {
+      "author": "alice",
+      "body": "Done.",
+      "created_at": "2026-11-23T09:00:00Z"
+     }
+    ]
+   },
+   {
+    "path": "src/api/login.ts",
+    "line": 14,
+    "resolved": false,
+    "outdated": false,
+    "comments": [
+     {
+      "author": "bob",
+      "body": "`return_to` is not validated, open redirect?",
+      "created_at": "2026-11-24T14:00:00Z"
+     }
+    ]
+   },
+   {
+    "path": "src/auth/pkce.ts",
+    "line": null,
+    "resolved": true,
+    "outdated": true,
+    "comments": [
+     {
+      "author": "carol",
+      "body": "Use crypto.randomBytes here.",
+      "created_at": "2026-11-22T08:00:00Z"
+     }
+    ]
+   }
   ]
  },
  "files": [
@@ -494,7 +558,11 @@
        "new": 62,
        "text": "}"
       }
-     ]
+     ],
+     "noise": {
+      "kind": "rename",
+      "detail": "Session \u2192 AuthSession \u00d73"
+     }
     }
    ],
    "truncated": false,
@@ -509,7 +577,8 @@
      "loadSession refreshes on expiry",
      "clearSession sets hardened cookie"
     ]
-   }
+   },
+   "noise_ratio": 0.15
   },
   {
    "path": "src/auth/token-store.ts",
@@ -649,7 +718,8 @@
      "Plain JSON tokens",
      "14 day TTL"
     ]
-   }
+   },
+   "untested": true
   },
   {
    "path": "src/middleware/requireAuth.ts",
@@ -919,7 +989,11 @@
        "new": 12,
        "text": "}"
       }
-     ]
+     ],
+     "noise": {
+      "kind": "rename",
+      "detail": "hashPassword \u2192 hashSecret \u00d77"
+     }
     }
    ],
    "truncated": false,
@@ -933,7 +1007,9 @@
      "sha -> sha256",
      "safeEqual added"
     ]
-   }
+   },
+   "noise_ratio": 0.9,
+   "untested": true
   },
   {
    "path": "src/api/login.ts",
@@ -1267,7 +1343,8 @@
     "key_changes": [
      "Deletes token store entry"
     ]
-   }
+   },
+   "untested": true
   },
   {
    "path": "src/api/refresh.ts",
@@ -1339,7 +1416,8 @@
     "key_changes": [
      "GET /api/refresh"
     ]
-   }
+   },
+   "untested": true
   },
   {
    "path": "src/api/index.ts",
@@ -1434,7 +1512,11 @@
        "new": 17,
        "text": "};"
       }
-     ]
+     ],
+     "noise": {
+      "kind": "moved",
+      "detail": "moved from src/legacy/oldAuth.ts:1"
+     }
     }
    ],
    "truncated": false,
@@ -1447,7 +1529,8 @@
     "key_changes": [
      "4 new routes"
     ]
-   }
+   },
+   "noise_ratio": 0.6
   },
   {
    "path": "src/ui/LoginButton.tsx",
@@ -1951,7 +2034,11 @@
        "new": 11,
        "text": ".login-btn:disabled { opacity: .5; }"
       }
-     ]
+     ],
+     "noise": {
+      "kind": "whitespace",
+      "detail": "indentation only"
+     }
     }
    ],
    "truncated": false,
@@ -1962,7 +2049,8 @@
     "risk": "low",
     "risk_reason": "CSS only.",
     "key_changes": []
-   }
+   },
+   "noise_ratio": 1.0
   },
   {
    "path": "tests/auth/pkce.test.ts",
@@ -2961,6 +3049,14 @@
      "src/middleware/requireAuth.ts",
      "src/legacy/oldAuth.ts",
      "src/util/crypto.ts"
+    ],
+    "file_order": [
+     "src/auth/pkce.ts",
+     "src/auth/token-store.ts",
+     "src/auth/session.ts",
+     "src/util/crypto.ts",
+     "src/middleware/requireAuth.ts",
+     "src/legacy/oldAuth.ts"
     ]
    },
    {
@@ -2973,6 +3069,13 @@
      "src/api/logout.ts",
      "src/api/refresh.ts",
      "src/api/index.ts"
+    ],
+    "file_order": [
+     "src/api/index.ts",
+     "src/api/login.ts",
+     "src/api/callback.ts",
+     "src/api/logout.ts",
+     "src/api/refresh.ts"
     ]
    },
    {
@@ -3265,5 +3368,92 @@
   "latest_head_sha": "f60718293a4b5c6d7e8f90123456789012345678",
   "new_commits": [],
   "checked_at": "2026-11-29T10:00:00Z"
+ },
+ "patterns": [
+  {
+   "id": "p1",
+   "label": "Wrap handler in withSession() and return the shared JSON error shape",
+   "files": [
+    "src/api/logout.ts",
+    "src/api/refresh.ts",
+    "src/api/login.ts"
+   ],
+   "exemplar": "src/api/logout.ts",
+   "outliers": [
+    "src/api/login.ts"
+   ]
+  },
+  {
+   "id": "p2",
+   "label": "Test file starts with the shared auth fixtures import",
+   "files": [
+    "tests/auth/pkce.test.ts",
+    "tests/auth/session.test.ts",
+    "tests/api/callback.test.ts"
+   ],
+   "exemplar": "tests/auth/pkce.test.ts",
+   "outliers": []
+  }
+ ],
+ "description_check": {
+  "claims": [
+   {
+    "text": "OAuth2 PKCE login",
+    "status": "implemented",
+    "evidence": [
+     "src/auth/pkce.ts",
+     "src/api/login.ts"
+    ]
+   },
+   {
+    "text": "/api/login, /api/callback, /api/logout, /api/refresh",
+    "status": "implemented",
+    "evidence": [
+     "src/api/login.ts",
+     "src/api/callback.ts",
+     "src/api/logout.ts",
+     "src/api/refresh.ts"
+    ]
+   },
+   {
+    "text": "Replaces the legacy auth",
+    "status": "partial",
+    "evidence": [
+     "src/legacy/oldAuth.ts",
+     "src/middleware/requireAuth.ts"
+    ]
+   },
+   {
+    "text": "e2e tests using a mock IdP",
+    "status": "not_found",
+    "evidence": [
+     "tests/e2e/login.spec.ts"
+    ]
+   }
+  ],
+  "unmentioned": [
+   {
+    "summary": "CI workflow gains a Redis service container",
+    "paths": [
+     ".github/workflows/ci.yml"
+    ]
+   }
+  ]
+ },
+ "since_review": {
+  "commit": "b2c3d4e5f60718293a4b5c6d7e8f901234567890",
+  "reviewed_at": "2026-11-25T10:00:00Z",
+  "commits": [
+   "c3d4e5f",
+   "d4e5f60",
+   "e5f6071"
+  ],
+  "files": [
+   "src/auth/session.ts",
+   "src/auth/token-store.ts",
+   "src/api/callback.ts",
+   "src/ui/SessionProvider.tsx",
+   ".github/workflows/ci.yml"
+  ]
  }
 }

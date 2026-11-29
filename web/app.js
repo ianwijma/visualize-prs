@@ -90,6 +90,8 @@ function resetUi() {
     sel: { type: 'pr' }, tab: 'overview', focus: null, diff: null, search: '', commit: null,
     collapseDefault: null, override: new Map(), dismissed: new Set(), review_pending: false,
     drawer: false, panelTop: true, diffLimit: 3000, watchDismissed: null, searchIdx: 0, viewed: new Set(), // viewed: in memory only, by design (no storage)
+    sinceMode: false, explain: new Map(), noiseOpen: new Set(), openThreads: new Set(), folds: new Set(), noteEdit: null, pop: null, patOpen: false,
+    ask: { open: false, items: [], drawer: true },
   });
   const s = $('search'); if (s) s.value = '';
 }
@@ -99,9 +101,14 @@ const bump = () => { uiv++; refresh(); };
 /* ------------------------------------------------------------------ API (real + mock) */
 const mock = { base: null, inboxData: null, mode: MOCK, t0: performance.now(), gen: 1, review: null, reviewT0: 0, watchNew: null };
 
+function errText(t, status) {
+  t = String(t || '');
+  try { const j = JSON.parse(t); if (j && j.error) t = String(j.error); } catch (e) { /* not json */ }
+  return (t || 'HTTP ' + status).slice(0, 400);
+}
 async function jget(url) {
   const r = await fetch(url, { cache: 'no-store' });
-  if (!r.ok) throw new Error(((await r.text().catch(() => '')) || 'HTTP ' + r.status).slice(0, 300));
+  if (!r.ok) throw new Error(errText(await r.text().catch(() => ''), r.status));
   return r.json();
 }
 async function mockBase() {
@@ -122,6 +129,8 @@ async function mockState() {
     else st.review = { status: 'idle', error: null, result: null };
   }
   if (mock.mode === 'idle') return { stage: 'idle', generation: mock.gen, progress: { done: 0, total: 0, message: '' }, error: null, pr: null, files: [], graph: null, review: { status: 'idle', error: null, result: null }, stats: { ai_calls: 0, cost_usd: 0, elapsed_ms: 0 } };
+  if (mock.mode === 'empty') { st.files = []; st.graph = null; st.pr.commits_list = []; st.pr.additions = 0; st.pr.deletions = 0; st.pr.threads = []; st.patterns = []; st.since_review = null; st.description_check = null; st.review = { status: 'idle', error: null, result: null }; }
+  if (mock.mode === 'noai') { st.files.forEach((f) => { f.analysis = null; }); st.graph = null; st.error = 'claude CLI not found; showing the deterministic grouping only'; st.review = { status: 'idle', error: null, result: null }; st.description_check = null; }
   if (mock.mode === 'watch') {
     if (!mock.watchNew) mock.watchNew = await jget('/assets/dev/sample-watch.json');
     st.watch = { head_sha: base.watch.head_sha, latest_head_sha: mock.watchNew[mock.watchNew.length - 1].sha, new_commits: mock.watchNew, checked_at: new Date().toISOString() };
@@ -158,6 +167,21 @@ async function postOpen(url) {
   const r = await fetch('/api/open', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ url }) });
   if (!r.ok && r.status !== 202) throw new Error((await r.text()) || 'HTTP ' + r.status);
 }
+async function postAsk(question, scope, history) {
+  if (MOCK) {
+    await new Promise((r) => setTimeout(r, 800));
+    const m = model();
+    const p = (scope.path && m.byPath.has(scope.path) ? scope.path : m.order[0]) || 'src/auth/session.ts';
+    const f = m.byPath.get(p);
+    const ln = f && f.hunks && f.hunks[0] ? f.hunks[0].new_start + 1 : 1;
+    const what = scope.kind === 'hunk' ? 'this hunk' : scope.kind === 'file' ? '`' + basename(scope.path || p) + '`' : scope.kind === 'group' ? 'this group' : 'the PR';
+    return { answer: `**Mock answer** about ${what} (question: _${question.slice(0, 80)}_).\n\nThe change wires the new flow into \`${basename(p)}\` and keeps the old behaviour behind the same interface. Two things to double check:\n\n- the error path, which now returns early at line ${ln}\n- whether callers still handle a \`null\` result\n\n\`\`\`ts\nif (!session) return redirect('/login');\n\`\`\``, refs: [{ path: p, line: ln }, { path: m.order[1] || p, line: 3 }] };
+  }
+  const r = await fetch('/api/ask', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ question, scope, history: (history || []).slice(-4) }) });
+  const t = await r.text();
+  if (!r.ok) throw new Error(errText(t, r.status));
+  return JSON.parse(t);
+}
 async function getCommit(sha) {
   if (MOCK) return jget(`/assets/dev/sample-commit-${sha.slice(0, 7)}.json`);
   return jget('/api/commit/' + encodeURIComponent(sha));
@@ -166,9 +190,19 @@ async function getCommit(sha) {
 /* ------------------------------------------------------------------ polling */
 let pollTimer = null, polling = false;
 function busy(st) { return !st || ['fetching', 'categorizing', 'relating'].includes(st.stage) || st.review?.status === 'running' || ui.review_pending; }
+let sse = null, sseOk = false;
 function schedule() {
   clearTimeout(pollTimer);
-  pollTimer = setTimeout(poll, busy(S) ? 1000 : 10000);
+  pollTimer = setTimeout(poll, sseOk ? 30000 : busy(S) ? 1000 : 10000); // SSE pushes changes; polling is only a safety net then
+}
+function startSse() {
+  if (MOCK || sse || !window.EventSource) return;
+  try {
+    sse = new EventSource('/api/events');
+    sse.onopen = () => { sseOk = true; };
+    sse.addEventListener('state', (e) => { try { sseOk = true; connErr = null; onState(JSON.parse(e.data)); schedule(); } catch (er) { /* ignore malformed event */ } });
+    sse.onerror = () => { sseOk = false; schedule(); }; // EventSource reconnects by itself; meanwhile polling takes over
+  } catch (e) { sse = null; sseOk = false; }
 }
 async function poll() {
   if (polling) return;
@@ -184,11 +218,12 @@ let firstState = true;
 function onState(st) {
   const prevGen = S ? S.generation : null;
   const gen = st.generation;
-  if (S && prevGen !== gen) { resetUi(); resetGraph(); closeDiffDom(); }
+  if (S && prevGen !== gen) { captureViewed(); resetUi(); resetGraph(); closeDiffDom(); }
   if (ui.review_pending && st.review && st.review.status !== 'idle') ui.review_pending = false;
   st.files = st.files || [];
-  st._sig = JSON.stringify([st.stage, st.error, st.pr, st.graph, st.review, st.watch, st.files.map((f) => [f.path, f.status, f.additions, f.deletions, f.analysis, f.binary, f.truncated])]);
+  st._sig = JSON.stringify([st.stage, st.error, st.pr, st.graph, st.review, st.watch, st.description_check, st.since_review, st.patterns, st.files.map((f) => [f.path, f.status, f.additions, f.deletions, f.analysis, f.binary, f.truncated, f.noise_ratio, f.untested])]);
   S = st;
+  restoreViewed();
   if (firstState) {
     firstState = false;
     const want = qs.get('pr');
@@ -206,12 +241,31 @@ function syncUrl() {
   try { history.replaceState(null, '', '?' + p.toString()); } catch (e) { /* ignore */ }
 }
 
+/* viewed marks survive a re-analyze of the same PR for files whose hunks are unchanged (memory only) */
+let carry = null;
+function hunkHash(f) {
+  let h = 5381;
+  for (const hk of f.hunks || []) for (const l of hk.lines || []) { const t = l.kind + (l.text || ''); for (let i = 0; i < t.length; i++) h = ((h * 33) ^ t.charCodeAt(i)) >>> 0; }
+  return h + ':' + (f.additions || 0) + ':' + (f.deletions || 0);
+}
+function captureViewed() {
+  if (!S || !S.pr || !ui.viewed.size) return;
+  const map = new Map();
+  S.files.forEach((f) => { if (ui.viewed.has(f.path)) map.set(f.path, hunkHash(f)); });
+  carry = { url: S.pr.url, map };
+}
+function restoreViewed() {
+  if (!carry || !S.pr || !S.files.length) return;
+  if (S.pr.url === carry.url) S.files.forEach((f) => { if (carry.map.get(f.path) === hunkHash(f)) ui.viewed.add(f.path); });
+  carry = null;
+}
 async function openPr(url, silent) {
   url = (url || '').trim();
   if (!url) return;
   try {
     await postOpen(url);
   } catch (e) { toast('Could not open PR: ' + (e.message || e), true); return; }
+  captureViewed();
   resetUi(); resetGraph(); closeDiffDom();
   S = { stage: 'fetching', generation: (S ? S.generation : 0) + 0.5, progress: { done: 0, total: 0, message: 'Starting…' }, error: null, pr: null, files: [], graph: null, review: { status: 'idle' }, _sig: 'x' + Date.now() };
   const p = new URLSearchParams(location.search); p.set('pr', url);
@@ -242,7 +296,7 @@ function model() {
       return (ia < 0 ? 1e6 : ia) - (ib < 0 ? 1e6 : ib);
     });
     const seen = new Set();
-    groups = gs.map((g) => ({ id: g.id, title: g.title, summary: g.summary, files: (g.files || []).filter((p) => byPath.has(p) && !seen.has(p) && seen.add(p)) }));
+    groups = gs.map((g) => ({ id: g.id, title: g.title, summary: g.summary, order: Array.isArray(g.file_order) ? g.file_order : null, files: (g.files || []).filter((p) => byPath.has(p) && !seen.has(p) && seen.add(p)) }));
     const rest = files.filter((f) => !seen.has(f.path)).map((f) => f.path);
     if (rest.length) groups.push({ id: '_other', title: 'Other', summary: 'Files not assigned to a group.', files: rest });
   } else if (files.length) {
@@ -251,17 +305,46 @@ function model() {
     for (const f of files) { const k = (f.analysis && f.analysis.category) || topDir(f.path); if (!mp.has(k)) mp.set(k, []); mp.get(k).push(f.path); }
     groups = [...mp.entries()].sort((a, b) => b[1].length - a[1].length || a[0].localeCompare(b[0])).map(([k, fl]) => ({ id: 'p:' + k, title: k, summary: '', files: fl }));
   }
-  groups.forEach((g) => g.files.sort(byPrio));
+  // in-group order: all-noise files last; then Sonnet's reading order (file_order) if present, else risk
+  const allNoise = (p) => (byPath.get(p).noise_ratio || 0) >= 1;
+  groups.forEach((g) => {
+    const fo = g.order ? new Map(g.order.map((p, i) => [p, i])) : null;
+    g.files.sort((a, b) => (allNoise(a) - allNoise(b)) || (fo && (fo.has(a) || fo.has(b)) ? (fo.has(a) ? fo.get(a) : 1e6) - (fo.has(b) ? fo.get(b) : 1e6) : 0) || byPrio(a, b));
+  });
   const fileGroup = new Map();
   groups.forEach((g, i) => { g.n = i + 1; g.add = 0; g.del = 0; g.risk = { low: 0, medium: 0, high: 0, none: 0 }; g.files.forEach((p) => { fileGroup.set(p, g); const f = byPath.get(p); g.add += f.additions || 0; g.del += f.deletions || 0; g.risk[(f.analysis && f.analysis.risk) || 'none']++; }); });
   const rels = ((graph && graph.relationships) || []).filter((r) => byPath.has(r.from) && byPath.has(r.to) && r.from !== r.to);
   const relOut = new Map(), relIn = new Map();
   rels.forEach((r) => { (relOut.get(r.from) || relOut.set(r.from, []).get(r.from)).push(r); (relIn.get(r.to) || relIn.set(r.to, []).get(r.to)).push(r); });
   const order = groups.flatMap((g) => g.files);
-  const m = { files, byPath, groups, provisional, fileGroup, rels, relOut, relIn, order, findings, groupById: new Map(groups.map((g) => [g.id, g])) };
+  // review accelerators (all optional; null/missing fields just mean "nothing to show")
+  const patOf = new Map(), patExemplar = new Map();
+  (Array.isArray(S.patterns) ? S.patterns : []).forEach((pt) => {
+    if (!pt || !Array.isArray(pt.files)) return;
+    pt.files.forEach((p) => { if (byPath.has(p) && !patOf.has(p)) patOf.set(p, pt); });
+    if (pt.exemplar && byPath.has(pt.exemplar)) patExemplar.set(pt.exemplar, pt);
+  });
+  const threads = new Map();
+  ((S.pr && Array.isArray(S.pr.threads)) ? S.pr.threads : []).forEach((t, i) => { t._i = i; if (!threads.has(t.path)) threads.set(t.path, []); threads.get(t.path).push(t); });
+  const sinceFiles = S.since_review && Array.isArray(S.since_review.files) ? new Set(S.since_review.files.filter((p) => byPath.has(p))) : null;
+  const dc = S.description_check;
+  const unmatched = dc ? (dc.claims || []).filter((c) => c.status === 'partial' || c.status === 'not_found').length + (dc.unmentioned || []).length : 0;
+  const m = { files, byPath, groups, provisional, fileGroup, rels, relOut, relIn, order, findings, groupById: new Map(groups.map((g) => [g.id, g])), patOf, patExemplar, threads, sinceFiles, unmatched };
   modelCache = { sig: S._sig, m };
   return m;
 }
+const unresolved = (m, p) => (m.threads.get(p) || []).filter((t) => !t.resolved).length;
+// review time estimate (minutes): non-noise changed lines x kind weight x risk weight / 40 lines per minute
+const KIND_W = { code: 1, test: 0.5, docs: 0.35, config: 0.5, generated: 0, asset: 0, other: 0.5 };
+function estMin(f) {
+  const lines = ((f.additions || 0) + (f.deletions || 0)) * (1 - Math.min(1, f.noise_ratio || 0));
+  const r = fRisk(f);
+  return (lines * (KIND_W[fKind(f)] ?? 0.5) * (r === 'high' ? 1.5 : r === 'medium' ? 1.2 : 1)) / 40;
+}
+function fmtMin(x) { return x < 0.5 ? '<1 min' : x < 90 ? '~' + Math.max(1, Math.round(x)) + ' min' : '~' + (x / 60).toFixed(1) + ' h'; }
+const noteStore = new Map(); // pr url -> [{id, path, line, side, commit, quote, text}] (memory only, survives re-analyze)
+const notesNow = () => { const u = S && S.pr ? S.pr.url : ''; if (!noteStore.has(u)) noteStore.set(u, []); return noteStore.get(u); };
+let noteSeq = 1;
 const worstRisk = (g) => (g.risk.high ? 'high' : g.risk.medium ? 'medium' : g.risk.low ? 'low' : 'none');
 const fKind = (f) => (f.analysis && f.analysis.kind) || guessKind(f.path);
 const fRisk = (f) => (f.analysis && f.analysis.risk) || 'none';
@@ -288,11 +371,17 @@ function commitFiles(c) {
   if (cc && cc.data) return cc.data.files.map((f) => f.path);
   return null;
 }
-function ensureCommit(sha) {
-  if (commitCache.has(sha)) return commitCache.get(sha);
+// force: refetch a failed entry (explicit user action); renders call without force so a failure does not loop
+function ensureCommit(sha, force) {
+  const old = commitCache.get(sha);
+  if (old && !(force && old.error)) return old;
   const e = { loading: true, data: null, error: null };
   commitCache.set(sha, e);
-  getCommit(sha).then((d) => { e.data = d; e.loading = false; }, (er) => { e.error = String(er.message || er); e.loading = false; }).then(() => { uiv++; refresh(); });
+  getCommit(sha).then((d) => {
+    e.data = d; e.loading = false;
+    const files = (d && d.files) || [];
+    if (ui.diff && ui.diff.commit === sha && (!ui.diff.path || !files.some((x) => x.path === ui.diff.path)) && files.length) ui.diff.path = files[0].path;
+  }, (er) => { e.error = errText(er && er.message, ''); e.loading = false; }).then(() => { uiv++; refresh(); });
   return e;
 }
 
@@ -318,6 +407,7 @@ function buildStyle() {
     { selector: 'node[type="ghost"]', style: { opacity: 0.75, 'border-style': 'dashed', 'border-width': 1.5, 'border-color': text, 'text-wrap': 'ellipsis', 'font-size': 11, 'text-opacity': 1 } },
     { selector: 'node[type="file"].fl', style: { 'text-wrap': 'wrap', 'font-size': 11.5, 'line-height': 1.15, 'text-valign': 'bottom' } },
     { selector: 'node[type="badge"]', style: { events: 'no', label: 'data(label)', 'text-valign': 'center', 'text-margin-y': 0, color: '#fff', 'font-size': 9, 'font-weight': 800, 'text-outline-width': 0, 'min-zoomed-font-size': 0, 'border-width': 1.5, 'border-color': bg, 'z-index': 50 } },
+    { selector: 'node[type="badge"][shape="round-rectangle"]', style: { 'font-size': 8.5 } },
     { selector: 'node[type="file"].hasfind', style: { 'border-width': 4, 'border-color': danger } },
     { selector: 'edge', style: { 'curve-style': 'straight', width: 1.2, 'line-color': border, opacity: 0.7, events: 'no' } },
     { selector: 'edge.tree', style: { width: 1.3 } },
@@ -329,6 +419,7 @@ function buildStyle() {
     { selector: 'edge.agg.hl', style: { opacity: 0.95, 'line-color': accent, 'z-index': 40 } },
     { selector: 'edge.rel.hl', style: { width: 3, opacity: 1, 'z-index': 40 } },
     { selector: 'node.viewed', style: { opacity: 0.42 } },
+    { selector: 'node.noise', style: { opacity: 0.4 } },
     { selector: '.dim', style: { opacity: 0.12 } },
     { selector: 'edge.faded', style: { opacity: 0.07 } },
     { selector: 'node.sel', style: { 'border-width': 6, 'border-color': accent, 'border-opacity': 1, 'underlay-color': accent, 'underlay-padding': 6, 'underlay-opacity': 0.35, 'underlay-shape': 'ellipse', 'min-zoomed-font-size': 0, 'z-index': 60, 'font-weight': 700, opacity: 1 } },
@@ -378,7 +469,7 @@ function showTip(e, d) {
   let h = '';
   if (d.type === 'file' || d.type === 'ghost') {
     const f = m.byPath.get(d.path);
-    h = `<div class="p">${esc(d.path)}</div>` + (f && f.analysis ? `<div class="d">${esc(f.analysis.summary)}</div>` : '') + (f ? `<div class="d"><span class="add">+${f.additions}</span> <span class="del">-${f.deletions}</span> · ${esc(f.status)}</div>` : '');
+    h = `<div class="p">${esc(d.path)}</div>` + (f && f.analysis ? `<div class="d">${esc(f.analysis.summary)}</div>` : '') + (f ? `<div class="d"><span class="add">+${f.additions}</span> <span class="del">-${f.deletions}</span> · ${esc(f.status)}</div>` : '') + (f ? fileNotes(m, f).map((x) => `<div class="d tipnote">${esc(x)}</div>`).join('') : '');
   } else if (d.type === 'group') {
     const g = m.groupById.get(d.gid);
     h = `<div class="p">${esc(d.full || '')}</div>` + (g ? `<div class="d">${g.files.length} files · <span class="add">+${g.add}</span> <span class="del">-${g.del}</span></div>` : '');
@@ -386,6 +477,16 @@ function showTip(e, d) {
   else if (d.type === 'agg') h = `<div class="p">${esc(d.title)}</div>` + (d.pairs || []).map((x) => `<div class="d">${esc(x)}</div>`).join('') + (d.more ? `<div class="d">+${d.more} more</div>` : '');
   else if (d.type === 'rel') h = `<div class="p"><span class="kchip" style="--c:var(--rel-${d.kind})">${esc(d.kind)}</span></div><div class="d">${esc(basename(d.from))} → ${esc(basename(d.to))}</div><div class="d">${esc(d.reason || '')}</div>`;
   tipEl.innerHTML = h; tipEl.hidden = false; posTip(e);
+}
+// one-line facts about a file's accelerator data (tooltip); empty when there is nothing to say
+function fileNotes(m, f) {
+  const out = [];
+  if (f.untested) out.push('No test touches this file');
+  const pt = m.patOf.get(f.path);
+  if (pt) out.push(`Same change in ${pt.files.length} files${(pt.outliers || []).includes(f.path) ? ' (this one differs)' : ''}`);
+  if ((f.noise_ratio || 0) >= 0.5) out.push(`${Math.round(f.noise_ratio * 100)}% of changes are noise`);
+  const u = unresolved(m, f.path); if (u) out.push(`${u} unresolved thread${u > 1 ? 's' : ''}`);
+  return out;
 }
 function posTip(e) {
   const p = e.renderedPosition || e.position || { x: 0, y: 0 };
@@ -494,6 +595,7 @@ function updateGraph() {
   const add = (id, data, classes) => want.set(id, { id, data, classes: classes || '' });
   if (!focus && vis.length) add('root', { type: 'root', label: S.pr ? '#' + S.pr.number : 'PR', col: cv('--accent'), sz: 78, shape: 'ellipse', tw: 70, mz: 0 }, '');
   const neutral = cv('--bg-elev2');
+  if (!focus && vis.length && m.unmatched) add('b:root', { type: 'badge', anchor: 'root', dx: 30, dy: -30, label: String(m.unmatched), col: cv('--warn'), sz: 15, shape: 'ellipse', tw: 20, mz: 0 }, '');
   vis.forEach((g) => {
     const lines = g.add + g.del;
     const sz = Math.round(40 + Math.min(46, Math.sqrt(lines) * 1.9));
@@ -515,7 +617,13 @@ function updateGraph() {
       const sum = focus && f.analysis && f.analysis.summary ? '\n' + clip(f.analysis.summary, 90) : '';
       add('f:' + p, { type: 'file', path: p, label: nm + sum, col: fileColor(f), sz: sz2, shape: SHAPES[kind] || 'ellipse', tw: focus ? 200 : pr ? 220 : spacing - 8, mz: focus || pr ? 0 : 12, gid: g.id, risk, prio: pr }, (focus ? 'fl ' : '') + (nf ? 'hasfind' : ''));
       add('t:' + g.nid + '>f:' + p, { source: g.nid, target: 'f:' + p }, 'tree');
-      if (nf) add('b:' + p, { type: 'badge', path: p, label: String(nf), col: cv('--danger'), sz: 15, shape: 'ellipse', tw: 20, mz: 0 }, '');
+      if (nf) add('b:' + p, { type: 'badge', path: p, anchor: 'f:' + p, dx: 10, dy: -10, label: String(nf), col: cv('--danger'), sz: 15, shape: 'ellipse', tw: 20, mz: 0 }, '');
+      // optional accelerator badges, only where there is something to say
+      const nu = unresolved(m, p);
+      if (nu) add('bt:' + p, { type: 'badge', path: p, anchor: 'f:' + p, dx: -10, dy: -10, label: String(nu), col: cv('--accent'), sz: 15, shape: 'ellipse', tw: 20, mz: 0 }, '');
+      const pt = m.patExemplar.get(p);
+      if (pt && pt.files.length > 1) add('bp:' + p, { type: 'badge', path: p, anchor: 'f:' + p, dx: 12, dy: 11, wk: 2.1, label: '\u00d7' + pt.files.length, col: cv('--kind-docs'), sz: 15, shape: 'round-rectangle', tw: 30, mz: 0 }, '');
+      if (f.untested && kind === 'code' && (risk === 'high' || risk === 'medium')) add('bu:' + p, { type: 'badge', path: p, anchor: 'f:' + p, dx: -11, dy: 10, wk: 0.8, label: 'T?', col: cv('--text-faint'), sz: 12, shape: 'ellipse', tw: 16, mz: 0 }, '');
     });
   });
   ghosts.forEach((p) => {
@@ -557,8 +665,8 @@ function updateGraph() {
     want.forEach((w, id) => {
       if (w.data.source) return;
       let n = cy.getElementById(id);
-      const p = pos.get(id) || (w.data.type === 'badge' ? (() => { const q = pos.get('f:' + w.data.path); return q ? { x: q.x + 10, y: q.y - 10 } : { x: 0, y: 0 }; })() : { x: 0, y: 0 });
-      const bp = w.data.type === 'badge' ? (() => { const q = pos.get('f:' + w.data.path); return q ? { x: q.x + 10, y: q.y - 10 } : p; })() : p;
+      const p = pos.get(id) || { x: 0, y: 0 };
+      const bp = w.data.type === 'badge' ? (() => { const q = pos.get(w.data.anchor); return q ? { x: q.x + w.data.dx, y: q.y + w.data.dy } : p; })() : p;
       if (n.empty()) { n = cy.add({ group: 'nodes', data: { id, ...w.data }, position: { x: bp.x, y: bp.y } }); }
       else {
         n.data(w.data);
@@ -594,7 +702,7 @@ const arcDist = (a, b) => (a && b ? Math.hypot(b.x - a.x, b.y - a.y) * 0.22 : 0)
 function scaleBadges() {
   if (!cy) return;
   const k = Math.min(2.2, Math.max(1, 0.85 / cy.zoom()));
-  cy.nodes('[type="badge"]').forEach((n) => { n.style({ width: 15 * k, height: 15 * k, 'font-size': 9 * k }); });
+  cy.nodes('[type="badge"]').forEach((n) => { const wk = n.data('wk') || 1, base = n.data('sz') || 15; n.style({ width: base * k * (wk > 1 ? wk : 1), height: base * k, 'font-size': (base < 15 ? 8 : 9) * k }); });
 }
 // file-level relationship edges: only for the selected / hovered file, or everything in focus mode
 function updateRelVisibility() {
@@ -647,6 +755,7 @@ function commitSet() {
   const f = commitFiles(c);
   return f ? new Set(f) : null;
 }
+function sinceSet(m) { return ui.sinceMode && m.sinceFiles ? m.sinceFiles : null; }
 function searchSet(m) {
   const q = ui.search.trim().toLowerCase();
   if (!q) return null;
@@ -657,30 +766,31 @@ function searchSet(m) {
 function applyHighlight() {
   if (!cy) return;
   const m = model();
-  const cs = commitSet(), ss = searchSet(m);
-  const filtering = !!(cs || ss || ui.commit);
-  const lit = (p) => (!cs || cs.has(p)) && (!ss || ss.has(p));
+  const cs = commitSet(), ss = searchSet(m), sv = sinceSet(m);
+  const lit = (p) => (!cs || cs.has(p)) && (!ss || ss.has(p)) && (!sv || sv.has(p));
   const selPath = ui.sel.type === 'file' ? ui.sel.path : null;
   const selNeighbors = new Set();
   if (selPath) { (m.relOut.get(selPath) || []).forEach((r) => selNeighbors.add(r.to)); (m.relIn.get(selPath) || []).forEach((r) => selNeighbors.add(r.from)); }
   const csPending = ui.commit && !cs;
   cy.batch(() => {
-    cy.elements().removeClass('dim hl match touched nb faded sel viewed');
+    cy.elements().removeClass('dim hl match touched nb faded sel viewed noise');
     cy.nodes().forEach((n) => {
       const d = n.data();
       if (d.type === 'file') {
         const l = lit(d.path) && !csPending;
-        if ((cs || ss || csPending) && !l) n.addClass('dim');
+        if ((cs || ss || sv || csPending) && !l) n.addClass('dim');
+        const ff = m.byPath.get(d.path);
+        if (ff && (ff.noise_ratio || 0) >= 1) n.addClass('noise');
         if (ss && ss.has(d.path)) n.addClass('match');
         if (cs && cs.has(d.path)) n.addClass('touched');
         if (selPath && selNeighbors.has(d.path)) n.addClass('nb');
         if (selPath === d.path) n.addClass('sel');
         if (ui.viewed.has(d.path)) n.addClass('viewed');
       } else if (d.type === 'badge') {
-        if ((cs || ss || csPending) && !(lit(d.path) && !csPending)) n.addClass('dim');
+        if (d.path && (cs || ss || sv || csPending) && !(lit(d.path) && !csPending)) n.addClass('dim');
       } else if (d.type === 'group') {
         const g = m.groupById.get(d.gid);
-        if (g && (cs || ss || csPending) && !g.files.some((p) => lit(p) && !csPending)) n.addClass('dim');
+        if (g && (cs || ss || sv || csPending) && !g.files.some((p) => lit(p) && !csPending)) n.addClass('dim');
         if (ui.sel.type === 'group' && ui.sel.id === d.gid) n.addClass('sel');
       } else if (d.type === 'root' && ui.sel.type === 'pr') n.addClass('sel');
     });
@@ -714,9 +824,9 @@ function selectCommit(sha) {
   const c = allCommits().find((x) => x.sha === sha);
   if (!c) return;
   ui.commit = sha; ui.sel = { type: 'commit', sha }; ui.panelTop = true;
-  if (!c.files) ensureCommit(sha); else if (c._new) ensureCommit(sha);
+  if (!c.files) ensureCommit(sha, true); else if (c._new) ensureCommit(sha, true);
   if (ui.diff && ui.diff.commit) {
-    const e = ensureCommit(sha);
+    ensureCommit(sha, true);
     ui.diff.commit = sha;
     const fl = commitFiles(c) || [];
     if (!fl.includes(ui.diff.path)) ui.diff.path = fl[0] || null;
@@ -766,7 +876,7 @@ function openDiff(path, line) {
 function openCommitDiff(sha, path) {
   const c = allCommits().find((x) => x.sha === sha);
   if (!c) return;
-  ensureCommit(sha);
+  ensureCommit(sha, true);
   ui.commit = sha;
   const fl = commitFiles(c) || [];
   ui.diff = { path: path && (!fl.length || fl.includes(path)) ? path : fl[0] || null, commit: sha, rendered: false };
@@ -786,13 +896,114 @@ function dvFiles() {
     const fl = commitFiles(c);
     return fl || [];
   }
-  return m.order;
+  return sinceList(m.order);
 }
+// since-your-review mode limits j/k to the files that changed since the reviewer's last review
+function sinceList(l) { const sv = sinceSet(model()); return sv ? l.filter((p) => sv.has(p)) : l; }
 function stepFile(d) {
   const l = dvFiles(); if (!l.length) return;
   let i = l.indexOf(ui.diff ? ui.diff.path : (ui.sel.type === 'file' ? ui.sel.path : null));
   i = i < 0 ? 0 : Math.min(l.length - 1, Math.max(0, i + d));
   if (ui.diff) { ui.diff.path = l[i]; markViewed(l[i]); ui.diff.line = null; ui.diffLimit = 3000; if (!ui.diff.commit) ui.sel = { type: 'file', path: l[i] }; ui.panelTop = true; bump(); const dm = document.querySelector('.dv-main'); if (dm) dm.scrollTop = 0; }
+}
+function toggleSince() {
+  const m = model();
+  if (!m.sinceFiles) return;
+  ui.sinceMode = !ui.sinceMode; bump();
+  toast(ui.sinceMode ? `Showing the ${m.sinceFiles.size} file${m.sinceFiles.size === 1 ? '' : 's'} changed since your review` : 'Showing all files');
+}
+function markPatternViewed(path) {
+  const m = model();
+  const pt = m.patOf.get(path);
+  if (!pt) { toast('This file is not part of a repeated change'); return; }
+  const same = pt.files.filter((p) => m.byPath.has(p) && !(pt.outliers || []).includes(p));
+  same.forEach((p) => ui.viewed.add(p));
+  bump();
+  toast(`Marked ${same.length} identical file${same.length === 1 ? '' : 's'} viewed${(pt.outliers || []).length ? ` (${pt.outliers.length} differing left)` : ''}`);
+}
+const curPath = () => (ui.diff ? ui.diff.path : ui.sel.type === 'file' ? ui.sel.path : null);
+
+/* private notes (client side only, never posted) */
+function saveNote() {
+  const e = ui.noteEdit; if (!e) return;
+  const text = (e.draft || '').trim();
+  const l = notesNow();
+  if (e.id) { const n = l.find((x) => x.id === e.id); if (n) { if (text) n.text = text; else l.splice(l.indexOf(n), 1); } }
+  else if (text) l.push({ id: noteSeq++, path: e.path, line: e.line, side: e.side, commit: e.commit || null, quote: e.quote || '', text });
+  ui.noteEdit = null; bump();
+}
+function addFindingNote(f) {
+  const l = notesNow();
+  if (l.some((n) => n.src === f._k)) { toast('Already in your notes'); return; }
+  l.push({ id: noteSeq++, path: f.path, line: f.line || null, side: 'n', commit: null, quote: '', text: `**${f.severity}: ${f.title}**\n\n${f.body}`, src: f._k });
+  toast('Added to notes'); bump();
+}
+function notesMarkdown() {
+  return notesNow().map((n) => {
+    const ref = n.line ? `${n.path}:${n.line}` : n.path;
+    return `### \`${ref}\`${n.commit ? ` (commit ${n.commit.slice(0, 7)})` : ''}\n${n.quote ? '> ' + n.quote.replace(/\n/g, ' ').trim() + '\n\n' : ''}${n.text}\n`;
+  }).join('\n');
+}
+
+/* explain / ask (POST /api/ask) */
+async function explainHunk(path, hi) {
+  const key = path + '|' + hi;
+  const cur = ui.explain.get(key);
+  if (cur && !cur.error) { ui.explain.delete(key); bump(); return; }
+  const gen = S.generation;
+  const ex = { loading: true };
+  ui.explain.set(key, ex); bump();
+  try {
+    const r = await postAsk('Explain this change: what does it do, and why might it matter for review?', { kind: 'hunk', path, hunk: hi }, []);
+    if (S.generation !== gen) return;
+    Object.assign(ex, { loading: false, answer: r.answer, refs: r.refs || [] });
+  } catch (er) { Object.assign(ex, { loading: false, error: errText(er && er.message, '') }); }
+  bump();
+}
+function askScope() {
+  const m = model();
+  if (ui.diff && ui.diff.path) return { scope: { kind: 'file', path: ui.diff.path }, label: 'file ' + basename(ui.diff.path) };
+  if (ui.sel.type === 'file') return { scope: { kind: 'file', path: ui.sel.path }, label: 'file ' + basename(ui.sel.path) };
+  if (ui.sel.type === 'group' && m.groupById.has(ui.sel.id)) return { scope: { kind: 'group', id: ui.sel.id }, label: 'group ' + m.groupById.get(ui.sel.id).title };
+  return { scope: { kind: 'pr' }, label: 'whole PR' };
+}
+function openAsk() {
+  if (!S || !S.pr) return;
+  ui.pop = null; ui.ask.open = true; renderAsk();
+  const i = $('askinput'); if (i) setTimeout(() => i.focus(), 0);
+}
+function closeAsk() { ui.ask.open = false; renderAsk(); }
+async function submitAsk(q) {
+  q = (q || '').trim(); if (!q) return;
+  const { scope, label } = askScope();
+  const done = ui.ask.items.filter((x) => x.a).slice(-4).map((x) => ({ q: x.q, a: x.a }));
+  const it = { q, scope: label, loading: true };
+  ui.ask.items.push(it); ui.ask.drawer = true; renderAsk();
+  const gen = S.generation;
+  try {
+    const r = await postAsk(q, scope, done);
+    if (S.generation !== gen) return;
+    Object.assign(it, { loading: false, a: r.answer || '', refs: r.refs || [] });
+  } catch (er) { Object.assign(it, { loading: false, error: errText(er && er.message, '') }); }
+  renderAsk();
+}
+function refsHtml(refs) {
+  const m = model();
+  if (!refs || !refs.length) return '';
+  return `<div class="refs">${refs.map((r) => (m.byPath.has(r.path) ? `<button class="rchip" data-act="openDiffLine" data-path="${esc(r.path)}" data-line="${r.line || ''}">${esc(basename(r.path))}${r.line ? ':' + r.line : ''}</button>` : `<span class="rchip" title="not in this PR">${esc(basename(r.path))}${r.line ? ':' + r.line : ''}</span>`)).join('')}</div>`;
+}
+function renderAsk() {
+  const el = $('ask');
+  el.hidden = !ui.ask.open;
+  document.body.classList.toggle('asking', ui.ask.open);
+  if (!ui.ask.open) return;
+  $('askscope').textContent = 'Ask about: ' + askScope().label;
+  const dr = $('askdrawer'), its = ui.ask.items;
+  dr.hidden = !its.length;
+  if (!its.length) return;
+  dr.innerHTML = `<div class="adh"><b>Answers</b><span class="chip warn">private</span><span class="grow"></span><button class="btn sm ghost" data-act="askToggle">${ui.ask.drawer ? 'Collapse' : 'Expand'}</button><button class="btn sm ghost" data-act="askClear">Clear</button></div>` +
+    (ui.ask.drawer ? `<div class="adb">${its.map((x) => `<div class="aq"><div class="q"><span class="chip">${esc(x.scope)}</span> ${esc(x.q)}</div>${x.loading ? '<div class="progmsg" style="max-width:none"><span class="spinner"></span><span>Thinking…</span></div>' : x.error ? `<div class="errbox">${esc(x.error)}</div>` : `<div class="a md">${md(x.a)}</div>${refsHtml(x.refs)}`}</div>`).join('')}</div>` : '');
+  const adb = dr.querySelector('.adb'); if (adb) adb.scrollTop = adb.scrollHeight;
 }
 async function runReview() {
   ui.review_pending = true; bump();
@@ -813,7 +1024,7 @@ function renderHeader() {
   const p = S.pr;
   const prog = S.progress || {};
   const running = ['fetching', 'categorizing', 'relating'].includes(S.stage);
-  const key = [S._sig, JSON.stringify(prog), S.stage, JSON.stringify(S.stats), uiv, theme, showTimeline, !!connErr].join('|');
+  const key = [S._sig, JSON.stringify(prog), S.stage, JSON.stringify(S.stats), uiv, theme, showTimeline, !!connErr, notesNow().length].join('|');
   if (el._k === key) return;
   el._k = key;
   const nCommits = allCommits().length;
@@ -828,7 +1039,7 @@ function renderHeader() {
       <span>${(S.files || []).length} files</span><span>${p.commits ?? nCommits} commits</span>
       ${(p.labels || []).map((l) => `<span class="chip accent">${esc(l)}</span>`).join('')}
       ${(p.reviewers || []).length ? `<span title="Reviewers">reviewers: ${esc(p.reviewers.join(', '))}</span>` : ''}
-      ${(S.files || []).length ? `<span title="Files you have opened in the diff view (this session only)"${ui.viewed.size ? ' class="vwd"' : ''}>${ui.viewed.size}/${(S.files || []).length} viewed</span>` : ''}`;
+      ${(S.files || []).length ? `<span title="Files you have opened in the diff view (this session only)"${ui.viewed.size ? ' class="vwd"' : ''}>${ui.viewed.size}/${(S.files || []).length} viewed</span>` : ''}${accelChips()}`;
   } else if (S.stage !== 'idle') meta = '<span>Fetching pull request…</span>';
   else meta = '<span>Pick a pull request to visualize</span>';
   const pct = prog.total ? Math.round((100 * prog.done) / prog.total) : 0;
@@ -837,6 +1048,7 @@ function renderHeader() {
   else if (S.stats && S.stage === 'ready') right += `<div class="stats" title="AI usage for this PR">${S.stats.ai_calls} AI calls · $${(+S.stats.cost_usd || 0).toFixed(2)} · ${((S.stats.elapsed_ms || 0) / 1000).toFixed(0)}s</div>`;
   if (connErr) right += `<span class="chip danger" title="${esc(connErr)}">server unreachable</span>`;
   if (p) right += `<a class="btn ghost icon" href="${esc(p.url)}" target="_blank" rel="noopener" title="Open on ${esc(p.provider === 'bitbucket' ? 'Bitbucket' : 'GitHub')}" aria-label="Open on ${esc(p.provider === 'bitbucket' ? 'Bitbucket' : 'GitHub')}"><svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M9 2h5v5M14 2L7.5 8.5M12 9.5V13a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1h3.5"/></svg></a>`;
+ right += `<button class="btn ghost icon kbdbtn" data-act="help" title="Keyboard shortcuts (h)" aria-label="Keyboard shortcuts">\u2328</button>`;
   right += `<button class="btn ${showTimeline ? 'on' : ''}" data-act="toggleTimeline" title="Commit timeline">Commits${nCommits ? ` <span class="chip ${newN ? 'warn' : ''}" style="height:17px">${nCommits}</span>` : ''}</button>`;
   right += `<button class="btn" data-act="openInbox" title="PR inbox">Inbox</button>`;
   right += `<button class="btn ghost" data-act="theme" title="Theme: ${theme || 'auto'}">${theme === 'light' ? 'Light' : theme === 'dark' ? 'Dark' : 'Auto'}</button>`;
@@ -845,6 +1057,38 @@ function renderHeader() {
     <div class="right">${right}</div>
     <div class="meta">${meta}</div>
     <div class="prog ${running && !prog.total ? 'indet' : ''}">${running ? `<i style="width:${pct}%"></i>` : ''}</div>`;
+}
+
+// small header chips that only exist when there is something to say
+function accelChips() {
+  if (S.stage !== 'ready') return '';
+  const m = model();
+  let h = '';
+  if (m.unmatched) h += `<button class="chip warn cbtn" data-act="descCheck" title="The PR description and the actual change do not fully match">${m.unmatched} unmatched</button>`;
+  if (m.sinceFiles) h += `<button class="chip accent cbtn ${ui.sinceMode ? 'on' : ''}" data-act="toggleSince" title="Toggle: only files changed since your last review (d)">Since your review &middot; ${(S.since_review.commits || []).length} commit${(S.since_review.commits || []).length === 1 ? '' : 's'} &middot; ${m.sinceFiles.size} file${m.sinceFiles.size === 1 ? '' : 's'}</button>`;
+  const nn = notesNow().length;
+  if (nn) h += `<button class="chip cbtn ${ui.pop === 'notes' ? 'on' : ''}" data-act="notesPop" title="Your private notes">${nn} note${nn > 1 ? 's' : ''}</button>`;
+  if (m.files.length && !m.provisional) {
+    const left = m.files.reduce((a, f) => a + (ui.viewed.has(f.path) ? 0 : estMin(f)), 0);
+    if (left > 0 || ui.viewed.size) h += `<span title="Rough estimate: non-noise lines x file kind x risk, about 40 lines per minute">${left > 0 ? fmtMin(left) + ' left' : 'nothing left'}</span>`;
+  }
+  return h;
+}
+
+function renderPop() {
+  const el = $('pop');
+  el.hidden = !ui.pop;
+  if (!ui.pop) { el._k = ''; return; }
+  if (ui.pop === 'notes') {
+    const l = notesNow();
+    el.innerHTML = `<div class="ph"><b>Private notes</b><span class="chip warn">never posted</span><span class="grow"></span><button class="btn sm primary" data-act="copyNotes" ${l.length ? '' : 'disabled'}>Copy all as markdown</button></div>` +
+      (l.length ? `<div class="pl">${l.map((n) => `<div class="pnote"><div class="pt"><button class="lnk" data-act="openDiffLine" data-path="${esc(n.path)}" data-line="${n.line || ''}">${esc(n.path)}${n.line ? ':' + n.line : ''}</button><button class="btn sm ghost" data-act="delNote" data-id="${n.id}" title="Delete note">&times;</button></div>${n.quote ? `<code class="q">${esc(n.quote.trim().slice(0, 160))}</code>` : ''}<div class="md">${md(n.text)}</div></div>`).join('')}</div>` : '<div class="empty">No notes yet. Click a line number in the diff to add one.</div>');
+  } else {
+    const row = (k, t) => `<div class="hk"><span class="kbd">${k}</span><span>${t}</span></div>`;
+    el.innerHTML = `<div class="ph"><b>Keyboard shortcuts</b><span class="grow"></span><button class="btn sm ghost" data-act="closePop">Close <span class="kbd">Esc</span></button></div>
+      <div class="hkgrid"><div><h4>Map</h4>${row('j / k', 'next / previous file')}${row('Enter', 'open diff / dive into group')}${row('f', 'fit to screen')}${row('r', 'show / hide relationship edges')}${row('/', 'search files')}${row('v', 'mark file viewed')}${row('Shift+V', 'mark all identical files viewed')}${row('d', 'only files changed since your review')}${row('[ / ]', 'previous / next commit')}${row('?', 'ask a question about the selection')}${row('h', 'this help')}${row('Esc', 'back / close')}</div>
+      <div><h4>Diff view</h4>${row('j / k', 'next / previous file')}${row('\u2190 / \u2192', 'previous / next file')}${row('e', 'explain the hovered hunk')}${row('click line no.', 'add a private note')}${row('v', 'toggle viewed')}${row('Shift+V', 'mark identical files viewed')}${row('[ / ]', 'previous / next commit')}${row('?', 'ask about this file')}${row('Esc', 'back to map')}</div></div>`;
+  }
 }
 
 function renderBanner() {
@@ -910,7 +1154,7 @@ function renderTimelineStrip() {
 
 /* ------------------------------------------------------------------ rendering: panel */
 const kchip = (k) => `<span class="kchip" style="--c:var(--rel-${esc(k)}, var(--rel-related))">${esc(k)}</span>`;
-const riskTag = (r) => `<span class="risk ${r || 'none'}">${esc(r || 'pending')}</span>`;
+const riskTag = (r) => `<span class="risk ${r || 'none'}">${esc(r || (S && S.stage === 'ready' ? 'n/a' : 'pending'))}</span>`;
 
 function renderPanel() {
   const el = $('panel');
@@ -940,6 +1184,7 @@ function reviewSection(m) {
   const r = S.review || { status: 'idle' };
   const ready = S.stage === 'ready';
   let body = '';
+  if (!m.files.length) return `<div class="review"><div class="rh">Opus review</div><div class="rb"><p class="lead" style="margin:0">Nothing to review: this PR has no file changes.</p></div></div>`;
   const head = `<div class="rh">Opus review<span class="priv" title="Suggestions only. vpr has no write access to the PR.">Private suggestions &mdash; never posted to the PR</span></div>`;
   if (r.status === 'running' || ui.review_pending) body = `<div class="progmsg" style="max-width:none"><span class="spinner"></span><span>Opus is reviewing the diff… this can take a minute or two.</span></div>`;
   else if (r.status === 'error') body = `<div class="errbox">${esc(r.error || 'Review failed')}</div><div class="actions"><button class="btn" data-act="runReview">Retry review</button></div>`;
@@ -962,7 +1207,7 @@ function findingHtml(f, withLink) {
   return `<div class="finding sev-${esc(f.severity)} ${dis ? 'dismissed' : ''}">
     <div class="ft"><span class="sev">${esc(f.severity)}</span><b>${esc(f.title)}</b>${f.line ? `<button class="lnk" data-act="openDiffLine" data-path="${esc(f.path)}" data-line="${f.line}">line ${f.line}</button>` : ''}</div>
     <div class="fb md">${md(f.body)}</div>
-    <div class="fa"><button class="btn sm" data-act="copyFinding" data-fi="${f._i}">Copy as comment</button><button class="btn sm ghost" data-act="dismiss" data-k="${esc(f._k)}">${dis ? 'Restore' : 'Dismiss'}</button></div></div>`;
+    <div class="fa"><button class="btn sm" data-act="copyFinding" data-fi="${f._i}">Copy as comment</button><button class="btn sm" data-act="noteFinding" data-fi="${f._i}">Add to notes</button><button class="btn sm ghost" data-act="dismiss" data-k="${esc(f._k)}">${dis ? 'Restore' : 'Dismiss'}</button></div></div>`;
 }
 
 function prPanel(m) {
@@ -985,6 +1230,7 @@ function prPanel(m) {
     if (rest) h += `<details class="fold"><summary>Full overview</summary><div class="in md">${md(rest)}</div></details>`;
   }
   else if (S.stage === 'error') h += `<p class="pending">No AI overview available.</p>`;
+  else if (S.stage === 'ready') h += `<p class="pending">AI overview unavailable (see warning).</p>`;
   else h += `<div class="skel"></div><div class="skel" style="width:85%"></div><div class="skel" style="width:60%"></div><p class="pending">${esc((S.progress && S.progress.message) || 'Analyzing…')}</p>`;
   if (m.groups.length) {
     const nv = m.order.filter((x) => ui.viewed.has(x)).length;
@@ -996,10 +1242,23 @@ function prPanel(m) {
   }
   h += reviewSection(m);
   if (p.body && p.body.trim()) h += `<details class="fold" ${!g ? 'open' : ''}><summary>PR description</summary><div class="in md">${md(p.body)}</div></details>`;
+  h += descCheckHtml(m);
   const gen = (p.comments || []);
   if (gen.length) h += `<h3>Comments (${gen.length})<span class="grow"></span></h3>` + gen.map(commentHtml).join('');
   h += `<h3>Details<span class="grow"></span></h3><dl class="kvs"><dt>Branch</dt><dd class="mono">${esc(p.base)} &larr; ${esc(p.head)}</dd><dt>Reviewers</dt><dd>${esc((p.reviewers || []).join(', ') || '—')}</dd><dt>Assignees</dt><dd>${esc((p.assignees || []).join(', ') || '—')}</dd><dt>Created</dt><dd>${dt(p.created_at)}</dd><dt>Updated</dt><dd>${dt(p.updated_at)}</dd></dl>`;
   return h + '</div>';
+}
+function descCheckHtml(m) {
+  const dc = S.description_check;
+  if (!dc) return '';
+  const claims = dc.claims || [], un = dc.unmentioned || [];
+  if (!claims.length && !un.length) return '';
+  const st = { implemented: ['ok', 'implemented'], partial: ['warn', 'partial'], not_found: ['danger', 'not found'] };
+  const pl = (paths) => (paths || []).map((x) => (m.byPath.has(x) ? `<button class="rchip" data-act="selFile" data-path="${esc(x)}" title="${esc(x)}">${esc(basename(x))}</button>` : '')).join('');
+  return `<details class="fold" data-fold="desc" ${ui.folds.has('desc') ? 'open' : ''}><summary>Description check${m.unmatched ? ` <span class="chip warn" style="margin-left:6px">${m.unmatched} unmatched</span>` : ' <span class="chip ok" style="margin-left:6px">all matched</span>'}</summary><div class="in dcheck">
+    ${claims.map((c) => { const [cls, lbl] = st[c.status] || ['', c.status]; return `<div class="claim"><span class="chip ${cls}">${esc(lbl)}</span><div class="ct">${esc(c.text)}${(c.evidence || []).length ? `<div class="ev">${pl(c.evidence)}</div>` : ''}</div></div>`; }).join('')}
+    ${un.length ? `<h4>Changed but not mentioned in the description</h4>${un.map((u) => `<div class="claim"><span class="chip">unmentioned</span><div class="ct">${esc(u.summary)}${(u.paths || []).length ? `<div class="ev">${pl(u.paths)}</div>` : ''}</div></div>`).join('')}` : ''}
+  </div></details>`;
 }
 function commentHtml(c) {
   return `<div class="tle" style="padding-bottom:10px;margin-left:-20px;padding-left:0"><div class="th"><b>${esc(c.author)}</b><span>${ago(c.created_at)}</span>${c.path ? `<button class="lnk" data-act="${'selFileLine'}" data-path="${esc(c.path)}" data-line="${c.line || ''}">${esc(c.path)}${c.line ? ':' + c.line : ''}</button>` : ''}</div><div class="tb2 cmt md">${md(c.body)}</div></div>`;
@@ -1029,10 +1288,10 @@ function groupPanel(m, g) {
   const nf = files.reduce((a, f) => a + openFindings(m, f.path).length, 0);
   return `<div class="pn"><div class="sub"><button class="lnk" data-act="selPr">&larr; PR overview</button></div>
     <h2 style="margin-top:8px"><span class="num" style="display:inline-grid;width:24px;height:24px;border-radius:50%;background:var(--accent-bg);color:var(--accent);font-size:13px;place-items:center;vertical-align:1px;margin-right:6px">${g.n}</span>${esc(g.title)}</h2>
-    <div class="sub"><span>${g.files.length} files</span><span class="stat"><span class="add">+${g.add}</span> <span class="del">&minus;${g.del}</span></span><span class="${viewedOf(g) === g.files.length && g.files.length ? 'vwd' : ''}">${viewedOf(g)}/${g.files.length} viewed</span>${nf ? `<span class="badge">${nf}</span><span>findings</span>` : ''}${m.provisional ? '<span class="chip">provisional</span>' : ''}</div>
+    <div class="sub"><span>${g.files.length} files</span><span class="stat"><span class="add">+${g.add}</span> <span class="del">&minus;${g.del}</span></span><span class="${viewedOf(g) === g.files.length && g.files.length ? 'vwd' : ''}">${viewedOf(g)}/${g.files.length} viewed</span>${!m.provisional && files.some((f) => estMin(f) > 0) ? `<span title="Rough estimate of the time to review this group">${fmtMin(files.reduce((a, f) => a + estMin(f), 0))}</span>` : ''}${nf ? `<span class="badge">${nf}</span><span>findings</span>` : ''}${m.provisional ? '<span class="chip">provisional</span>' : ''}</div>
     <div class="riskbar" title="Risk distribution">${rb}</div>
     <div class="sub" style="font-size:11.5px">${['high', 'medium', 'low'].filter((r) => g.risk[r]).map((r) => `<span><span class="dot ${r}"></span> ${g.risk[r]} ${r}</span>`).join('')}${g.risk.none ? `<span>${g.risk.none} unanalyzed</span>` : ''}</div>
-    ${g.summary ? `<h3>Summary<span class="grow"></span></h3><div class="md">${md(g.summary)}</div>` : m.provisional ? '<p class="pending" style="margin-top:14px">Waiting for the grouping pass…</p>' : ''}
+    ${g.summary ? `<h3>Summary<span class="grow"></span></h3><div class="md">${md(g.summary)}</div>` : m.provisional && S.stage !== 'ready' ? '<p class="pending" style="margin-top:14px">Waiting for the grouping pass…</p>' : ''}
     <div class="actions">${ui.focus === g.id ? `<button class="btn primary" data-act="exitFocus">Back to full map</button>` : `<button class="btn primary" data-act="diveGroup" data-id="${esc(g.id)}">Dive in <span class="kbd" style="color:#fff;border-color:rgba(255,255,255,.5)">dbl-click</span></button>`}${ui.focus !== g.id ? `<button class="btn" data-act="toggleCollapse" data-id="${esc(g.id)}">${col ? 'Expand in map' : 'Collapse in map'}</button>` : ''}</div>
     <h3>Files<span class="grow"></span></h3><div class="list">${files.map((f) => fileRow(m, f)).join('')}</div></div>`;
 }
@@ -1049,7 +1308,8 @@ function filePanel(m, f) {
     <div class="sub"><span class="chip ${f.status === 'added' ? 'ok' : f.status === 'deleted' ? 'danger' : f.status === 'renamed' ? 'accent' : ''}">${esc(f.status)}</span><span class="stat"><span class="add">+${f.additions}</span> <span class="del">&minus;${f.deletions}</span></span><span>${esc(fKind(f))}</span>${a && a.category ? `<span class="chip">${esc(a.category)}</span>` : ''}${f.binary ? '<span class="chip">binary</span>' : ''}</div>
     <div class="actions"><button class="btn primary" data-act="viewDiff" data-path="${esc(f.path)}">View diff <span class="kbd" style="color:#fff;border-color:rgba(255,255,255,.5)">Enter</span></button>${cs && cs.includes(f.path) ? `<button class="btn" data-act="viewCommitDiff" data-path="${esc(f.path)}">This commit's change</button>` : ''}</div>
     <h3>Summary<span class="grow"></span>${riskTag(a && a.risk)}</h3>
-    ${a ? `<div class="md"><p>${esc(a.summary)}</p></div>` : `<div class="skel"></div><div class="skel" style="width:75%"></div><p class="pending">Not analyzed yet.</p>`}
+    ${a ? `<div class="md"><p>${esc(a.summary)}</p></div>` : S.stage === 'ready' ? '<p class="pending">Not analyzed (AI failed).</p>' : `<div class="skel"></div><div class="skel" style="width:75%"></div><p class="pending">Not analyzed yet.</p>`}
+    ${fileFlags(m, f)}
     ${a && a.risk_reason ? `<div class="sub" style="margin-top:6px"><span>Risk: ${esc(a.risk_reason)}</span></div>` : ''}
     ${a && a.key_changes && a.key_changes.length ? `<h3>Key changes<span class="grow"></span></h3><ul class="keys">${a.key_changes.map((k) => `<li>${esc(k)}</li>`).join('')}</ul>` : ''}
     ${out.length || inn.length ? `<h3>Relationships<span class="grow"></span></h3>${out.map((r) => relRow(r, 'out')).join('')}${inn.map((r) => relRow(r, 'in')).join('')}` : ''}
@@ -1057,6 +1317,21 @@ function filePanel(m, f) {
     </div>`;
 }
 
+// accelerator facts about one file; every line only exists when it applies
+function fileFlags(m, f) {
+  const out = [];
+  if (f.untested) out.push(`<div class="flag"><span class="chip warn">untested</span> No test in this PR touches this file.</div>`);
+  const pt = m.patOf.get(f.path);
+  if (pt && pt.files.length > 1) {
+    const diff = (pt.outliers || []).includes(f.path);
+    out.push(`<div class="flag"><span class="chip accent">same change \u00d7${pt.files.length}</span> ${esc(pt.label || 'Repeated change')}${diff ? ' &mdash; <b>this file differs</b>' : ''}${(pt.outliers || []).length && !diff ? ` (${pt.outliers.length} differ${pt.outliers.length > 1 ? '' : 's'})` : ''} <span class="kbd">Shift+V</span> marks the identical ones viewed.</div>`);
+  }
+  if ((f.noise_ratio || 0) > 0) { const k = [...new Set((f.hunks || []).filter((h) => h.noise).map((h) => h.noise.kind))].join(', '); out.push(`<div class="flag"><span class="chip">${Math.round(f.noise_ratio * 100)}% noise</span> ${k ? esc(k) + ' changes are collapsed in the diff.' : ''}</div>`); }
+  const th = m.threads.get(f.path) || [], un = th.filter((t) => !t.resolved).length;
+  if (th.length) out.push(`<div class="flag"><span class="chip ${un ? 'accent' : ''}">${th.length} thread${th.length > 1 ? 's' : ''}</span> ${un} unresolved, ${th.length - un} resolved.</div>`);
+  if (m.sinceFiles && m.sinceFiles.has(f.path)) out.push(`<div class="flag"><span class="chip accent">changed since your review</span></div>`);
+  return out.length ? `<div class="flags">${out.join('')}</div>` : '';
+}
 function commitPanel(m, sha) {
   const l = allCommits();
   const i = l.findIndex((c) => c.sha === sha);
@@ -1072,7 +1347,7 @@ function commitPanel(m, sha) {
     ${body ? `<pre style="white-space:pre-wrap;font:13px var(--sans);margin:12px 0 0;color:var(--text-dim)">${esc(body)}</pre>` : ''}
     <div class="actions"><button class="btn primary" data-act="viewCommitDiff">View commit diff</button><button class="btn" data-act="stepCommit" data-d="-1" ${i <= 0 ? 'disabled' : ''}>&lsaquo; Prev <span class="kbd">[</span></button><button class="btn" data-act="stepCommit" data-d="1" ${i >= l.length - 1 ? 'disabled' : ''}>Next &rsaquo; <span class="kbd">]</span></button></div>
     <h3>Files in this commit${fl ? ` (${fl.length})` : ''}<span class="grow"></span></h3>
-    ${fl ? `<div class="list">${fl.map((p) => { const f = m.byPath.get(p); return f ? fileRow(m, f) : `<div class="row"><span class="dot"></span><span class="nm">${esc(p)} <small>(not in PR diff)</small></span></div>`; }).join('')}</div>` : cc && cc.error ? `<div class="errbox">${esc(cc.error)}</div>` : '<div class="progmsg"><span class="spinner"></span><span>Loading commit…</span></div>'}
+    ${fl ? `<div class="list">${fl.map((p) => { const f = m.byPath.get(p); return f ? fileRow(m, f) : `<div class="row"><span class="dot"></span><span class="nm">${esc(p)} <small>(not in PR diff)</small></span></div>`; }).join('')}</div>` : cc && cc.error ? `<div class="errbox">${esc(cc.error)}</div><div class="actions"><button class="btn" data-act="retryCommit" data-sha="${esc(sha)}">Retry</button></div>` : '<div class="progmsg"><span class="spinner"></span><span>Loading commit…</span></div>'}
     <p class="lead" style="color:var(--text-faint);font-size:12px;margin-top:14px">The graph highlights files touched by this commit.</p></div>`;
 }
 
@@ -1098,26 +1373,65 @@ function ixMap(lines) {
   }
   return out;
 }
-function diffRows(f, fnd, limit) {
-  let rows = [], count = 0, truncated = 0, placed = new Set();
+const NOISE_LBL = { whitespace: 'whitespace-only change', moved: 'moved code', rename: 'rename' };
+function threadHtml(t) {
+  const key = 'T' + t._i, open = ui.openThreads.has(key);
+  const cs = t.comments || [], c0 = cs[0] || {};
+  const snip = String(c0.body || '').replace(/\s+/g, ' ').trim();
+  return `<div class="thread ${t.resolved ? 'resolved' : ''} ${t.outdated ? 'outdated' : ''}"><button class="thead" data-act="toggleThread" data-key="${key}"><span class="caret">${open ? '▾' : '▸'}</span><b>${esc(c0.author || 'thread')}</b><span class="tsnip">${esc(snip.slice(0, 110))}</span>${cs.length > 1 ? `<span class="chip">${cs.length}</span>` : ''}${t.resolved ? '<span class="chip ok">resolved</span>' : '<span class="chip accent">open</span>'}${t.outdated ? '<span class="chip">outdated</span>' : ''}</button>${open ? `<div class="tbody">${cs.map((c) => `<div class="tc"><div class="th"><b>${esc(c.author)}</b><span>${ago(c.created_at)}</span></div><div class="md">${md(c.body)}</div></div>`).join('')}</div>` : ''}</div>`;
+}
+function noteBox(n) {
+  return `<tr class="note"><td colspan="4"><div class="nbox"><span class="ntag">Note &middot; private</span><div class="md">${md(n.text)}</div><span class="nact"><button class="btn sm ghost" data-act="editNote" data-id="${n.id}">edit</button><button class="btn sm ghost" data-act="delNote" data-id="${n.id}" title="Delete">&times;</button></span></div></td></tr>`;
+}
+function diffRows(f, fnd, limit, isCommit, sha) {
+  const rows = [];
+  let count = 0, truncated = 0;
+  const placed = new Set(), placedT = new Set();
   const byLine = new Map();
   (fnd || []).forEach((x) => { if (x.line) { if (!byLine.has(x.line)) byLine.set(x.line, []); byLine.get(x.line).push(x); } });
-  for (const hk of f.hunks || []) {
-    rows.push(`<tr class="hunk"><td colspan="4">${esc(hk.header)}</td></tr>`);
+  const thr = isCommit ? [] : (model().threads.get(f.path) || []);
+  const thrBy = new Map();
+  thr.forEach((t) => { if (t.line != null) { if (!thrBy.has(t.line)) thrBy.set(t.line, []); thrBy.get(t.line).push(t); } });
+  const notes = notesNow().filter((n) => n.path === f.path && (n.commit || null) === (sha || null) && n.line);
+  const noteBy = new Map();
+  notes.forEach((n) => { const k = n.side + ':' + n.line; if (!noteBy.has(k)) noteBy.set(k, []); noteBy.get(k).push(n); });
+  const ed = ui.noteEdit && ui.noteEdit.path === f.path && (ui.noteEdit.commit || null) === (sha || null) ? ui.noteEdit : null;
+  const lk = (l) => (l.kind === 'del' ? 'o:' + l.old : 'n:' + l.new);
+  (f.hunks || []).forEach((hk, hi) => {
+    const nkey = f.path + '|' + hi;
+    const anchored = hk.lines.some((l) => (l.kind !== 'del' && l.new && (byLine.has(l.new) || thrBy.has(l.new))) || noteBy.has(lk(l)) || (ed && ed.line && ed.side + ':' + ed.line === lk(l)));
+    const noise = hk.noise && hk.noise.kind ? hk.noise : null;
+    if (noise && !ui.noiseOpen.has(nkey) && !anchored) {
+      rows.push(`<tr class="hunk noisy" data-hi="${hi}"><td colspan="4"><button class="nz" data-act="expandNoise" data-key="${esc(nkey)}"><span class="caret">▸</span>${esc(NOISE_LBL[noise.kind] || noise.kind)}${noise.detail ? ' &middot; ' + esc(noise.detail) : ''} &middot; ${hk.lines.length} lines hidden<span class="hint">click to expand</span></button></td></tr>`);
+      return;
+    }
+    rows.push(`<tr class="hunk" data-hi="${hi}"><td colspan="4"><span class="hh">${esc(hk.header)}</span>${noise ? `<button class="nz open" data-act="collapseNoise" data-key="${esc(nkey)}" title="Collapse again">${esc(NOISE_LBL[noise.kind] || noise.kind)}${noise.detail ? ' &middot; ' + esc(noise.detail) : ''}</button>` : ''}${isCommit ? '' : `<button class="hx" data-act="explainHunk" data-hi="${hi}" title="Explain this hunk (e)">Explain</button>`}</td></tr>`);
+    const ex = ui.explain.get(nkey);
+    if (ex && !isCommit) rows.push(`<tr class="expl" data-hi="${hi}"><td colspan="4"><div class="exbox"><div class="exh"><b>Explanation</b><span class="chip">AI</span><span class="grow"></span><button class="btn sm ghost" data-act="explainHunk" data-hi="${hi}" title="Close (e)">&times;</button></div>${ex.loading ? '<div class="progmsg" style="max-width:none"><span class="spinner"></span><span>Explaining…</span></div>' : ex.error ? `<div class="errbox">${esc(ex.error)}</div><div class="actions" style="margin:8px 0 0"><button class="btn sm" data-act="explainHunk" data-hi="${hi}">Retry</button></div>` : `<div class="md">${md(ex.answer)}</div>${refsHtml(ex.refs)}`}</div></td></tr>`);
     const ix = ixMap(hk.lines);
     for (const l of hk.lines) {
       if (count >= limit) { truncated += 1; continue; }
       count++;
       const sg = l.kind === 'add' ? '+' : l.kind === 'del' ? '&minus;' : '';
-      rows.push(`<tr class="${l.kind}" ${l.new ? `data-new="${l.new}"` : ''}><td class="ln">${l.old ?? ''}</td><td class="ln">${l.new ?? ''}</td><td class="sg">${sg}</td><td class="tx">${ix.has(l) ? ix.get(l) : esc(l.text)}</td></tr>`);
+      const k = lk(l), nb = noteBy.get(k);
+      const dot = (m) => (m ? ' hasnote' : '');
+      rows.push(`<tr class="${l.kind}" data-hi="${hi}" ${l.new ? `data-new="${l.new}"` : ''} ${l.old ? `data-old="${l.old}"` : ''}><td class="ln${l.kind === 'add' ? '' : dot(nb)}" title="Add a private note">${l.old ?? ''}</td><td class="ln${l.kind === 'del' ? '' : dot(nb)}" title="Add a private note">${l.new ?? ''}</td><td class="sg">${sg}</td><td class="tx">${ix.has(l) ? ix.get(l) : esc(l.text)}</td></tr>`);
       if (l.kind !== 'del' && l.new && byLine.has(l.new) && !placed.has(l.new)) {
         placed.add(l.new);
         rows.push(`<tr class="fnd"><td colspan="4">${byLine.get(l.new).map((x) => findingHtml(x)).join('')}</td></tr>`);
       }
+      if (l.kind !== 'del' && l.new && thrBy.has(l.new)) {
+        const ts = thrBy.get(l.new).filter((t) => !placedT.has(t._i));
+        ts.forEach((t) => placedT.add(t._i));
+        if (ts.length) rows.push(`<tr class="thr"><td colspan="4">${ts.map(threadHtml).join('')}</td></tr>`);
+      }
+      if (nb) nb.forEach((n) => { if (!(ed && ed.id === n.id)) rows.push(noteBox(n)); });
+      if (ed && ed.line && ed.side + ':' + ed.line === k) rows.push(`<tr class="noteed"><td colspan="4"><div class="nbox editing"><span class="ntag">${ed.id ? 'Edit note' : 'Note'} &middot; private (Enter saves, Shift+Enter newline, Esc cancels)</span><textarea class="note-ta" rows="2" placeholder="Your note for ${esc(f.path)}:${ed.line}">${esc(ed.draft || '')}</textarea></div></td></tr>`);
     }
-  }
+  });
   const orphan = (fnd || []).filter((x) => !x.line || !placed.has(x.line));
-  return { html: rows.join(''), truncated, orphan };
+  const orphanT = thr.filter((t) => !placedT.has(t._i));
+  return { html: rows.join(''), truncated, orphan, orphanT };
 }
 function renderedMd(f) {
   const parts = []; let prevEnd = null;
@@ -1142,6 +1456,8 @@ function renderDiff() {
   const isCommit = !!d.commit;
   const c = isCommit ? allCommits().find((x) => x.sha === d.commit) : null;
   const cc = isCommit ? ensureCommit(d.commit) : null;
+  if (isCommit && cc.data && (cc.data.files || []).length && !(cc.data.files || []).some((x) => x.path === d.path)) d.path = cc.data.files[0].path; // list was not loaded when the commit was selected
+  if (d.path !== el._seenPath) { el._seenPath = d.path; hoverHunk = null; }
   const dm0 = el.querySelector('.dv-main'), dn0 = el.querySelector('.dv-nav');
   const st = { main: dm0 ? dm0.scrollTop : 0, nav: dn0 ? dn0.scrollTop : 0, path: el._path };
   let f = null;
@@ -1155,11 +1471,11 @@ function renderDiff() {
   const ci = isCommit ? cl.findIndex((x) => x.sha === d.commit) : -1;
   let body = '';
   if (isCommit && cc.loading) body = '<div class="progmsg" style="max-width:none"><span class="spinner"></span><span>Loading commit diff…</span></div>';
-  else if (isCommit && cc.error) body = `<div class="errbox">${esc(cc.error)}</div>`;
+  else if (isCommit && cc.error) body = `<div class="errbox">${esc(cc.error)}</div><div class="actions" style="margin-top:10px"><button class="btn" data-act="retryCommit" data-sha="${esc(d.commit)}">Retry</button></div>`;
   else if (!f) body = '<div class="dv-notice">No file selected.</div>';
   else {
     const fnd = isCommit ? [] : openFindingsAll(m, f.path);
-    const dv = f.binary ? null : diffRows(f, fnd, ui.diffLimit);
+    const dv = f.binary ? null : diffRows(f, fnd, ui.diffLimit, isCommit, d.commit || null);
     const isMd = /\.(md|mdx|markdown)$/i.test(f.path);
     const rl = new Map();
     [...(m.relOut.get(f.path) || []).map((r) => [r.to, r.kind]), ...(m.relIn.get(f.path) || []).map((r) => [r.from, r.kind])].forEach(([p, k]) => { if (!rl.has(p)) rl.set(p, k); });
@@ -1172,11 +1488,12 @@ function renderDiff() {
     else if (!(f.hunks || []).length) main = '<div class="dv-notice">No textual changes (rename, mode change or empty file).</div>';
     else {
       main = (dv.orphan.length ? `<div style="max-width:1100px;margin-bottom:12px"><h3 style="font-size:11.5px;text-transform:uppercase;letter-spacing:.07em;color:var(--text-faint)">File-level findings</h3>${dv.orphan.map((x) => findingHtml(x)).join('')}</div>` : '') +
+        (dv.orphanT.length ? `<div class="orphant"><h3>Review threads not anchored to a visible line</h3>${dv.orphanT.map(threadHtml).join('')}</div>` : '') +
         `<table class="diff"><tbody>${dv.html}</tbody></table>` +
         (dv.truncated ? `<div style="margin-top:12px"><button class="btn" data-act="showAllDiff">Show remaining ${dv.truncated} lines</button></div>` : '') +
         (f.truncated ? '<div class="partial" style="margin-top:10px">This diff was truncated by the server.</div>' : '');
     }
-    body = sumBox + commitBox + main;
+    body = dvFlags(m, f, isCommit) + sumBox + commitBox + main;
   }
   const nav = (() => {
     if (isCommit) return `<div class="grp">Files in ${esc(c ? c.short_sha : '')}</div>` + paths.map((p) => navRow(m, p, p === d.path)).join('');
@@ -1203,12 +1520,34 @@ function renderDiff() {
   if (dn) { dn.scrollTop = st.nav; const cur = dn.querySelector('.row.cur'); if (cur && !same) cur.scrollIntoView({ block: 'nearest' }); }
   if (d.line && !same) setTimeout(() => flashLine(d.line), 30);
 }
+// chips above the diff, only when the file has something to flag
+function dvFlags(m, f, isCommit) {
+  if (isCommit) return '';
+  const out = [];
+  const pt = m.patOf.get(f.path);
+  if (pt && pt.files.length > 1) {
+    const out1 = (pt.outliers || []);
+    out.push(`<button class="chip accent cbtn ${ui.patOpen ? 'on' : ''}" data-act="patToggle" title="${esc(pt.label || '')}">Same change in ${pt.files.length} files${out1.length ? ` (${out1.length} differ${out1.length > 1 ? '' : 's'})` : ''}${out1.includes(f.path) ? ' \u2014 this one differs' : ''}</button>`);
+  }
+  if (f.untested) out.push('<span class="chip warn" title="No test in this PR touches this file">untested</span>');
+  const nh = (f.hunks || []).filter((h) => h.noise).length;
+  if (nh) out.push(`<span class="chip" title="Noisy hunks are collapsed; click one to expand">${nh} noisy hunk${nh > 1 ? 's' : ''} collapsed</span>`);
+  if (m.sinceFiles && m.sinceFiles.has(f.path)) out.push('<span class="chip accent">changed since your review</span>');
+  if (!out.length) return '';
+  let more = '';
+  if (pt && ui.patOpen) {
+    more = `<div class="patlist"><div class="pl-h">${esc(pt.label || 'Repeated change')}<span class="grow"></span><button class="btn sm" data-act="markPattern" data-path="${esc(f.path)}">Mark identical viewed <span class="kbd">Shift+V</span></button></div>${pt.files.filter((p) => m.byPath.has(p)).map((p) => `<button class="rchip ${(pt.outliers || []).includes(p) ? 'diff' : ''}" data-act="navFile" data-path="${esc(p)}" title="${esc(p)}">${ui.viewed.has(p) ? '\u2713 ' : ''}${esc(basename(p))}${(pt.outliers || []).includes(p) ? ' (differs)' : ''}</button>`).join('')}</div>`;
+  }
+  return `<div class="dv-flags">${out.join('')}</div>${more}`;
+}
 function openFindingsAll(m, p) { return m.findings.get(p) || []; }
 function navRow(m, p, cur) {
   const f = m.byPath.get(p);
   const n = f ? openFindings(m, p).length : 0;
   const v = ui.viewed.has(p);
-  return `<div class="row ${cur ? 'cur' : ''} ${v ? 'viewed' : ''}" data-act="navFile" data-path="${esc(p)}" title="${esc(p)}"><span class="dot ${f ? fRisk(f) : ''}"></span><span class="nm">${v ? '<span class="vchk">\u2713</span> ' : ''}${esc(basename(p))}</span>${n ? `<span class="badge">${n}</span>` : ''}${f ? `<span class="stat pm"><span class="add">+${f.additions}</span> <span class="del">&minus;${f.deletions}</span></span>` : ''}</div>`;
+  const sv = sinceSet(m), un = f ? unresolved(m, p) : 0;
+  const dimmed = (sv && !sv.has(p)) || (f && (f.noise_ratio || 0) >= 1);
+  return `<div class="row ${cur ? 'cur' : ''} ${v ? 'viewed' : ''} ${dimmed ? 'faint' : ''}" data-act="navFile" data-path="${esc(p)}" title="${esc(p)}"><span class="dot ${f ? fRisk(f) : ''}"></span><span class="nm">${v ? '<span class="vchk">\u2713</span> ' : ''}${esc(basename(p))}</span>${un ? `<span class="badge info" title="${un} unresolved thread${un > 1 ? 's' : ''}">${un}</span>` : ''}${n ? `<span class="badge">${n}</span>` : ''}${f ? `<span class="stat pm"><span class="add">+${f.additions}</span> <span class="del">&minus;${f.deletions}</span></span>` : ''}</div>`;
 }
 
 /* ------------------------------------------------------------------ inbox / landing */
@@ -1301,11 +1640,13 @@ function renderLegend() {
     const inner = { code: `<circle cx="6" cy="6" r="5"/>`, test: `<path d="M6 .8L11.2 6 6 11.2.8 6z"/>`, docs: `<rect x="1" y="1" width="10" height="10" rx="2"/>`, config: `<path d="M3.2 1h5.6L11.5 6 8.8 11H3.2L.5 6z"/>`, asset: `<path d="M6 1l5.2 9.5H.8z"/>`, generated: `<path d="M3.6 1h4.8L11 3.6v4.8L8.4 11H3.6L1 8.4V3.6z"/>`, other: `<rect x="0.5" y="2.5" width="11" height="7" rx="3.5"/>` }[k] || '<circle cx="6" cy="6" r="5"/>';
     return `<svg width="11" height="11" viewBox="0 0 12 12" fill="${c}">${inner}</svg>`;
   };
-  const riskRow = colorBy === 'risk' ? `<div class="row">${['high', 'medium', 'low'].map((r) => `<span class="it"><span class="dot ${r}"></span>${r}</span>`).join('')}<span class="it"><span class="dot"></span>pending</span><span class="hint">· size = lines</span></div>` : '';
+  const riskRow = colorBy === 'risk' ? `<div class="row">${['high', 'medium', 'low'].map((r) => `<span class="it"><span class="dot ${r}"></span>${r}</span>`).join('')}<span class="it"><span class="dot"></span>${S.stage === 'ready' ? 'unanalyzed' : 'pending'}</span><span class="hint">· size = lines</span></div>` : '';
   const shapeRow = `<div class="row">${kinds.map((k) => `<span class="it">${shape(k, colorBy === 'kind' ? `var(--kind-${k})` : '')}${k}</span>`).join('')}${colorBy === 'kind' ? '<span class="hint">· size = lines</span>' : ''}</div>`;
   const relRow = showRel ? `<div class="row">${ui.focus ? relk.map((k) => `<span class="it"><span class="ln ${k === 'related' ? 'dot3' : ''}" style="color:var(--rel-${k})"></span>${k}</span>`).join('') : '<span class="it"><span class="ln solid"></span>group link (width = count)</span><span class="hint">select a file for its links</span>'}</div>` : '';
+  const hasBadge = (pre) => m.files.some((f) => (pre === 't' ? unresolved(m, f.path) : 0));
+  const extra = [m.patExemplar.size ? '<span class="it"><b class="lb" style="background:var(--kind-docs)">\u00d7N</b>same change in N files</span>' : '', hasBadge('t') ? '<span class="it"><b class="lb" style="background:var(--accent)">2</b>unresolved threads</span>' : ''].filter(Boolean);
   el.innerHTML = riskRow + shapeRow + relRow +
-    `<div class="row hint">dbl-click: ${ui.focus ? 'open diff' : 'open / dive in'} · v: viewed · pie = risk mix</div>`;
+    `<div class="row hint">${extra.join('')}dbl-click: ${ui.focus ? 'open diff' : 'open / dive in'} · v: viewed · pie = risk mix · h: shortcuts</div>`;
 }
 function renderCrumbs() {
   const el = $('crumbs');
@@ -1319,7 +1660,7 @@ function renderCrumbs() {
 }
 
 /* ------------------------------------------------------------------ main refresh */
-let rafPending = false;
+let rafPending = false, hoverHunk = null;
 function refresh() {
   if (!S) return;
   initCy();
@@ -1339,18 +1680,49 @@ function refresh() {
   renderPanel();
   renderDiff();
   renderInbox();
+  renderPop();
+  renderAsk();
+  const es = $('emptystate');
+  es.hidden = !(S.stage === 'ready' && S.pr && !hasGraph);
   $('stage').classList.toggle('nograph', !hasGraph);
   $('app').classList.toggle('idle', S.stage === 'idle');
 }
 
 /* ------------------------------------------------------------------ events */
 document.addEventListener('click', (e) => {
-  askPermission();
+  const ln = e.target.closest && e.target.closest('#diffview td.ln');
+  if (ln && ui.diff && S && S.pr) {
+    const tr = ln.parentElement;
+    const side = tr.classList.contains('del') ? 'o' : 'n';
+    const line = side === 'o' ? +tr.dataset.old : +tr.dataset.new;
+    const quote = (tr.querySelector('td.tx') || {}).textContent || '';
+    if (line) { ui.noteEdit = { path: ui.diff.path, line, side, commit: ui.diff.commit || null, quote, draft: '' }; bump(); return; }
+  }
+  if (ui.pop && !e.target.closest('#pop') && !e.target.closest('[data-act="notesPop"],[data-act="help"]')) { ui.pop = null; bump(); }
   const t = e.target.closest('[data-act]');
   if (!t) { if (e.target.id === 'drawer-scrim') { ui.drawer = false; bump(); } return; }
   const a = t.dataset.act, d = t.dataset;
   switch (a) {
     case 'selPr': selectPr(); break;
+    case 'help': ui.pop = ui.pop === 'help' ? null : 'help'; bump(); break;
+    case 'closePop': ui.pop = null; bump(); break;
+    case 'notesPop': ui.pop = ui.pop === 'notes' ? null : 'notes'; bump(); break;
+    case 'copyNotes': copyText(notesMarkdown()); break;
+    case 'delNote': { const l = notesNow(); const i = l.findIndex((n) => n.id === +d.id); if (i >= 0) l.splice(i, 1); if (ui.noteEdit && ui.noteEdit.id === +d.id) ui.noteEdit = null; bump(); break; }
+    case 'editNote': { const n = notesNow().find((x) => x.id === +d.id); if (n) { ui.noteEdit = { id: n.id, path: n.path, line: n.line, side: n.side, commit: n.commit, quote: n.quote, draft: n.text }; bump(); } break; }
+    case 'noteFinding': { const f = (S.review.result.findings || [])[+d.fi]; if (f) addFindingNote(f); break; }
+    case 'descCheck': ui.folds.add('desc'); ui.tab = 'overview'; ui.sel = { type: 'pr' }; ui.panelTop = true; bump(); setTimeout(() => { const el = document.querySelector('details[data-fold="desc"]'); if (el) el.scrollIntoView({ block: 'center' }); }, 30); break;
+    case 'toggleSince': toggleSince(); break;
+    case 'patToggle': ui.patOpen = !ui.patOpen; bump(); break;
+    case 'markPattern': markPatternViewed(d.path); break;
+    case 'toggleThread': { const k = d.key; if (ui.openThreads.has(k)) ui.openThreads.delete(k); else ui.openThreads.add(k); bump(); break; }
+    case 'expandNoise': ui.noiseOpen.add(d.key); bump(); break;
+    case 'collapseNoise': ui.noiseOpen.delete(d.key); bump(); break;
+    case 'explainHunk': if (ui.diff) explainHunk(ui.diff.path, +d.hi); break;
+    case 'askToggle': ui.ask.drawer = !ui.ask.drawer; renderAsk(); break;
+    case 'askClear': ui.ask.items = []; renderAsk(); break;
+    case 'closeAsk': closeAsk(); break;
+    case 'retryCommit': ensureCommit(d.sha, true); bump(); break;
     case 'selGroup': selectGroup(d.id); break;
     case 'selFile': selectFile(d.path); break;
     case 'selFileLine': if (model().byPath.has(d.path)) { selectFile(d.path); if (d.line) openDiff(d.path, +d.line); } break;
@@ -1408,12 +1780,25 @@ document.addEventListener('input', (e) => {
   if (e.target.matches && e.target.matches('[data-filter]')) { ui.inboxFilter = e.target.value; renderInbox(); }
 });
 document.addEventListener('dblclick', () => askPermission());
+document.addEventListener('pointerdown', askPermission, { once: true });
+document.addEventListener('mouseover', (e) => { const tr = e.target.closest && e.target.closest('#diffview tr[data-hi]'); if (tr) hoverHunk = +tr.dataset.hi; });
+document.addEventListener('toggle', (e) => { const k = e.target.dataset && e.target.dataset.fold; if (k) { if (e.target.open) ui.folds.add(k); else ui.folds.delete(k); } }, true);
+document.addEventListener('input', (e) => { if (e.target.matches && e.target.matches('.note-ta') && ui.noteEdit) ui.noteEdit.draft = e.target.value; });
+document.addEventListener('submit', (e) => { if (e.target.id === 'askform') { e.preventDefault(); const i = $('askinput'); const q = i.value; i.value = ''; submitAsk(q); } });
 document.addEventListener('keydown', (e) => {
   askPermission();
   const tag = (e.target.tagName || '').toLowerCase();
   const typing = tag === 'input' || tag === 'textarea';
+  if (e.target.classList && e.target.classList.contains('note-ta')) {
+    if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); saveNote(); }
+    else if (e.key === 'Escape') { e.preventDefault(); ui.noteEdit = null; bump(); }
+    return;
+  }
   if (e.key === 'Escape') {
     if (typing && e.target.id !== 'search') { e.target.blur(); }
+    if (ui.pop) { ui.pop = null; bump(); return; }
+    if (ui.noteEdit) { ui.noteEdit = null; bump(); return; }
+    if (ui.ask.open) { closeAsk(); return; }
     if (ui.drawer) { ui.drawer = false; bump(); }
     else if (ui.diff) closeDiff();
     else if (ui.search) { const s = $('search'); s.value = ''; ui.search = ''; applyHighlight(); updateToolbar(); }
@@ -1425,6 +1810,11 @@ document.addEventListener('keydown', (e) => {
   if (typing || e.metaKey || e.ctrlKey || e.altKey) return;
   if (!S) return;
   if (e.key === '/') { e.preventDefault(); $('search').focus(); return; }
+  if (e.key === '?') { e.preventDefault(); openAsk(); return; }
+  if (e.key === 'h') { ui.pop = ui.pop === 'help' ? null : 'help'; bump(); return; }
+  if (e.key === 'd') { toggleSince(); return; }
+  if (e.key === 'V') { markPatternViewed(curPath()); return; }
+  if (e.key === 'e' && ui.diff && !ui.diff.commit) { explainAtCursor(); return; }
   if (e.key === '[') { stepCommit(-1); return; }
   if (e.key === ']') { stepCommit(1); return; }
   if (e.key === 'v') { toggleViewed(ui.diff ? ui.diff.path : ui.sel.type === 'file' ? ui.sel.path : null); return; }
@@ -1437,7 +1827,7 @@ document.addEventListener('keydown', (e) => {
   if (e.key === 'f') fit(true);
   else if (e.key === 'r') { showRel = !showRel; bump(); }
   else if (e.key === 'j' || e.key === 'k') {
-    const l = ui.focus ? m.groupById.get(ui.focus).files : m.order;
+    const l = sinceList(ui.focus ? m.groupById.get(ui.focus).files : m.order);
     if (!l.length) return;
     let i = ui.sel.type === 'file' ? l.indexOf(ui.sel.path) : -1;
     i = e.key === 'j' ? Math.min(l.length - 1, i + 1) : Math.max(0, i < 0 ? 0 : i - 1);
@@ -1446,6 +1836,17 @@ document.addEventListener('keydown', (e) => {
   else if (e.key === 'Enter' && ui.sel.type === 'group') diveGroup(ui.sel.id);
 });
 
+function explainAtCursor() {
+  const trs = [...document.querySelectorAll('#diffview tr.hunk')];
+  if (!trs.length) return;
+  let hi = hoverHunk != null && trs.some((t) => +t.dataset.hi === hoverHunk) ? hoverHunk : null;
+  if (hi == null) {
+    const top = (document.querySelector('.dv-main') || { getBoundingClientRect: () => ({ top: 0 }) }).getBoundingClientRect().top;
+    const t = trs.find((x) => x.getBoundingClientRect().bottom > top + 12) || trs[0];
+    hi = +t.dataset.hi;
+  }
+  explainHunk(ui.diff.path, hi);
+}
 function applyTheme() {
   if (theme) document.documentElement.setAttribute('data-theme', theme); else document.documentElement.removeAttribute('data-theme');
   if (cy) { cy.style(buildStyle()); }
@@ -1459,6 +1860,7 @@ buildToolbar();
 applyTheme();
 if (MOCK === 'watch') { showTimeline = true; }
 if (qs.get('timeline') === '1') showTimeline = true;
+startSse();
 poll().then(() => {
   if (qs.get('commit') && S && S.pr) {
     const c = allCommits().find((x) => x.short_sha === qs.get('commit'));
@@ -1470,5 +1872,5 @@ poll().then(() => {
   if (qs.get('drawer')) { ui.drawer = true; bump(); loadInbox(); }
   if (qs.get('tab')) { ui.tab = qs.get('tab'); bump(); }
 });
-window.__vpr = { get state() { return S; }, ui, selectFile, openDiff, get cy() { return cy; } };
+window.__vpr = { get state() { return S; }, get sse() { return { ok: sseOk, rs: sse && sse.readyState }; }, ui, selectFile, openDiff, get cy() { return cy; } };
 })();

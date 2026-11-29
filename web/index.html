@@ -20,12 +20,15 @@
       <div id="legend"></div>
       <div id="tip" hidden></div>
       <div id="landing" hidden></div>
+      <div id="emptystate" hidden><div><b>No file changes in this PR</b><span>Nothing to visualize or review here.</span></div></div>
     </section>
     <aside id="panel" aria-label="Details"></aside>
     <div id="diffview" hidden></div>
   </main>
   <div id="drawer-scrim" hidden></div>
   <aside id="drawer" hidden></aside>
+  <div id="pop" hidden></div>
+  <div id="ask" hidden><div id="askdrawer" hidden></div><form id="askform" autocomplete="off"><span id="askscope" class="chip"></span><input id="askinput" type="text" placeholder="Ask a question about this selection…" spellcheck="false"><button class="btn primary sm" type="submit">Ask</button><button class="btn ghost sm" type="button" data-act="closeAsk">Esc</button></form></div>
   <div id="toasts"></div>
 </div>
 <script src="/assets/vendor/cytoscape.min.js"></script>
