@@ -1,0 +1,279 @@
+//! Serde types matching the State JSON contract in docs/SPEC.md.
+
+use serde::{Deserialize, Serialize};
+
+#[derive(Serialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum Stage {
+    #[default]
+    Idle,
+    Fetching,
+    Categorizing,
+    Relating,
+    Ready,
+    Error,
+}
+
+impl Stage {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Stage::Idle => "idle",
+            Stage::Fetching => "fetching",
+            Stage::Categorizing => "categorizing",
+            Stage::Relating => "relating",
+            Stage::Ready => "ready",
+            Stage::Error => "error",
+        }
+    }
+}
+
+#[derive(Serialize, Clone, Default, Debug)]
+pub struct Progress {
+    pub done: u32,
+    pub total: u32,
+    pub message: String,
+}
+
+#[derive(Serialize, Clone, Debug)]
+pub struct Comment {
+    pub author: String,
+    pub body: String,
+    pub path: Option<String>,
+    pub line: Option<u32>,
+    pub created_at: String,
+}
+
+#[derive(Serialize, Clone, Debug, PartialEq, Eq)]
+pub struct Commit {
+    pub sha: String,
+    pub short_sha: String,
+    pub message: String,
+    pub author: String,
+    pub date: String,
+    pub files: Option<Vec<String>>,
+}
+
+impl Commit {
+    pub fn new(sha: &str, message: &str, author: &str, date: &str) -> Commit {
+        Commit {
+            sha: sha.to_string(),
+            short_sha: sha.chars().take(7).collect(),
+            message: message.to_string(),
+            author: author.to_string(),
+            date: date.to_string(),
+            files: None,
+        }
+    }
+}
+
+#[derive(Serialize, Clone, Debug, Default)]
+pub struct Pr {
+    pub provider: String,
+    pub url: String,
+    pub number: u64,
+    pub title: String,
+    pub body: String,
+    pub author: String,
+    pub state: String,
+    pub draft: bool,
+    pub base: String,
+    pub head: String,
+    pub labels: Vec<String>,
+    pub reviewers: Vec<String>,
+    pub assignees: Vec<String>,
+    pub created_at: String,
+    pub updated_at: String,
+    pub additions: u64,
+    pub deletions: u64,
+    pub commits: u64,
+    pub commits_list: Vec<Commit>,
+    pub comments: Vec<Comment>,
+}
+
+#[derive(Serialize, Clone, Copy, PartialEq, Eq, Debug)]
+#[serde(rename_all = "lowercase")]
+pub enum LineKind {
+    Context,
+    Add,
+    Del,
+}
+
+#[derive(Serialize, Clone, Debug, PartialEq, Eq)]
+pub struct DiffLine {
+    pub kind: LineKind,
+    pub old: Option<u32>,
+    pub new: Option<u32>,
+    pub text: String,
+}
+
+#[derive(Serialize, Clone, Debug, PartialEq, Eq)]
+pub struct Hunk {
+    pub header: String,
+    pub old_start: u32,
+    pub old_lines: u32,
+    pub new_start: u32,
+    pub new_lines: u32,
+    pub lines: Vec<DiffLine>,
+}
+
+#[derive(Serialize, Clone, Copy, PartialEq, Eq, Debug)]
+#[serde(rename_all = "lowercase")]
+pub enum FileStatus {
+    Added,
+    Modified,
+    Deleted,
+    Renamed,
+}
+
+impl FileStatus {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            FileStatus::Added => "added",
+            FileStatus::Modified => "modified",
+            FileStatus::Deleted => "deleted",
+            FileStatus::Renamed => "renamed",
+        }
+    }
+}
+
+#[derive(Serialize, Clone, Debug, PartialEq, Eq, Default)]
+pub struct Analysis {
+    pub category: String,
+    pub summary: String,
+    pub kind: String,
+    pub risk: String,
+    pub risk_reason: String,
+    pub key_changes: Vec<String>,
+}
+
+#[derive(Serialize, Clone, Debug)]
+pub struct FileDiff {
+    pub path: String,
+    pub old_path: Option<String>,
+    pub status: FileStatus,
+    pub additions: u32,
+    pub deletions: u32,
+    pub binary: bool,
+    pub hunks: Vec<Hunk>,
+    pub truncated: bool,
+    pub analysis: Option<Analysis>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct Group {
+    pub id: String,
+    pub title: String,
+    pub summary: String,
+    pub files: Vec<String>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct Relationship {
+    pub from: String,
+    pub to: String,
+    pub kind: String,
+    pub reason: String,
+}
+
+#[derive(Serialize, Clone, Debug, Default, PartialEq, Eq)]
+pub struct Graph {
+    pub overview: String,
+    pub groups: Vec<Group>,
+    pub relationships: Vec<Relationship>,
+    pub review_order: Vec<String>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Finding {
+    pub path: String,
+    pub line: Option<u32>,
+    pub severity: String,
+    pub title: String,
+    pub body: String,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct ReviewResult {
+    pub verdict: String,
+    pub summary: String,
+    pub findings: Vec<Finding>,
+}
+
+#[derive(Serialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum ReviewStatus {
+    #[default]
+    Idle,
+    Running,
+    Done,
+    Error,
+}
+
+#[derive(Serialize, Clone, Debug, Default)]
+pub struct Review {
+    pub status: ReviewStatus,
+    pub error: Option<String>,
+    pub result: Option<ReviewResult>,
+}
+
+#[derive(Serialize, Clone, Debug, Default)]
+pub struct Stats {
+    pub ai_calls: u32,
+    pub cost_usd: f64,
+    pub elapsed_ms: u64,
+}
+
+#[derive(Serialize, Clone, Debug, Default)]
+pub struct Watch {
+    pub head_sha: String,
+    pub latest_head_sha: String,
+    pub new_commits: Vec<Commit>,
+    pub checked_at: String,
+}
+
+#[derive(Serialize, Clone, Debug)]
+pub struct CommitDetail {
+    pub sha: String,
+    pub message: String,
+    pub author: String,
+    pub date: String,
+    pub files: Vec<FileDiff>,
+}
+
+#[derive(Serialize, Clone, Debug, Default)]
+pub struct State {
+    pub stage: Stage,
+    pub generation: u64,
+    pub progress: Progress,
+    pub error: Option<String>,
+    pub pr: Option<Pr>,
+    pub files: Vec<FileDiff>,
+    pub graph: Option<Graph>,
+    pub review: Review,
+    pub stats: Stats,
+    pub watch: Option<Watch>,
+}
+
+/// A PR as listed in the inbox.
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub struct InboxPr {
+    pub provider: String,
+    pub url: String,
+    pub repo: String,
+    pub number: u64,
+    pub title: String,
+    pub author: String,
+    pub draft: bool,
+    pub updated_at: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub additions: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub deletions: Option<u64>,
+}
+
+#[derive(Serialize, Clone, Debug, Default)]
+pub struct Inbox {
+    pub authored: Vec<InboxPr>,
+    pub review_requested: Vec<InboxPr>,
+    pub errors: Vec<String>,
+}
