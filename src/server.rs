@@ -172,13 +172,15 @@ async fn events(State(app): State<App>) -> Sse<impl Stream<Item = Result<Event, 
 #[derive(Deserialize, Default)]
 struct ReviewReq {
     pr: Option<String>,
+    agents: Option<Vec<String>>,
 }
 
 /// The body is optional (`{"pr": "<normalized url>"}`); an empty or unparsable body means the active PR.
 async fn review(State(app): State<App>, body: Bytes) -> Response {
     let req: ReviewReq = serde_json::from_slice(&body).unwrap_or_default();
-    match app.start_review(req.pr.as_deref()) {
+    match app.start_review(req.pr.as_deref(), req.agents.as_deref()) {
         Ok(()) => (StatusCode::ACCEPTED, Json(json!({"status": "running"}))).into_response(),
+        Err(ReviewError::BadRequest(e)) => (StatusCode::BAD_REQUEST, Json(json!({"error": e}))).into_response(),
         Err(ReviewError::NotFound(e)) => (StatusCode::NOT_FOUND, Json(json!({"error": e}))).into_response(),
         Err(ReviewError::Conflict(e)) => (StatusCode::CONFLICT, Json(json!({"error": e}))).into_response(),
     }
@@ -296,7 +298,10 @@ mod tests {
             haiku_model: "h".into(),
             sonnet_model: "s".into(),
             opus_model: "o".into(),
-            auto_opus: false,
+            codex_model: None,
+            auto_review: false,
+            agents: vec![],
+            default_agents: vec![],
             watch_interval: Duration::from_secs(60),
         });
         let router = router(app, 7893);

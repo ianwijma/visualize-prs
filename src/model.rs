@@ -1,6 +1,7 @@
 //! Serde types matching the State JSON contract in docs/SPEC.md.
 
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 #[derive(Serialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
 #[serde(rename_all = "lowercase")]
@@ -232,11 +233,69 @@ pub struct Graph {
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct Finding {
+    /// Stable id, `<agent>-<n>`.
+    pub id: String,
+    pub agent: String,
     pub path: String,
     pub line: Option<u32>,
+    pub end_line: Option<u32>,
+    /// Always "RIGHT" (new side) for now.
+    pub side: String,
     pub severity: String,
     pub title: String,
     pub body: String,
+    pub suggestion: Option<Suggestion>,
+    /// Other agents that reported an overlapping finding (same path, ranges within 3 lines).
+    pub agreed_by: Vec<String>,
+}
+
+/// Proposed replacement for the new-side lines `start_line..=end_line` (empty string = delete them).
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Suggestion {
+    pub replacement: String,
+    pub start_line: u32,
+    pub end_line: u32,
+}
+
+/// The reviewer agents vpr can run (local CLIs on the user's own login).
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, PartialOrd, Ord)]
+pub enum Agent {
+    Claude,
+    Codex,
+}
+
+impl Agent {
+    pub const ALL: [Agent; 2] = [Agent::Claude, Agent::Codex];
+
+    pub fn id(self) -> &'static str {
+        match self {
+            Agent::Claude => "claude",
+            Agent::Codex => "codex",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Agent::Claude => "Claude Opus",
+            Agent::Codex => "Codex",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Agent> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "claude" | "opus" => Some(Agent::Claude),
+            "codex" => Some(Agent::Codex),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub struct ReviewAgent {
+    pub id: &'static str,
+    pub label: &'static str,
+    pub available: bool,
+    pub reason: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -257,9 +316,16 @@ pub enum ReviewStatus {
 }
 
 #[derive(Serialize, Clone, Debug, Default)]
-pub struct Review {
+pub struct AgentReview {
     pub status: ReviewStatus,
     pub error: Option<String>,
+    /// Model used (`null` for Codex without `--codex-model`: the user's Codex config decides).
+    pub model: Option<String>,
+    pub duration_ms: Option<u64>,
+    /// `null` when the agent does not report a cost (Codex).
+    pub cost_usd: Option<f64>,
+    /// Tokens used, when the agent reports them (Codex).
+    pub tokens: Option<u64>,
     pub result: Option<ReviewResult>,
 }
 
@@ -335,7 +401,8 @@ pub struct State {
     pub pr: Option<Pr>,
     pub files: Vec<FileDiff>,
     pub graph: Option<Graph>,
-    pub review: Review,
+    pub reviews: BTreeMap<String, AgentReview>,
+    pub review_agents: Vec<ReviewAgent>,
     pub stats: Stats,
     pub watch: Option<Watch>,
     pub description_check: Option<DescriptionCheck>,

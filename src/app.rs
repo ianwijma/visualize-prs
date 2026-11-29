@@ -5,7 +5,7 @@ use crate::model::*;
 use crate::url::{self, PrRef};
 use crate::{ai, analyze, noise, provider};
 use anyhow::{anyhow, bail, Result};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use parking_lot::RwLock;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -18,7 +18,14 @@ pub struct Opts {
     pub haiku_model: String,
     pub sonnet_model: String,
     pub opus_model: String,
-    pub auto_opus: bool,
+    /// `None`: the model from the user's Codex config.
+    pub codex_model: Option<String>,
+    /// Start the review automatically once the graph is ready.
+    pub auto_review: bool,
+    /// Every known reviewer with its availability (detected at startup).
+    pub agents: Vec<ReviewAgent>,
+    /// Reviewers started when a request names none (and by `--review`): `--reviewers` (default all) that are available.
+    pub default_agents: Vec<Agent>,
     pub watch_interval: Duration,
 }
 
@@ -77,7 +84,7 @@ impl Slot {
             repo,
             provider: self.pr_ref.provider().to_string(),
             stage: self.state.stage,
-            review_status: self.state.review.status,
+            review_status: combined_review_status(&self.state.reviews),
             files: self.state.files.len() as u64,
             additions: pr.map(|p| p.additions).unwrap_or(0),
             deletions: pr.map(|p| p.deletions).unwrap_or(0),
@@ -184,18 +191,34 @@ impl std::error::Error for TargetError {}
 struct Tasks {
     pipeline: Option<JoinHandle<()>>,
     watcher: Option<JoinHandle<()>>,
-    review: Option<JoinHandle<()>>,
+    reviews: HashMap<Agent, JoinHandle<()>>,
 }
 
 impl Tasks {
     fn abort_all(&mut self) {
-        for h in [self.pipeline.take(), self.watcher.take(), self.review.take()].into_iter().flatten() {
+        for h in [self.pipeline.take(), self.watcher.take()].into_iter().flatten().chain(self.reviews.drain().map(|(_, h)| h)) {
             h.abort();
         }
     }
 }
 
+/// One status for the session list: running if any agent runs, else done if any finished, else error, else idle.
+fn combined_review_status(reviews: &BTreeMap<String, AgentReview>) -> ReviewStatus {
+    let any = |st: ReviewStatus| reviews.values().any(|r| r.status == st);
+    if any(ReviewStatus::Running) {
+        ReviewStatus::Running
+    } else if any(ReviewStatus::Done) {
+        ReviewStatus::Done
+    } else if any(ReviewStatus::Error) {
+        ReviewStatus::Error
+    } else {
+        ReviewStatus::Idle
+    }
+}
+
 pub enum ReviewError {
+    /// 400: unknown or unavailable agent.
+    BadRequest(String),
     /// 404: the `pr` is not in this session.
     NotFound(String),
     /// 409: not ready, no files, ...
@@ -241,10 +264,16 @@ impl Shared {
     /// The active PR's state (or an empty idle state before anything was opened).
     pub fn snapshot(&self) -> State {
         let g = self.inner.read();
-        match g.active_slot() {
+        let mut st = match g.active_slot() {
             Some(s) => s.snapshot(g.generation),
             None => State { generation: g.generation, ..State::default() },
+        };
+        // Every known agent has an entry (idle until it runs).
+        for a in &self.opts.agents {
+            st.reviews.entry(a.id.to_string()).or_insert_with(AgentReview::default);
         }
+        st.review_agents = self.opts.agents.clone();
+        st
     }
 
     /// Every PR analysed (or being analysed) in this run, most recently opened first.
@@ -556,8 +585,8 @@ impl Shared {
                 }) {
                     return Ok(());
                 }
-                if self.opts.auto_opus {
-                    let _ = self.start_review_for(sid);
+                if self.opts.auto_review {
+                    let _ = self.start_review_for(sid, &self.opts.default_agents);
                 }
             }
             if sonnet_started && haiku.is_empty() && side.is_empty() {
@@ -682,27 +711,41 @@ impl Shared {
         Ok(ans)
     }
 
-    // ------------------------------------------------------------ Opus review
+    // ------------------------------------------------------------ AI review
 
-    /// Start the Opus review of the PR `pr` (else the active one). Idempotent while running.
-    pub fn start_review(self: &Arc<Self>, pr: Option<&str>) -> Result<(), ReviewError> {
+    /// Start the selected reviewers (`agents`: ids; none or empty = the defaults) on the PR `pr` (else the
+    /// active one). Idempotent per agent while it runs.
+    pub fn start_review(self: &Arc<Self>, pr: Option<&str>, agents: Option<&[String]>) -> Result<(), ReviewError> {
         let id = self.inner.read().target(pr).map(|s| s.id).map_err(|e| match e {
             TargetError::NoPr => ReviewError::Conflict("the PR analysis is not ready yet".into()),
             TargetError::Unknown(_) => ReviewError::NotFound(e.to_string()),
         })?;
-        self.start_review_for(id).map_err(ReviewError::Conflict)
+        let mut chosen: Vec<Agent> = Vec::new();
+        for a in agents.unwrap_or(&[]) {
+            let agent = Agent::parse(a).ok_or_else(|| ReviewError::BadRequest(format!("unknown reviewer `{a}` (use claude or codex)")))?;
+            if let Some(info) = self.opts.agents.iter().find(|i| i.id == agent.id()).filter(|i| !i.available) {
+                return Err(ReviewError::BadRequest(format!("{} is unavailable: {}", info.label, info.reason.clone().unwrap_or_default())));
+            }
+            if !chosen.contains(&agent) {
+                chosen.push(agent);
+            }
+        }
+        if chosen.is_empty() {
+            chosen = self.opts.default_agents.clone();
+        }
+        if chosen.is_empty() {
+            return Err(ReviewError::BadRequest("no reviewer is available (install the claude or codex CLI)".into()));
+        }
+        self.start_review_for(id, &chosen).map_err(ReviewError::Conflict)
     }
 
-    /// Start the Opus review for slot `id` (which need not be the active one).
-    fn start_review_for(self: &Arc<Self>, id: u64) -> Result<(), String> {
-        let (sid, pr, graph, files) = {
+    /// Start the given reviewers for slot `id` (which need not be the active one), in parallel.
+    fn start_review_for(self: &Arc<Self>, id: u64, agents: &[Agent]) -> Result<(), String> {
+        let (sid, pr, graph, files, started) = {
             let mut g = self.inner.write();
             let Some(slot) = g.slot_by_id(id) else {
                 return Err("the PR analysis is not ready yet".into());
             };
-            if slot.state.review.status == ReviewStatus::Running {
-                return Ok(());
-            }
             let (Some(pr), Some(graph)) = (slot.state.pr.clone(), slot.state.graph.clone()) else {
                 return Err("the PR analysis is not ready yet".into());
             };
@@ -712,33 +755,75 @@ impl Shared {
             if slot.state.files.is_empty() {
                 return Err("this PR has no changed files to review (the diff came back empty)".into());
             }
-            slot.state.review = Review { status: ReviewStatus::Running, error: None, result: None };
-            (slot.id, pr, graph, slot.state.files.clone())
-        };
-        self.tx.send_modify(|v| *v += 1);
-        eprintln!("vpr: [review] Opus review started");
-        let me = self.clone();
-        let model = self.opts.opus_model.clone();
-        let h = tokio::spawn(async move {
-            let t0 = Instant::now();
-            match ai::opus(&model, &pr, &graph, &files).await {
-                Ok((result, call)) => {
-                    let n = result.findings.len();
-                    me.update(sid, |s| {
-                        s.stats.ai_calls += 1;
-                        s.stats.cost_usd += call.cost;
-                        s.review = Review { status: ReviewStatus::Done, error: None, result: Some(result) };
-                    });
-                    eprintln!("vpr: [review] done in {:.1}s, {n} findings", t0.elapsed().as_secs_f64());
+            let mut started = Vec::new();
+            for &a in agents {
+                if slot.state.reviews.get(a.id()).is_some_and(|r| r.status == ReviewStatus::Running) {
+                    continue;
                 }
-                Err(e) => {
-                    let msg = format!("{e:#}");
-                    eprintln!("vpr: [review] failed: {msg}");
-                    me.update(sid, |s| s.review = Review { status: ReviewStatus::Error, error: Some(msg), result: None });
-                }
+                let model = match a {
+                    Agent::Claude => Some(self.opts.opus_model.clone()),
+                    Agent::Codex => self.opts.codex_model.clone(),
+                };
+                slot.state.reviews.insert(
+                    a.id().to_string(),
+                    AgentReview { status: ReviewStatus::Running, error: None, model, duration_ms: None, cost_usd: None, tokens: None, result: None },
+                );
+                started.push(a);
             }
-        });
-        self.store_task(sid, h, |t, h| t.review = Some(h));
+            (slot.id, pr, graph, slot.state.files.clone(), started)
+        };
+        if started.is_empty() {
+            return Ok(());
+        }
+        // Agreement marks of a finished agent may refer to the run that is being replaced.
+        self.update(sid, |s| ai::compute_agreement(&mut s.reviews));
+        self.tx.send_modify(|v| *v += 1);
+        for agent in started {
+            eprintln!("vpr: [review] {} review started", agent.label());
+            let me = self.clone();
+            let (pr, graph, files) = (pr.clone(), graph.clone(), files.clone());
+            let (opus, codex) = (self.opts.opus_model.clone(), self.opts.codex_model.clone());
+            let h = tokio::spawn(async move {
+                let t0 = Instant::now();
+                let res = ai::review(agent, &opus, codex.as_deref(), &pr, &graph, &files).await;
+                let duration_ms = t0.elapsed().as_millis() as u64;
+                match res {
+                    Ok((result, run)) => {
+                        let n = result.findings.len();
+                        me.update(sid, |s| {
+                            s.stats.ai_calls += run.calls;
+                            s.stats.cost_usd += run.cost_usd.unwrap_or(0.0);
+                            if let Some(r) = s.reviews.get_mut(agent.id()) {
+                                r.status = ReviewStatus::Done;
+                                r.error = None;
+                                r.duration_ms = Some(duration_ms);
+                                r.cost_usd = run.cost_usd;
+                                r.tokens = run.tokens;
+                                r.result = Some(result);
+                            }
+                            ai::compute_agreement(&mut s.reviews);
+                        });
+                        eprintln!("vpr: [review] {} done in {:.1}s, {n} findings", agent.label(), duration_ms as f64 / 1000.0);
+                    }
+                    Err(e) => {
+                        let msg = format!("{e:#}");
+                        eprintln!("vpr: [review] {} failed: {msg}", agent.label());
+                        me.update(sid, |s| {
+                            if let Some(r) = s.reviews.get_mut(agent.id()) {
+                                r.status = ReviewStatus::Error;
+                                r.error = Some(msg);
+                                r.duration_ms = Some(duration_ms);
+                                r.result = None;
+                            }
+                            ai::compute_agreement(&mut s.reviews);
+                        });
+                    }
+                }
+            });
+            self.store_task(sid, h, |t, h| {
+                t.reviews.insert(agent, h);
+            });
+        }
         Ok(())
     }
 
@@ -1026,7 +1111,10 @@ mod tests {
             haiku_model: "h".into(),
             sonnet_model: "s".into(),
             opus_model: "o".into(),
-            auto_opus: false,
+            codex_model: None,
+            auto_review: false,
+            agents: vec![],
+            default_agents: vec![Agent::Claude],
             watch_interval: Duration::from_secs(60),
         })
     }
@@ -1122,9 +1210,9 @@ mod tests {
         assert!(matches!(g.target(Some("garbage")), Err(TargetError::Unknown(_))));
         drop(g);
         // review and ask honour it
-        assert!(matches!(sh.start_review(Some("https://github.com/o/r/pull/9")), Err(ReviewError::NotFound(_))));
+        assert!(matches!(sh.start_review(Some("https://github.com/o/r/pull/9"), None), Err(ReviewError::NotFound(_))));
         // slot 1 exists but has no graph yet: conflict, not 404
-        assert!(matches!(sh.start_review(Some("https://github.com/o/r/pull/1")), Err(ReviewError::Conflict(_))));
+        assert!(matches!(sh.start_review(Some("https://github.com/o/r/pull/1"), None), Err(ReviewError::Conflict(_))));
     }
 
     #[tokio::test]

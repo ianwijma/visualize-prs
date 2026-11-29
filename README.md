@@ -2,7 +2,7 @@
 
 Visualize a GitHub or Bitbucket Cloud pull request as an AI-annotated mind map: PR, groups, files, with
 relationship edges between files. Click a node for a summary, dive in for the diff, step through commits,
-and optionally get a private Opus review.
+and optionally get a private AI review from Claude Opus and/or Codex.
 
 Nothing is written to disk and nothing is ever posted to the PR; within one run, analysed PRs are kept in memory until vpr exits.
 vpr only reads from GitHub/Bitbucket and talks to your own `claude` CLI login.
@@ -21,7 +21,7 @@ vpr https://bitbucket.org/<workspace>/<repo>/pull-requests/<n>
 vpr                      # opens on your PR inbox
 ```
 
-Options: `--port N` (default random), `--no-open`, `--opus` (run the Opus review automatically),
+Options: `--port N` (default random), `--no-open`, `--review` (alias `--opus`: run the AI review automatically), `--reviewers claude,codex` (default: every installed one), `--codex-model M`,
 `--concurrency N` (max parallel `claude` calls across all PRs, default 24; ask and review have a separate reserve of 4), `--haiku-model`, `--sonnet-model`, `--opus-model`.
 
 vpr starts a server on `127.0.0.1`, prints `vpr → http://127.0.0.1:PORT/`, opens your browser and works in
@@ -34,10 +34,10 @@ polled every 60s and a banner appears when new commits are pushed.
 2. Wait for the map: PR, groups, files. It fills in while the analysis runs.
 3. Press **Start review** and walk the files with `j`/`k`. `v` marks a file reviewed, `e` explains the current
    hunk, `?` asks a question about it. Click a line number (or press `c`) to add a private note; `n`/`N` jump to the next/previous finding, thread or note. `h` shows all shortcuts.
-4. Optionally run the **Opus review** (button, or `--opus`). It is private: shown only to you, never posted anywhere.
-   Findings can be copied as comment text.
+4. Optionally run the **AI review** with Claude Opus and/or Codex (button, or `--review`). It is private: shown only to you, never posted anywhere.
+   Findings can be copied as comment text; where an agent is confident it proposes a replacement, and findings both agents report are marked as agreed.
 
-Switching PRs is instant for PRs already opened in this run: each analysed PR (map and Opus review) stays in memory until you quit vpr, and a PR still being analysed keeps working in the background.
+Switching PRs is instant for PRs already opened in this run: each analysed PR (map and AI reviews) stays in memory until you quit vpr, and a PR still being analysed keeps working in the background.
 "This session" in the inbox lists them. **Re-analyze** discards that PR's result and recomputes it. Nothing is persisted:
 a new `vpr` run starts from scratch.
 
@@ -47,12 +47,14 @@ Typical time and cost (Haiku + Sonnet, via your `claude` login):
 |---|---|---|
 | ~22 files | ~36s | ~$0.15 |
 | 150 to 200 files | ~70 to 80s | ~$0.40 to $0.50 |
-| Opus review (on demand) | ~40s to 3 min | ~$0.15 to $1 |
+| Claude Opus review (on demand) | ~40s to 3 min | ~$0.15 to $1 |
+| Codex review (on demand) | ~10s to 2 min | not billed per call: uses your ChatGPT/Codex plan |
 
 ## Requirements
 
 - `gh` (GitHub CLI), authenticated (`gh auth login`) for GitHub PRs and the inbox.
 - `claude` (Claude Code CLI), logged in. Used for the Haiku (per file), Sonnet (grouping) and Opus (review) stages.
+- `codex` (OpenAI Codex CLI), logged in, optional: a second reviewer. It runs read-only in an empty temp directory.
 - Bitbucket Cloud: `curl`, plus one of (first match wins) `BITBUCKET_EMAIL` + `BITBUCKET_API_TOKEN` (an Atlassian API
   token created at id.atlassian.com, with Bitbucket read scopes; app passwords were replaced by API tokens),
   `BITBUCKET_TOKEN` (bearer; workspace/repository access token) or the legacy `BITBUCKET_USERNAME` +

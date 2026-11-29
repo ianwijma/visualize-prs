@@ -11,7 +11,7 @@ run starts from scratch. No caches on disk, no migrations.
 ## CLI
 
 ```
-vpr [url] [--port N] [--no-open] [--opus] [--concurrency N] [--haiku-model M] [--sonnet-model M] [--opus-model M]
+vpr [url] [--port N] [--no-open] [--review] [--reviewers claude,codex] [--codex-model M] [--concurrency N] [--haiku-model M] [--sonnet-model M] [--opus-model M]
 ```
 
 - `url`: `https://github.com/<owner>/<repo>/pull/<n>` or `https://bitbucket.org/<ws>/<repo>/pull-requests/<n>`
@@ -19,7 +19,7 @@ vpr [url] [--port N] [--no-open] [--opus] [--concurrency N] [--haiku-model M] [-
 - Starts the HTTP server on `127.0.0.1` **immediately** (default port 0 = random free port; print the URL),
   opens the browser (`xdg-open` / `open` / `start`) unless `--no-open`, and runs fetching + AI in the
   background. The page shows live progress, and the graph appears/updates as stages finish.
-- `--opus`: start the Opus review automatically once the graph is ready (otherwise it is a button in the UI).
+- `--review` (alias `--opus`): start the AI review automatically once the graph is ready (otherwise it is a button in the UI). `--reviewers` picks the agents (default: all available), `--codex-model` the Codex model.
 - With no `url`, the page opens on the PR inbox (see below) and nothing is analysed until the user picks a PR.
 - Ctrl-C quits. Models default to the aliases `haiku`, `sonnet`, `opus`.
 
@@ -168,8 +168,17 @@ labels the review clearly as "Private — not posted".
     "relationships": [{ "from": "src/a.rs", "to": "src/b.rs", "kind": "imports", "reason": "..." }],
     "review_order": ["g1", "g2"]
   },
-  "review": { "status": "idle" | "running" | "done" | "error", "error": null,
-              "result": null | { "verdict": "...", "summary": "markdown", "findings": [{ "path": "...", "line": 12, "severity": "major", "title": "...", "body": "..." }] } },
+  "reviews": {               // one entry per known agent (idle until it runs)
+    "claude": { "status": "idle" | "running" | "done" | "error", "error": null | "string",
+                "model": "opus" | null, "duration_ms": 60481 | null, "cost_usd": 0.25 | null, "tokens": null | 26384,
+                "result": null | { "verdict": "approve|comment|request_changes", "summary": "markdown", "findings": [{
+                  "id": "claude-1", "agent": "claude", "path": "...", "line": 12 | null, "end_line": 14 | null, "side": "RIGHT",
+                  "severity": "critical|major|minor|nit", "title": "...", "body": "...",
+                  "suggestion": null | { "replacement": "...", "start_line": 12, "end_line": 14 },
+                  "agreed_by": ["codex"] }] } },
+    "codex": { /* same shape; cost_usd is null, model is null unless --codex-model */ }
+  },
+  "review_agents": [{ "id": "claude", "label": "Claude Opus", "available": true, "reason": null }],
   "stats": { "ai_calls": 44, "cost_usd": 0.31, "elapsed_ms": 23000 }
 }
 ```
@@ -372,3 +381,13 @@ suggestions the user can copy, edit, turn into notes, or dismiss.
   ```` ```suggestion ```` block, GitHub only; plain fenced code for Bitbucket), **Add to notes** (includes the suggestion),
   **Edit** (inline textarea prefilled with body + suggestion; save → note), **Dismiss**. Inline in the diff view
   at their lines, same actions. Header chip summarises all agents ("Review · Claude 2 major · Codex 1 major").
+
+### Implementation notes (v0.3 backend)
+
+- One review schema for both agents (`ai::review_schema`, OpenAI-strict; Claude's `--json-schema` accepts it).
+- `suggestion` is kept only if every line `start_line..=end_line` is a new-side line shown in the diff (context or added,
+  no gap, at most 200 lines); otherwise it is dropped and the finding stays. `end_line` is kept only when greater than `line`.
+- `agreed_by` is recomputed over all finished agents after each finish; findings without a line never match.
+- `tokens` (Codex only) is parsed from `tokens used` on stderr; `cost_usd` is null for Codex.
+- Codex runs with `--ignore-rules` but keeps the user's config and auth. `POST /api/review` answers 400 for an unknown or
+  unavailable agent.
