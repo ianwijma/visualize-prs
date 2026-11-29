@@ -391,3 +391,41 @@ suggestions the user can copy, edit, turn into notes, or dismiss.
 - `tokens` (Codex only) is parsed from `tokens used` on stderr; `cost_usd` is null for Codex.
 - Codex runs with `--ignore-rules` but keeps the user's config and auth. `POST /api/review` answers 400 for an unknown or
   unavailable agent.
+
+## Agent mode: `vpr digest` + skill (v0.4)
+
+Agents (Claude Code, Codex, …) can't use the web page, and `/api/state` is far too large for a context
+window (0.5–2 MB). Agent mode gives them the same analysis as compact text, in one command with no server.
+
+```
+vpr digest <url> [--out DIR] [--format md|json] [--review] [--reviewers claude,codex] [--since-review]
+```
+
+- Runs the same pipeline (fetch → Haiku → Sonnet → noise/patterns/description check/threads), prints progress
+  to stderr, the digest to stdout, then exits (0 ok, 1 fetch/AI failure with a message on stderr, 2 usage).
+  No server, no browser. `--review` also runs the AI reviewers and includes their findings.
+- **Digest (markdown, target ≤ ~6k tokens for a 50-file PR, ≤ ~15k for 200 files)**:
+  1. Header: title, repo#n, author, base←head, state, +/−, files, commits, head sha, URL.
+  2. Overview (Sonnet), description check (claims not found / partial, unmentioned changes).
+  3. "How to review this": suggested order, what can be skipped (noise files, pattern members: "191 files are
+     `a → b`; read the exemplar X, outliers: Y, Z"), where the risk is.
+  4. Groups in review order; under each, files in `file_order` as one line each:
+     `path  +a −d  risk  [noise 97% moved] [pattern p1] [untested] [2 threads]: one-sentence summary`.
+     High/medium-risk files also get risk_reason and key_changes. All-noise files are folded into one line per group.
+  5. Relationships (compact list), unresolved review threads (path:line, author, first 200 chars),
+     since-your-last-review (if any), AI review findings (if `--review`), warnings.
+  `--format json` prints the same content as a compact JSON object (no hunks).
+- **`--out DIR`** (recommended for agents): writes `DIR/digest.md`, `DIR/digest.json` and one
+  `DIR/files/<path>.diff` per changed file: the unified diff with new-side line numbers, noise hunks/lines
+  collapsed to a one-line marker, preceded by a short comment header (summary, risk, threads on that file).
+  Also `DIR/full/<path>.diff` without collapsing. stdout then prints only the digest. The agent reads the digest
+  first, then only the diffs it needs. DIR is created; existing vpr output in it is overwritten. This is explicit
+  output the caller asked for, vpr still keeps nothing of its own between runs.
+- **Skill**: `skills/vpr/SKILL.md` in this repo (name `vpr`, description with trigger: reviewing or
+  understanding a GitHub/Bitbucket pull request, especially a large one). It tells the agent: run
+  `vpr digest <url> --out <scratch dir>`; read digest.md; follow the review order; skip noise and read one
+  exemplar per pattern plus outliers; open `files/<path>.diff` for medium/high-risk files and anything it
+  needs to verify; check unresolved threads and description-check mismatches; report findings with
+  `path:line` to the user. **Never post comments or reviews to the PR unless the user explicitly asks**;
+  findings are suggestions for the user. To show the user the visual map, tell them to run `vpr <url>`.
+  Install: `skill-library add ianwijma/visualize-prs` (or copy the folder to `~/.claude/skills/vpr`).
