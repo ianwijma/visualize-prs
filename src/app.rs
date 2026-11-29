@@ -276,6 +276,32 @@ impl Shared {
         st
     }
 
+    /// Wait until the active PR's pipeline task has finished completely (graph, side tasks, everything),
+    /// or its slot is gone. Used by `vpr digest`, which runs without a server.
+    pub async fn wait_pipeline(&self) {
+        loop {
+            let done = {
+                let g = self.inner.read();
+                g.active_slot().is_none_or(|s| s.tasks.pipeline.as_ref().is_none_or(|h| h.is_finished()))
+            };
+            if done {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(150)).await;
+        }
+    }
+
+    /// Wait until no reviewer of the active PR is running.
+    pub async fn wait_reviews(&self) {
+        loop {
+            let running = self.inner.read().active_slot().is_some_and(|s| s.state.reviews.values().any(|r| r.status == ReviewStatus::Running));
+            if !running {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
+    }
+
     /// Every PR analysed (or being analysed) in this run, most recently opened first.
     pub fn session(&self) -> Vec<SessionPr> {
         self.inner.read().session()

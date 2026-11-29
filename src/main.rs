@@ -2,6 +2,7 @@ mod ai;
 mod analyze;
 mod app;
 mod diff;
+mod digest;
 mod model;
 mod noise;
 mod provider;
@@ -9,12 +10,12 @@ mod server;
 mod url;
 
 use anyhow::{Context, Result};
-use clap::Parser;
+use clap::{Parser, Subcommand, ValueEnum};
 use std::time::Duration;
 
 /// Visualize a GitHub or Bitbucket pull request as an AI-annotated mind map.
 #[derive(Parser, Debug)]
-#[command(name = "vpr", version, about)]
+#[command(name = "vpr", version, about, args_conflicts_with_subcommands = true)]
 struct Args {
     /// Pull request URL (https://github.com/<owner>/<repo>/pull/<n> or https://bitbucket.org/<ws>/<repo>/pull-requests/<n>).
     /// Without it, the page opens on your PR inbox.
@@ -28,6 +29,15 @@ struct Args {
     /// Start the AI review automatically once the graph is ready (`--opus` is an alias).
     #[arg(long, visible_alias = "opus")]
     review: bool,
+    #[command(flatten)]
+    tuning: Tuning,
+    #[command(subcommand)]
+    cmd: Option<Cmd>,
+}
+
+/// Options shared by the server mode and `digest`.
+#[derive(clap::Args, Debug)]
+struct Tuning {
     /// Reviewer agents to use, comma separated: claude, codex (default: every available one).
     #[arg(long, value_delimiter = ',')]
     reviewers: Option<Vec<String>>,
@@ -45,6 +55,38 @@ struct Args {
     opus_model: String,
 }
 
+#[derive(Subcommand, Debug)]
+enum Cmd {
+    /// Analyse a PR without a server and print a compact digest for agents (progress on stderr, digest on stdout).
+    Digest(DigestArgs),
+}
+
+#[derive(Clone, Copy, ValueEnum, Debug, PartialEq, Eq)]
+enum Format {
+    Md,
+    Json,
+}
+
+#[derive(clap::Args, Debug)]
+struct DigestArgs {
+    /// Pull request URL.
+    url: String,
+    /// Write digest.md, digest.json, files/<path>.diff (noise collapsed) and full/<path>.diff into this directory.
+    #[arg(long)]
+    out: Option<std::path::PathBuf>,
+    /// What to print on stdout.
+    #[arg(long, value_enum, default_value_t = Format::Md)]
+    format: Format,
+    /// Also run the AI reviewers and include their findings.
+    #[arg(long, visible_alias = "opus")]
+    review: bool,
+    /// List only files changed since your last review in the digest (others are folded).
+    #[arg(long)]
+    since_review: bool,
+    #[command(flatten)]
+    tuning: Tuning,
+}
+
 fn open_browser(url: &str) {
     let r = if cfg!(target_os = "macos") {
         std::process::Command::new("open").arg(url).spawn()
@@ -58,20 +100,9 @@ fn open_browser(url: &str) {
     }
 }
 
-#[tokio::main]
-async fn main() -> Result<()> {
-    let args = Args::parse();
-
-    // Validate the URL before binding anything.
-    if let Some(u) = &args.url {
-        if let Err(e) = url::parse(u) {
-            eprintln!("vpr: {e:#}");
-            std::process::exit(2);
-        }
-    }
-
+fn resolve_agents(reviewers: &Option<Vec<String>>) -> (Vec<model::ReviewAgent>, Vec<model::Agent>) {
     let agents = ai::detect_agents();
-    let default_agents: Vec<model::Agent> = match &args.reviewers {
+    let default_agents: Vec<model::Agent> = match reviewers {
         None => model::Agent::ALL.to_vec(),
         Some(list) => {
             let mut v = Vec::new();
@@ -93,20 +124,120 @@ async fn main() -> Result<()> {
         .filter(|a| {
             let info = agents.iter().find(|i| i.id == a.id());
             let ok = info.is_some_and(|i| i.available);
-            if !ok && args.reviewers.is_some() {
+            if !ok && reviewers.is_some() {
                 eprintln!("vpr: reviewer {} skipped: {}", a.id(), info.and_then(|i| i.reason.clone()).unwrap_or_default());
             }
             ok
         })
         .collect();
 
+    (agents, default_agents)
+}
+
+/// `vpr digest`: run the pipeline to completion without a server; progress on stderr, the digest on stdout.
+async fn run_digest(d: DigestArgs) -> Result<()> {
+    if let Err(e) = url::parse(&d.url) {
+        eprintln!("vpr: {e:#}");
+        std::process::exit(2);
+    }
+    let (agents, default_agents) = resolve_agents(&d.tuning.reviewers);
+    if d.review && default_agents.is_empty() {
+        eprintln!("vpr: --review needs an available reviewer (install the claude or codex CLI)");
+        std::process::exit(1);
+    }
+    let t = d.tuning;
+    let shared = app::Shared::new(app::Opts {
+        concurrency: t.concurrency,
+        haiku_model: t.haiku_model,
+        sonnet_model: t.sonnet_model,
+        opus_model: t.opus_model,
+        codex_model: t.codex_model.filter(|m| !m.trim().is_empty()),
+        auto_review: false,
+        agents,
+        default_agents,
+        // No watcher output wanted; the pipeline's watcher is aborted on exit anyway.
+        watch_interval: Duration::from_secs(3600),
+    });
+    let work = async {
+        shared.open(&d.url, false)?;
+        shared.wait_pipeline().await;
+        let st = shared.snapshot();
+        if st.stage == model::Stage::Error || st.pr.is_none() {
+            anyhow::bail!("{}", st.error.unwrap_or_else(|| "analysis failed".into()));
+        }
+        if d.review {
+            match shared.start_review(None, None) {
+                Ok(()) => shared.wait_reviews().await,
+                Err(_) => eprintln!("vpr: could not start the review"),
+            }
+        }
+        Ok(shared.snapshot())
+    };
+    let result = tokio::select! {
+        r = work => r,
+        _ = tokio::signal::ctrl_c() => { shared.shutdown(); eprintln!("\nvpr: interrupted"); std::process::exit(130); }
+    };
+    shared.shutdown();
+    let st = match result {
+        Ok(st) => st,
+        Err(e) => {
+            eprintln!("vpr: {e:#}");
+            std::process::exit(1);
+        }
+    };
+    if let Some(w) = &st.error {
+        eprintln!("vpr: warning: {w}");
+    }
+    if let Some(dir) = &d.out {
+        match digest::write_out(dir, &st, d.since_review) {
+            Ok(warns) => {
+                for w in warns {
+                    eprintln!("vpr: warning: {w}");
+                }
+                eprintln!("vpr: wrote {} (digest.md, digest.json, files/, full/)", dir.display());
+            }
+            Err(e) => {
+                eprintln!("vpr: could not write {}: {e}", dir.display());
+                std::process::exit(1);
+            }
+        }
+    }
+    if d.since_review && st.since_review.is_none() {
+        eprintln!("vpr: --since-review: no earlier review of yours found; listing every file");
+    }
+    let text = match d.format {
+        Format::Md => digest::markdown(&st, d.since_review),
+        Format::Json => serde_json::to_string(&digest::json(&st))?,
+    };
+    eprintln!("vpr: digest ~{} tokens ({} chars)", digest::approx_tokens(&text), text.chars().count());
+    println!("{text}");
+    Ok(())
+}
+
+#[tokio::main]
+async fn main() -> Result<()> {
+    let args = Args::parse();
+    if let Some(Cmd::Digest(d)) = args.cmd {
+        return run_digest(d).await;
+    }
+
+    // Validate the URL before binding anything.
+    if let Some(u) = &args.url {
+        if let Err(e) = url::parse(u) {
+            eprintln!("vpr: {e:#}");
+            std::process::exit(2);
+        }
+    }
+
+    let (agents, default_agents) = resolve_agents(&args.tuning.reviewers);
+
     let watch_secs = std::env::var("VPR_WATCH_INTERVAL_SECS").ok().and_then(|v| v.parse().ok()).unwrap_or(60u64);
     let shared = app::Shared::new(app::Opts {
-        concurrency: args.concurrency,
-        haiku_model: args.haiku_model,
-        sonnet_model: args.sonnet_model,
-        opus_model: args.opus_model,
-        codex_model: args.codex_model.filter(|m| !m.trim().is_empty()),
+        concurrency: args.tuning.concurrency,
+        haiku_model: args.tuning.haiku_model,
+        sonnet_model: args.tuning.sonnet_model,
+        opus_model: args.tuning.opus_model,
+        codex_model: args.tuning.codex_model.filter(|m| !m.trim().is_empty()),
         auto_review: args.review,
         agents,
         default_agents,

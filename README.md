@@ -50,6 +50,23 @@ Typical time and cost (Haiku + Sonnet, via your `claude` login):
 | Claude Opus review (on demand) | ~40s to 3 min | ~$0.15 to $1 |
 | Codex review (on demand) | ~10s to 2 min | not billed per call: uses your ChatGPT/Codex plan |
 
+## For agents
+
+Agents (Claude Code, Codex, ...) cannot use the web page, so `vpr digest` runs the same analysis with no server and
+prints a compact digest (about 3 to 15k tokens instead of a 0.5 to 2 MB state):
+
+```
+vpr digest <PR URL> --out DIR [--review] [--reviewers claude,codex] [--format md|json] [--since-review]
+```
+
+Progress goes to stderr, the digest to stdout (exit 0 ok, 1 fetch/AI failure, 2 usage). `--out DIR` writes `digest.md`,
+`digest.json`, `files/<path>.diff` (new-side line numbers, noise collapsed, header with summary/risk/threads) and
+`full/<path>.diff` (uncollapsed). The agent reads the digest first, then only the diffs it needs. Typical cost is the same as
+the map (20 to 80s, $0.05 to $0.50); `--review` adds 10s to 3 min. Nothing is ever posted to the PR.
+
+The skill in `skills/vpr/SKILL.md` teaches an agent this workflow. Install it with `skill-library add ianwijma/visualize-prs`
+or copy the folder to `~/.claude/skills/vpr`.
+
 ## Requirements
 
 - `gh` (GitHub CLI), authenticated (`gh auth login`) for GitHub PRs and the inbox.
