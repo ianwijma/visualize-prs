@@ -26,9 +26,9 @@
     <div id="diffview" hidden></div>
   </main>
   <div id="drawer-scrim" hidden></div>
-  <aside id="drawer" hidden></aside>
+  <aside id="drawer" role="dialog" aria-label="Pull requests" hidden></aside>
   <div id="pop" hidden></div>
-  <div id="ask" hidden><div id="askdrawer" hidden></div><form id="askform" autocomplete="off"><span id="askscope" class="chip"></span><input id="askinput" type="text" placeholder="Ask a question about this selection…" spellcheck="false"><button class="btn primary sm" type="submit">Ask</button><button class="btn ghost sm" type="button" data-act="closeAsk">Esc</button></form></div>
+  <div id="ask" hidden><div id="askdrawer" hidden></div><form id="askform" autocomplete="off"><span id="askscope" class="chip"></span><input id="askinput" type="text" aria-label="Ask a question about the current selection" placeholder="Ask about this selection…  (h: shortcuts)" spellcheck="false"><button class="btn primary sm" type="submit">Ask</button><button class="btn ghost sm" type="button" data-act="closeAsk">Esc</button></form></div>
   <div id="toasts"></div>
 </div>
 <script src="/assets/vendor/cytoscape.min.js"></script>
