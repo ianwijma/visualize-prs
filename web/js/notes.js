@@ -1,0 +1,111 @@
+/* Private notes, finding notes, explain / ask. */
+import { errText, postAsk } from './api.js';
+import { $, md, toast } from './dom.js';
+import { cardRef, cardText, sugBlock } from './review.js';
+import { S, bump, disp, isBb, model, nextNoteSeq, notesNow, ui } from './state.js';
+import { esc, lineRef, notesToMarkdown } from './util.js';
+
+/* private notes (client side only, never posted) */
+export function saveNote() {
+  const e = ui.noteEdit; if (!e) return;
+  const text = (e.draft || '').trim();
+  const l = notesNow();
+  if (e.id) { const n = l.find((x) => x.id === e.id); if (n) { if (text) n.text = text; else l.splice(l.indexOf(n), 1); } }
+  else if (text) l.push({ id: nextNoteSeq(), path: e.path, line: e.line, side: e.side, commit: e.commit || null, quote: e.quote || '', text });
+  ui.noteEdit = null; bump();
+}
+export function addFindingNote(c) {
+  const l = notesNow();
+  if (l.some((n) => n.src === c.key)) { toast('Already in your notes'); return; }
+  l.push({ id: nextNoteSeq(), path: c.path, line: c.line || null, end_line: c.end_line || null, side: c.side === 'LEFT' ? 'o' : 'n', commit: null, quote: '', text: noteDraft(c), src: c.key });
+  toast('Added to notes'); bump();
+}
+export function ghRepo() { const mm = S && S.pr && S.pr.provider === 'github' && /github\.com\/([^/]+)\/([^/]+)\/pull\//.exec(S.pr.url || ''); return mm ? mm[1] + '/' + mm[2] : null; }
+export function sortedNotes() {
+  const m = model(), ord = new Map(m.order.map((p, i) => [p, i]));
+  return notesNow().slice().sort((a, b) => ((ord.has(a.path) ? ord.get(a.path) : 1e6) - (ord.has(b.path) ? ord.get(b.path) : 1e6)) || a.path.localeCompare(b.path) || (a.line || 0) - (b.line || 0) || a.id - b.id);
+}
+export function notesMarkdown() { return notesToMarkdown(sortedNotes(), { repo: ghRepo(), pr: S.pr || null, bitbucket: isBb() }); }
+
+/* explain / ask (POST /api/ask) */
+export async function explainHunk(path, hi) {
+  const key = path + '|' + hi;
+  const cur = ui.explain.get(key);
+  if (cur && !cur.error) { cur.hidden = !cur.hidden; bump(); return; } // hide / show; a loading or finished entry is never dropped, so no second paid call
+  const gen = S.generation;
+  const ex = { loading: true, hidden: false };
+  ui.explain.set(key, ex); bump();
+  try {
+    const r = await postAsk('Explain this change: what does it do, and why might it matter for review?', { kind: 'hunk', path, hunk: hi }, []);
+    Object.assign(ex, { loading: false, answer: r.answer, refs: r.refs || [] });
+  } catch (er) { Object.assign(ex, { loading: false, error: errText(er && er.message, '') }); }
+  if (S.generation === gen) bump();
+}
+export function askScope() {
+  const m = model();
+  if (ui.diff && ui.diff.path) return { scope: { kind: 'file', path: ui.diff.path }, label: 'file ' + disp(ui.diff.path) };
+  if (ui.sel.type === 'file') return { scope: { kind: 'file', path: ui.sel.path }, label: 'file ' + disp(ui.sel.path) };
+  if (ui.sel.type === 'group' && m.groupById.has(ui.sel.id)) return { scope: { kind: 'group', id: ui.sel.id }, label: 'group ' + m.groupById.get(ui.sel.id).title };
+  return { scope: { kind: 'pr' }, label: 'whole PR' };
+}
+export function openAsk() {
+  if (!S || !S.pr) return;
+  ui.pop = null; ui.ask.open = true; renderAsk();
+  const i = $('askinput'); if (i) setTimeout(() => i.focus(), 0);
+}
+export function closeAsk() { ui.ask.open = false; renderAsk(); }
+export async function submitAsk(q) {
+  q = (q || '').trim(); if (!q) return;
+  const { scope, label } = askScope();
+  const done = ui.ask.items.filter((x) => x.a).slice(-4).map((x) => ({ q: x.q, a: x.a }));
+  const it = { q, scope: label, loading: true };
+  ui.ask.items.push(it); ui.ask.drawer = true; renderAsk();
+  const gen = S.generation;
+  try {
+    const r = await postAsk(q, scope, done);
+    Object.assign(it, { loading: false, a: r.answer || '', refs: r.refs || [] });
+  } catch (er) { Object.assign(it, { loading: false, error: errText(er && er.message, '') }); }
+  if (S.generation === gen) renderAsk();
+}
+export function refsHtml(refs) {
+  const m = model();
+  if (!refs || !refs.length) return '';
+  return `<div class="refs">${refs.map((r) => (m.byPath.has(r.path) ? `<button class="rchip" data-act="openDiffLine" data-path="${esc(r.path)}" data-line="${esc(r.line || '')}">${esc(disp(r.path))}${r.line ? ':' + esc(r.line) : ''}</button>` : `<span class="rchip" title="not in this PR">${esc(disp(r.path))}${r.line ? ':' + esc(r.line) : ''}</span>`)).join('')}</div>`;
+}
+export function renderAsk() {
+  const el = $('ask');
+  el.hidden = !ui.ask.open;
+  document.body.classList.toggle('asking', ui.ask.open);
+  if (!ui.ask.open) return;
+  $('askscope').textContent = 'Ask about: ' + askScope().label;
+  const dr = $('askdrawer'), its = ui.ask.items;
+  dr.hidden = !its.length;
+  if (!its.length) { ui.ask.n = 0; return; }
+  const oldAdb = dr.querySelector('.adb'), keepTop = oldAdb ? oldAdb.scrollTop : 0, fresh = its.length > (ui.ask.n || 0);
+  ui.ask.n = its.length;
+  dr.innerHTML = `<div class="adh"><b>Answers</b><span class="chip warn">private</span><span class="grow"></span><button class="btn sm ghost" data-act="askToggle">${ui.ask.drawer ? 'Collapse' : 'Expand'}</button><button class="btn sm ghost" data-act="askClear">Clear</button></div>` +
+    (ui.ask.drawer ? `<div class="adb">${its.map((x) => `<div class="aq"><div class="q"><span class="chip">${esc(x.scope)}</span> ${esc(x.q)}</div>${x.loading ? '<div class="progmsg" style="max-width:none"><span class="spinner"></span><span>Thinking…</span></div>' : x.error ? `<div class="errbox">${esc(x.error)}</div>` : `<div class="a md">${md(x.a)}</div>${refsHtml(x.refs)}`}</div>`).join('')}</div>` : '');
+  const adb = dr.querySelector('.adb');
+  if (adb) { adb.scrollTop = keepTop; if (fresh) { const last = adb.lastElementChild; if (last) last.scrollIntoView({ block: 'start' }); } } // only a NEW question scrolls; reading position is otherwise kept
+}
+export function suggestionText(c) { return `\`${lineRef(c.path, c.sug.start_line, c.sug.end_line)}\`\n\n${cardText(c)}\n\n${sugBlock(c.sug)}\n`; }
+export function findingText(c) { return `\`${cardRef(c)}\` \u2014 ${cardText(c)}\n`; }
+export function noteDraft(c) { return cardText(c) + (c.sug ? `\n\n${sugBlock(c.sug)}` : ''); }
+export function openFEdit(key) { const c = S._cardMap.get(key); if (!c) return; ui.fEdit = { key, draft: noteDraft(c), fresh: true }; bump(); }
+export function saveFEdit() {
+  const e = ui.fEdit; if (!e) return;
+  const c = S._cardMap.get(e.key), text = (e.draft || '').trim();
+  ui.fEdit = null;
+  if (c && text) {
+    const l = notesNow(), ex = l.find((n) => n.src === c.key);
+    if (ex) { ex.text = text; toast('Note updated'); }
+    else { l.push({ id: nextNoteSeq(), path: c.path, line: c.line || null, end_line: c.end_line || null, side: c.side === 'LEFT' ? 'o' : 'n', commit: null, quote: '', text, src: c.key }); toast('Saved as note'); }
+  }
+  bump();
+}
+export function focusFEdit() {
+  if (!ui.fEdit) return;
+  const ta = document.querySelector(ui.diff ? '#diffview .fe-ta' : '#panel .fe-ta');
+  if (ta && (ui.fEdit.fresh || document.activeElement === document.body)) { ui.fEdit.fresh = false; ta.focus(); const n = ta.value.length; ta.setSelectionRange(n, n); }
+}
+

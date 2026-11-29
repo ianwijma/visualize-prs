@@ -1,0 +1,148 @@
+/* Pure helpers: no DOM, no state (importable from node for tests). */
+
+export const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+export const basename = (p) => p.split('/').pop();
+export const safeUrl = (u) => (/^https?:\/\//i.test(String(u || '').trim()) ? String(u).trim() : '#'); // never emit javascript:/data: hrefs
+export const THEMES = ['', 'light', 'dark'];
+export const okTheme = (t) => (THEMES.includes(t) ? t : '');
+export const STALE_MSG = 'This PR is no longer active in vpr (another PR was opened). Reload the page.';
+export const crGlyph = '<span class="cr" title="carriage return (CRLF line ending)">\u240d</span>';
+export const lineText = (l) => { const t = String(l.text ?? ''); return l.cr && !t.endsWith('\r') ? t + '\r' : t; }; // CR kept in the text or flagged as cr:true
+export const escLine = (t) => esc(t).replace(/\r/g, crGlyph);
+export const BOT_RE = /(\[bot\]|-bot|bot)$|codspeed|^(github-actions|renovate|coderabbitai|vercel|netlify|codecov|sonarcloud|sonarqubecloud|snyk-bot|linear)$/i;
+export const isBot = (a) => BOT_RE.test(String(a || '').trim());
+export const stripMd = (t) => String(t || '').replace(/```[\s\S]*?```/g, ' ').replace(/<[^>]+>/g, ' ').replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1').replace(/\[([^\]]*)\]\([^)]*\)/g, '$1').replace(/^\s{0,3}(#{1,6}|>|[-*+]|\d+\.)\s+/gm, '').replace(/(\*\*|__|~~|[*_`])/g, '').replace(/\s+/g, ' ').trim();
+export const dirname = (p) => (p.includes('/') ? p.slice(0, p.lastIndexOf('/')) : '');
+export const num = (x) => (Number.isFinite(+x) ? +x : 0);
+export const fmtN = (n) => ((n = num(n)) >= 999500 ? (n / 1e6).toFixed(1).replace(/\.0$/, '') + 'M' : n >= 10000 ? (n / 1000).toFixed(0) + 'k' : n >= 1000 ? (n / 1000).toFixed(1) + 'k' : String(n));
+export const KINDS = ['code', 'test', 'docs', 'config', 'asset', 'generated', 'other'];
+export const REL_KINDS = ['imports', 'calls', 'tests', 'configures', 'documents', 'renames', 'related'];
+export const SHAPES = { code: 'ellipse', test: 'round-diamond', docs: 'round-rectangle', config: 'hexagon', asset: 'round-triangle', generated: 'octagon', other: 'barrel' };
+export const SEV = ['critical', 'major', 'minor', 'nit'];
+export const ic = (n, cls) => `<svg class="ic${cls ? ' ' + cls : ''}" aria-hidden="true"><use href="#i-${n}"/></svg>`; // sprite lives in index.html
+export const AGENT_NAME = { claude: 'Claude', codex: 'Codex' };
+export const agName = (id) => AGENT_NAME[id] || String(id);
+export const agCls = (id) => 'ag-' + String(id).replace(/[^a-z0-9_-]/gi, '');
+export const worstSev = (fl) => SEV.find((s) => (fl || []).some((f) => f.severity === s)) || null;
+export const stripTicks = (t) => String(t || '').replace(/`/g, '');
+export const RB = 'role="button" tabindex="0"'; // clickable non-button rows: focusable, Enter/Space activates (global keydown)
+
+export function ago(iso) {
+  if (!iso) return '';
+  const t = Date.parse(iso);
+  if (isNaN(t)) return '';
+  const s = Math.max(0, (Date.now() - t) / 1000);
+  if (s < 60) return 'just now';
+  if (s < 3600) return Math.floor(s / 60) + 'm ago';
+  if (s < 86400) return Math.floor(s / 3600) + 'h ago';
+  if (s < 2592000) return Math.floor(s / 86400) + 'd ago';
+  if (s < 31536000) return Math.floor(s / 2592000) + 'mo ago';
+  return Math.floor(s / 31536000) + 'y ago';
+}
+export function dt(iso) { const d = new Date(iso); return isNaN(d) ? '' : d.toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }); }
+
+export function guessKind(p) {
+  const l = p.toLowerCase();
+  if (/(^|\/)(tests?|__tests__|spec|e2e)\//.test(l) || /\.(test|spec)\.[a-z]+$/.test(l)) return 'test';
+  if (/\.(md|mdx|rst|txt|adoc)$/.test(l)) return 'docs';
+  if (/(package-lock\.json|yarn\.lock|cargo\.lock|pnpm-lock\.yaml|\.min\.js)$/.test(l)) return 'generated';
+  if (/\.(png|jpe?g|gif|svg|ico|webp|pdf|woff2?)$/.test(l)) return 'asset';
+  if (/\.(ya?ml|json|toml|ini|cfg|env|conf)$/.test(l) || /(^|\/)(dockerfile|makefile|\.github)/.test(l)) return 'config';
+  return 'code';
+}
+export const topDir = (p) => (p.includes('/') ? p.split('/')[0] : '(root)');
+
+/* ------------------------------------------------------------------ pure helpers (no DOM, no state) */
+export function hashStr(t) { let h = 5381; t = String(t); for (let i = 0; i < t.length; i++) h = ((h * 33) ^ t.charCodeAt(i)) >>> 0; return h; }
+// Line span of every marked block token inside `src` (1-based, inclusive). Tokens are located by searching their `raw` from a running
+// offset: marked drops some source from the token list (reference-link definitions `[x]: url`), so counting newlines of the tokens alone drifts.
+export function blockLines(src, toks) {
+  const hay = String(src).replace(/^( *)(\t+)/gm, (_, a, t) => a + '    '.repeat(t.length)); // marked expands leading tabs before lexing
+  const out = []; let off = 0, line = 1, at = 0; // at: offset up to which `line` has been counted
+  for (const tok of toks) {
+    const raw = String(tok.raw || '');
+    let idx = hay.indexOf(raw, off);
+    if (idx < 0 || !raw) idx = off;
+    for (let i = hay.indexOf('\n', at); i >= 0 && i < idx; i = hay.indexOf('\n', i + 1)) { line++; at = i + 1; }
+    at = Math.max(at, idx);
+    const body = raw.replace(/\n+$/, ''); // trailing blank lines belong to the gap, not to the block
+    out.push({ tok, start: line, end: line + (body.match(/\n/g) || []).length });
+    off = idx + raw.length;
+  }
+  return out;
+}
+// shortest unique trailing path suffix for every path (basename when unique)
+export function shortNames(paths) {
+  const short = new Map(), by = new Map();
+  paths.forEach((p) => { const b = basename(p); if (!by.has(b)) by.set(b, []); by.get(b).push(p); });
+  by.forEach((ps, b) => {
+    if (ps.length === 1) { short.set(ps[0], b); return; }
+    ps.forEach((p) => { const seg = p.split('/'); let k = 1; while (k < seg.length && ps.some((q) => q !== p && q.split('/').slice(-k).join('/') === seg.slice(-k).join('/'))) k++; short.set(p, seg.slice(-k).join('/')); });
+  });
+  return short;
+}
+
+// requests are pinned to the PR this client shows; the server answers 404/409 when another PR has become active
+export const normUrl = (u) => String(u || '').trim().replace(/\/+$/, '').toLowerCase();
+export function fmtMin(x) { return x < 0.5 ? '<1 min' : x < 90 ? '~' + Math.max(1, Math.round(x)) + ' min' : '~' + (x / 60).toFixed(1) + ' h'; }
+export const clip = (t, n) => (t.length > n ? t.slice(0, n - 1).trimEnd() + '…' : t);
+
+export const arcDist = (a, b) => (a && b ? Math.hypot(b.x - a.x, b.y - a.y) * 0.22 : 0);
+// notes as a markdown checklist in review order, ready to paste into a GitHub review (links to the exact line when we know the head sha)
+export const codeSpan = (t) => { t = String(t).replace(/\s+/g, ' ').trim(); const fence = t.includes('`') ? '``' : '`'; return fence + (t.startsWith('`') || t.endsWith('`') ? ' ' + t + ' ' : t) + fence; };
+// ctx = { repo: 'owner/name' | null, pr: { head_sha, base_sha, base } | null, bitbucket: bool }
+export function noteRef(n, ctx) {
+  const old = n.side === 'o', pr = ctx.pr;
+  const label = n.line ? `${n.path}:L${n.line}${n.end_line && n.end_line > n.line ? '-L' + n.end_line : ''}${old ? ' (old)' : ''}` : n.path;
+  const repo = ctx.repo, ref = old ? (pr && (pr.base_sha || pr.base)) : (pr && pr.head_sha);
+  const url = repo && ref ? `https://github.com/${repo}/blob/${old && !(pr && pr.base_sha) ? ref.split('/').map(encodeURIComponent).join('/') : ref}/${n.path.split('/').map(encodeURIComponent).join('/')}${n.line ? '#L' + n.line + (n.end_line && n.end_line > n.line ? '-L' + n.end_line : '') : ''}` : null;
+  return url ? `[${codeSpan(label)}](${url})` : codeSpan(label);
+}
+export function notesToMarkdown(notes, ctx) {
+  return notes.map((n) => {
+    const quote = n.quote && n.quote.trim() ? ' \u2014 ' + codeSpan(n.quote.trim().slice(0, 120)) : '';
+    const txt = String(n.text || '').trim();
+    const body = (ctx.bitbucket ? txt.replace(/^(\s*`{3,})suggestion[ \t]*$/gm, '$1') : txt).split('\n').map((l) => (l ? '  ' + l : '')).join('\n');
+    return `- ${noteRef(n, ctx)}${n.commit ? ` (commit ${n.commit.slice(0, 7)})` : ''}${quote}\n${body}`;
+  }).join('\n\n') + '\n';
+}
+// text for the clipboard / notes
+export function fenceFor(t) { let n = 3; (String(t).match(/`{3,}/g) || []).forEach((x) => { n = Math.max(n, x.length + 1); }); return '`'.repeat(n); }
+export function sugBlockFor(g, bb) { // GitHub: a ```suggestion block (empty replacement deletes the lines); Bitbucket has no suggestions: plain fenced code
+  const r = String(g.replacement ?? '').replace(/\r?\n$/, '');
+  const f = fenceFor(r);
+  return f + (bb ? '' : 'suggestion') + '\n' + (r === '' ? '' : r + '\n') + f;
+}
+export const lineRef = (path, a, b) => (a ? `${path}:L${a}${b && b > a ? '-L' + b : ''}` : path);
+export const fmtDur = (ms) => { const t = Math.max(0, Math.round(num(ms) / 1000)); return t < 60 ? t + 's' : Math.floor(t / 60) + 'm ' + String(t % 60).padStart(2, '0') + 's'; };
+/* ------------------------------------------------------------------ rendering: diff view */
+export function ixPair(a, b) {
+  let p = 0; const n = Math.min(a.length, b.length);
+  while (p < n && a[p] === b[p]) p++;
+  let q = 0;
+  while (q < n - p && a[a.length - 1 - q] === b[b.length - 1 - q]) q++;
+  if (p + q === 0 || (p + q < 4 && Math.max(a.length, b.length) > 30)) return null;
+  const w = (t) => {
+    const mid = t.slice(p, t.length - q);
+    const core = mid.trim();
+    if (!core) return escLine(t.slice(0, p)) + (mid ? `<mark class="ix">${escLine(mid)}</mark>` : '') + escLine(t.slice(t.length - q));
+    const lead = mid.slice(0, mid.indexOf(core)), trail = mid.slice(mid.indexOf(core) + core.length);
+    return escLine(t.slice(0, p) + lead) + `<mark class="ix">${escLine(core)}</mark>` + escLine(trail + t.slice(t.length - q));
+  };
+  return [w(a), w(b)];
+}
+export function ixMap(lines) {
+  const out = new Map();
+  for (let i = 0; i < lines.length;) {
+    if (lines[i].kind !== 'del') { i++; continue; }
+    let j = i; while (j < lines.length && lines[j].kind === 'del') j++;
+    let k = j; while (k < lines.length && lines[k].kind === 'add') k++;
+    const nd = j - i, na = k - j;
+    if (na) for (let t = 0; t < Math.min(nd, na); t++) { const r = ixPair(lineText(lines[i + t]), lineText(lines[j + t])); if (r) { out.set(lines[i + t], r[0]); out.set(lines[j + t], r[1]); } }
+    i = k;
+  }
+  return out;
+}
+/* ------------------------------------------------------------------ inbox / landing */
+export const linesOf = (p) => num(p.additions) + num(p.deletions);
+export const nFiles = (p) => (p.changed_files != null ? num(p.changed_files) : p.files != null && p.files > 0 ? num(p.files) : null);
