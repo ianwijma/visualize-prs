@@ -452,3 +452,5 @@ td.ln.hasnote::before { content: ""; position: absolute; left: 4px; top: 50%; wi
 #askform input { flex: 1; min-width: 0; background: var(--bg); border: 1px solid var(--border); border-radius: 8px; padding: 6px 10px; }
 #askscope { flex: none; max-width: 240px; overflow: hidden; text-overflow: ellipsis; }
 body.asking #toasts { bottom: 80px; }
+details.fold.outdt { max-width: 1100px; margin: 0 0 12px; }
+code.subst { font: 11.5px var(--mono); background: var(--bg-elev2); border-radius: 4px; padding: 0 5px; margin-left: 6px; }

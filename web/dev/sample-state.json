@@ -146,6 +146,55 @@
     "path": "src/api/login.ts",
     "line": 6,
     "created_at": "2026-11-27T18:00:00Z"
+   },
+   {
+    "author": "codspeed-hq[bot]",
+    "body": "## CodSpeed Performance Report\nMerging this PR will not alter performance.",
+    "path": null,
+    "line": null,
+    "created_at": "2026-11-20T10:00:00Z"
+   },
+   {
+    "author": "github-actions",
+    "body": "Coverage: 81%",
+    "path": null,
+    "line": null,
+    "created_at": "2026-11-21T10:00:00Z"
+   },
+   {
+    "author": "renovate[bot]",
+    "body": "Rebased",
+    "path": null,
+    "line": null,
+    "created_at": "2026-11-22T10:00:00Z"
+   },
+   {
+    "author": "merge-bot",
+    "body": "queued",
+    "path": null,
+    "line": null,
+    "created_at": "2026-11-23T10:00:00Z"
+   },
+   {
+    "author": "frank",
+    "body": "LGTM overall, one question on the cookie flags.",
+    "path": null,
+    "line": null,
+    "created_at": "2026-11-24T10:00:00Z"
+   },
+   {
+    "author": "grace",
+    "body": "Can we split the UI change out?",
+    "path": null,
+    "line": null,
+    "created_at": "2026-11-25T10:00:00Z"
+   },
+   {
+    "author": "heidi",
+    "body": "+1",
+    "path": null,
+    "line": null,
+    "created_at": "2026-11-26T10:00:00Z"
    }
   ],
   "threads": [
@@ -165,7 +214,8 @@
       "body": "Good point, will add a prefix.",
       "created_at": "2026-11-24T13:10:00Z"
      }
-    ]
+    ],
+    "side": "RIGHT"
    },
    {
     "path": "src/auth/session.ts",
@@ -183,7 +233,8 @@
       "body": "Done.",
       "created_at": "2026-11-23T09:00:00Z"
      }
-    ]
+    ],
+    "side": "RIGHT"
    },
    {
     "path": "src/api/login.ts",
@@ -196,7 +247,8 @@
       "body": "`return_to` is not validated, open redirect?",
       "created_at": "2026-11-24T14:00:00Z"
      }
-    ]
+    ],
+    "side": "RIGHT"
    },
    {
     "path": "src/auth/pkce.ts",
@@ -208,6 +260,53 @@
       "author": "carol",
       "body": "Use crypto.randomBytes here.",
       "created_at": "2026-11-22T08:00:00Z"
+     }
+    ],
+    "side": "RIGHT"
+   },
+   {
+    "path": "src/auth/session.ts",
+    "line": 14,
+    "side": "LEFT",
+    "start_line": null,
+    "original_line": 14,
+    "resolved": false,
+    "outdated": false,
+    "comments": [
+     {
+      "author": "dave",
+      "body": "**[P3] Only select** the fields we need; the old `expiresAt` was read by the [metrics job](https://example.com/m).",
+      "created_at": "2026-11-24T10:00:00Z"
+     }
+    ]
+   },
+   {
+    "path": "src/auth/session.ts",
+    "line": null,
+    "side": "RIGHT",
+    "original_line": 31,
+    "resolved": false,
+    "outdated": true,
+    "comments": [
+     {
+      "author": "erin",
+      "body": "Is `oauth.refresh` retried on 5xx?",
+      "created_at": "2026-11-22T10:00:00Z"
+     }
+    ]
+   },
+   {
+    "path": "src/auth/session.ts",
+    "line": null,
+    "side": "RIGHT",
+    "original_line": 9,
+    "resolved": true,
+    "outdated": true,
+    "comments": [
+     {
+      "author": "erin",
+      "body": "nit: ordering",
+      "created_at": "2026-11-22T11:00:00Z"
      }
     ]
    }
@@ -421,31 +520,36 @@
        "kind": "del",
        "old": 17,
        "new": null,
-       "text": "export async function loadSession(req: Request): Promise<Session | null> {"
+       "text": "export async function loadSession(req: Request): Promise<Session | null> {",
+       "noise": true
       },
       {
        "kind": "del",
        "old": 18,
        "new": null,
-       "text": "  const raw = req.cookies.get('sid');"
+       "text": "  const raw = req.cookies.get('sid');",
+       "noise": true
       },
       {
        "kind": "del",
        "old": 19,
        "new": null,
-       "text": "  return raw ? store.get(raw) : null;"
+       "text": "  return raw ? store.get(raw) : null;",
+       "noise": true
       },
       {
        "kind": "add",
        "old": null,
        "new": 20,
-       "text": "export async function loadSession(req: Request): Promise<Session | null> {"
+       "text": "export async function loadSession(req: Request): Promise<Session | null> {",
+       "noise": true
       },
       {
        "kind": "add",
        "old": null,
        "new": 21,
-       "text": "  const raw = req.cookies.get('sid');"
+       "text": "  const raw = req.cookies.get('sid');",
+       "noise": true
       },
       {
        "kind": "add",
@@ -3033,6 +3137,232 @@
     "risk_reason": "Docs only.",
     "key_changes": []
    }
+  },
+  {
+   "path": "src/ui/index.ts",
+   "old_path": null,
+   "status": "modified",
+   "additions": 8,
+   "deletions": 0,
+   "binary": false,
+   "hunks": [
+    {
+     "header": "@@ -5,5 +5,13 @@",
+     "old_start": 5,
+     "old_lines": 5,
+     "new_start": 5,
+     "new_lines": 13,
+     "lines": [
+      {
+       "kind": "context",
+       "old": 5,
+       "new": 5,
+       "text": "import { health } from './health';"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 6,
+       "text": "import { login } from './login';"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 7,
+       "text": "import { callback } from './callback';"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 8,
+       "text": "import { logout } from './logout';"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 9,
+       "text": "import { refresh } from './refresh';"
+      },
+      {
+       "kind": "context",
+       "old": 6,
+       "new": 10,
+       "text": ""
+      },
+      {
+       "kind": "context",
+       "old": 7,
+       "new": 11,
+       "text": "export const routes = {"
+      },
+      {
+       "kind": "context",
+       "old": 8,
+       "new": 12,
+       "text": "  'GET /api/health': health,"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 13,
+       "text": "  'GET /api/login': login,"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 14,
+       "text": "  'GET /api/callback': callback,"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 15,
+       "text": "  'POST /api/logout': logout,"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 16,
+       "text": "  'GET /api/refresh': refresh,"
+      },
+      {
+       "kind": "context",
+       "old": 9,
+       "new": 17,
+       "text": "};"
+      }
+     ],
+     "noise": {
+      "kind": "moved",
+      "detail": "moved from src/legacy/oldAuth.ts:1"
+     }
+    }
+   ],
+   "truncated": false,
+   "analysis": {
+    "category": "API handlers",
+    "summary": "Registers the four new auth routes.",
+    "kind": "code",
+    "risk": "low",
+    "risk_reason": "Routing table only.",
+    "key_changes": [
+     "4 new routes"
+    ]
+   },
+   "noise_ratio": 0.6
+  },
+  {
+   "path": "src/auth/index.ts",
+   "old_path": null,
+   "status": "modified",
+   "additions": 8,
+   "deletions": 0,
+   "binary": false,
+   "hunks": [
+    {
+     "header": "@@ -5,5 +5,13 @@",
+     "old_start": 5,
+     "old_lines": 5,
+     "new_start": 5,
+     "new_lines": 13,
+     "lines": [
+      {
+       "kind": "context",
+       "old": 5,
+       "new": 5,
+       "text": "import { health } from './health';"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 6,
+       "text": "import { login } from './login';"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 7,
+       "text": "import { callback } from './callback';"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 8,
+       "text": "import { logout } from './logout';"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 9,
+       "text": "import { refresh } from './refresh';"
+      },
+      {
+       "kind": "context",
+       "old": 6,
+       "new": 10,
+       "text": ""
+      },
+      {
+       "kind": "context",
+       "old": 7,
+       "new": 11,
+       "text": "export const routes = {"
+      },
+      {
+       "kind": "context",
+       "old": 8,
+       "new": 12,
+       "text": "  'GET /api/health': health,"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 13,
+       "text": "  'GET /api/login': login,"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 14,
+       "text": "  'GET /api/callback': callback,"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 15,
+       "text": "  'POST /api/logout': logout,"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 16,
+       "text": "  'GET /api/refresh': refresh,"
+      },
+      {
+       "kind": "context",
+       "old": 9,
+       "new": 17,
+       "text": "};"
+      }
+     ],
+     "noise": {
+      "kind": "moved",
+      "detail": "moved from src/legacy/oldAuth.ts:1"
+     }
+    }
+   ],
+   "truncated": false,
+   "analysis": {
+    "category": "API handlers",
+    "summary": "Registers the four new auth routes.",
+    "kind": "code",
+    "risk": "low",
+    "risk_reason": "Routing table only.",
+    "key_changes": [
+     "4 new routes"
+    ]
+   },
+   "noise_ratio": 0.6
   }
  ],
  "graph": {
@@ -3048,7 +3378,9 @@
      "src/auth/token-store.ts",
      "src/middleware/requireAuth.ts",
      "src/legacy/oldAuth.ts",
-     "src/util/crypto.ts"
+     "src/util/crypto.ts",
+     "src/ui/index.ts",
+     "src/auth/index.ts"
     ],
     "file_order": [
      "src/auth/pkce.ts",
@@ -3381,7 +3713,8 @@
    "exemplar": "src/api/logout.ts",
    "outliers": [
     "src/api/login.ts"
-   ]
+   ],
+   "substitution": "withSession(h) \u2192 h"
   },
   {
    "id": "p2",

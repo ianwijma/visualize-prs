@@ -8,6 +8,10 @@ const qs = new URLSearchParams(location.search);
 const MOCK = qs.get('mock'); // '1' | 'big' | 'real' | 'progress' | 'watch' | 'idle' | null
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const basename = (p) => p.split('/').pop();
+const disp = (p) => { try { if (S && S.files && S.files.length) { const x = model().short.get(p); if (x) return x; } } catch (e) { /* fall through */ } return basename(p); };
+const BOT_RE = /(\[bot\]|-bot)$|^(codspeed-hq|github-actions|dependabot|renovate|coderabbitai|vercel|netlify|codecov)$/i;
+const isBot = (a) => BOT_RE.test(String(a || '').trim());
+const stripMd = (t) => String(t || '').replace(/```[\s\S]*?```/g, ' ').replace(/<[^>]+>/g, ' ').replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1').replace(/\[([^\]]*)\]\([^)]*\)/g, '$1').replace(/^\s{0,3}(#{1,6}|>|[-*+]|\d+\.)\s+/gm, '').replace(/(\*\*|__|~~|[*_`])/g, '').replace(/\s+/g, ' ').trim();
 const dirname = (p) => (p.includes('/') ? p.slice(0, p.lastIndexOf('/')) : '');
 const fmtN = (n) => (n >= 10000 ? (n / 1000).toFixed(0) + 'k' : n >= 1000 ? (n / 1000).toFixed(1) + 'k' : String(n));
 const cv = (n) => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
@@ -174,8 +178,8 @@ async function postAsk(question, scope, history) {
     const p = (scope.path && m.byPath.has(scope.path) ? scope.path : m.order[0]) || 'src/auth/session.ts';
     const f = m.byPath.get(p);
     const ln = f && f.hunks && f.hunks[0] ? f.hunks[0].new_start + 1 : 1;
-    const what = scope.kind === 'hunk' ? 'this hunk' : scope.kind === 'file' ? '`' + basename(scope.path || p) + '`' : scope.kind === 'group' ? 'this group' : 'the PR';
-    return { answer: `**Mock answer** about ${what} (question: _${question.slice(0, 80)}_).\n\nThe change wires the new flow into \`${basename(p)}\` and keeps the old behaviour behind the same interface. Two things to double check:\n\n- the error path, which now returns early at line ${ln}\n- whether callers still handle a \`null\` result\n\n\`\`\`ts\nif (!session) return redirect('/login');\n\`\`\``, refs: [{ path: p, line: ln }, { path: m.order[1] || p, line: 3 }] };
+    const what = scope.kind === 'hunk' ? 'this hunk' : scope.kind === 'file' ? '`' + disp(scope.path || p) + '`' : scope.kind === 'group' ? 'this group' : 'the PR';
+    return { answer: `**Mock answer** about ${what} (question: _${question.slice(0, 80)}_).\n\nThe change wires the new flow into \`${disp(p)}\` and keeps the old behaviour behind the same interface. Two things to double check:\n\n- the error path, which now returns early at line ${ln}\n- whether callers still handle a \`null\` result\n\n\`\`\`ts\nif (!session) return redirect('/login');\n\`\`\``, refs: [{ path: p, line: ln }, { path: m.order[1] || p, line: 3 }] };
   }
   const r = await fetch('/api/ask', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ question, scope, history: (history || []).slice(-4) }) });
   const t = await r.text();
@@ -329,7 +333,23 @@ function model() {
   const sinceFiles = S.since_review && Array.isArray(S.since_review.files) ? new Set(S.since_review.files.filter((p) => byPath.has(p))) : null;
   const dc = S.description_check;
   const unmatched = dc ? (dc.claims || []).filter((c) => c.status === 'partial' || c.status === 'not_found').length + (dc.unmentioned || []).length : 0;
-  const m = { files, byPath, groups, provisional, fileGroup, rels, relOut, relIn, order, findings, groupById: new Map(groups.map((g) => [g.id, g])), patOf, patExemplar, threads, sinceFiles, unmatched };
+  const short = new Map();
+  { const by = new Map(); files.forEach((f) => { const b = basename(f.path); if (!by.has(b)) by.set(b, []); by.get(b).push(f.path); });
+    by.forEach((ps, b) => { if (ps.length === 1) { short.set(ps[0], b); return; }
+      ps.forEach((p) => { const seg = p.split('/'); let k = 1; while (k < seg.length && ps.some((q) => q !== p && q.split('/').slice(-k).join('/') === seg.slice(-k).join('/'))) k++; short.set(p, seg.slice(-k).join('/')); }); }); }
+  const codeF = files.filter((f) => fKind(f) === 'code'), untestedN = codeF.filter((f) => f.untested).length;
+  const untestedMany = codeF.length > 0 && untestedN / codeF.length > 0.4 ? untestedN : 0;
+  // large PR: expand the first group + groups that need attention, in review order, up to ~40 file nodes
+  let expanded = null;
+  if (!provisional && files.length > 60) {
+    expanded = new Set(); let tot = 0;
+    groups.forEach((g, i) => {
+      const nt = g.files.length || 1;
+      const need = i === 0 || g.risk.high / nt > 0.3 || g.files.some((p) => findings.has(p));
+      if (need && (tot + g.files.length <= 40 || (tot === 0 && g.files.length <= 60))) { expanded.add(g.id); tot += g.files.length; }
+    });
+  }
+  const m = { short, untestedMany, untestedN, expanded, files, byPath, groups, provisional, fileGroup, rels, relOut, relIn, order, findings, groupById: new Map(groups.map((g) => [g.id, g])), patOf, patExemplar, threads, sinceFiles, unmatched };
   modelCache = { sig: S._sig, m };
   return m;
 }
@@ -337,7 +357,14 @@ const unresolved = (m, p) => (m.threads.get(p) || []).filter((t) => !t.resolved)
 // review time estimate (minutes): non-noise changed lines x kind weight x risk weight / 40 lines per minute
 const KIND_W = { code: 1, test: 0.5, docs: 0.35, config: 0.5, generated: 0, asset: 0, other: 0.5 };
 function estMin(f) {
-  const lines = ((f.additions || 0) + (f.deletions || 0)) * (1 - Math.min(1, f.noise_ratio || 0));
+  if (f._fr === undefined) {
+    let tot = 0, real = 0;
+    for (const hk of f.hunks || []) for (const l of hk.lines || []) { if (l.kind !== 'add' && l.kind !== 'del') continue; tot++; if (!l.noise && !hk.noise) real++; }
+    f._fr = tot ? real / tot : 1 - Math.min(1, f.noise_ratio || 0);
+  }
+  const pt = model().patOf.get(f.path);
+  const pw = pt && pt.files.length > 1 && pt.exemplar !== f.path ? 0.15 : 1;
+  const lines = ((f.additions || 0) + (f.deletions || 0)) * f._fr * pw;
   const r = fRisk(f);
   return (lines * (KIND_W[fKind(f)] ?? 0.5) * (r === 'high' ? 1.5 : r === 'medium' ? 1.2 : 1)) / 40;
 }
@@ -355,9 +382,8 @@ function isCollapsed(m, gid) {
   const n = m.files.length;
   if (m.provisional || n <= 30) return n > 60;
   // large PR: only groups that need attention start expanded
-  const g = m.groupById.get(gid);
-  if (!g) return true;
-  return !g.files.some((p) => { const f = m.byPath.get(p); const r = fRisk(f); return r === 'high' || r === 'medium' || m.findings.has(p); });
+  if (!m.groupById.get(gid)) return true;
+  return !(m.expanded && m.expanded.has(gid));
 }
 function allCommits() {
   const l = (S.pr && S.pr.commits_list) || [];
@@ -475,7 +501,7 @@ function showTip(e, d) {
     h = `<div class="p">${esc(d.full || '')}</div>` + (g ? `<div class="d">${g.files.length} files · <span class="add">+${g.add}</span> <span class="del">-${g.del}</span></div>` : '');
   } else if (d.type === 'root') h = `<div class="p">${esc(S.pr ? S.pr.title : '')}</div>`;
   else if (d.type === 'agg') h = `<div class="p">${esc(d.title)}</div>` + (d.pairs || []).map((x) => `<div class="d">${esc(x)}</div>`).join('') + (d.more ? `<div class="d">+${d.more} more</div>` : '');
-  else if (d.type === 'rel') h = `<div class="p"><span class="kchip" style="--c:var(--rel-${d.kind})">${esc(d.kind)}</span></div><div class="d">${esc(basename(d.from))} → ${esc(basename(d.to))}</div><div class="d">${esc(d.reason || '')}</div>`;
+  else if (d.type === 'rel') h = `<div class="p"><span class="kchip" style="--c:var(--rel-${d.kind})">${esc(d.kind)}</span></div><div class="d">${esc(disp(d.from))} → ${esc(disp(d.to))}</div><div class="d">${esc(d.reason || '')}</div>`;
   tipEl.innerHTML = h; tipEl.hidden = false; posTip(e);
 }
 // one-line facts about a file's accelerator data (tooltip); empty when there is nothing to say
@@ -613,7 +639,7 @@ function updateGraph() {
       const pr = risk === 'high' ? 2 : risk === 'medium' || nf ? 1 : 0;
       const base = 14 + Math.min(16, Math.sqrt((f.additions || 0) + (f.deletions || 0)) * 1.1);
       const sz2 = Math.round(pr ? base * 1.5 : base);
-      const nm = (ui.viewed.has(p) ? '✓ ' : '') + basename(p);
+      const nm = (ui.viewed.has(p) ? '✓ ' : '') + disp(p);
       const sum = focus && f.analysis && f.analysis.summary ? '\n' + clip(f.analysis.summary, 90) : '';
       add('f:' + p, { type: 'file', path: p, label: nm + sum, col: fileColor(f), sz: sz2, shape: SHAPES[kind] || 'ellipse', tw: focus ? 200 : pr ? 220 : spacing - 8, mz: focus || pr ? 0 : 12, gid: g.id, risk, prio: pr }, (focus ? 'fl ' : '') + (nf ? 'hasfind' : ''));
       add('t:' + g.nid + '>f:' + p, { source: g.nid, target: 'f:' + p }, 'tree');
@@ -623,12 +649,12 @@ function updateGraph() {
       if (nu) add('bt:' + p, { type: 'badge', path: p, anchor: 'f:' + p, dx: -10, dy: -10, label: String(nu), col: cv('--accent'), sz: 15, shape: 'ellipse', tw: 20, mz: 0 }, '');
       const pt = m.patExemplar.get(p);
       if (pt && pt.files.length > 1) add('bp:' + p, { type: 'badge', path: p, anchor: 'f:' + p, dx: 12, dy: 11, wk: 2.1, label: '\u00d7' + pt.files.length, col: cv('--kind-docs'), sz: 15, shape: 'round-rectangle', tw: 30, mz: 0 }, '');
-      if (f.untested && kind === 'code' && (risk === 'high' || risk === 'medium')) add('bu:' + p, { type: 'badge', path: p, anchor: 'f:' + p, dx: -11, dy: 10, wk: 0.8, label: 'T?', col: cv('--text-faint'), sz: 12, shape: 'ellipse', tw: 16, mz: 0 }, '');
+      if (f.untested && !m.untestedMany && kind === 'code' && (risk === 'high' || risk === 'medium')) add('bu:' + p, { type: 'badge', path: p, anchor: 'f:' + p, dx: -11, dy: 10, wk: 0.8, label: 'T?', col: cv('--text-faint'), sz: 12, shape: 'ellipse', tw: 16, mz: 0 }, '');
     });
   });
   ghosts.forEach((p) => {
     const f = m.byPath.get(p), og = m.fileGroup.get(p);
-    add('x:' + p, { type: 'ghost', path: p, label: `${og ? og.n : '?'} · ${basename(p)}`, col: fileColor(f), sz: 18, shape: 'ellipse', tw: 130, mz: 0 }, '');
+    add('x:' + p, { type: 'ghost', path: p, label: `${og ? og.n : '?'} · ${disp(p)}`, col: fileColor(f), sz: 18, shape: 'ellipse', tw: 130, mz: 0 }, '');
   });
   if (showRel) {
     const nid = (p) => (want.has('f:' + p) ? 'f:' + p : want.has('x:' + p) ? 'x:' + p : null);
@@ -649,7 +675,7 @@ function updateGraph() {
         if (!ga || !gb || ga === gb) return;
         const k = ga.n < gb.n ? ga.id + '>' + gb.id : gb.id + '>' + ga.id;
         if (!agg.has(k)) agg.set(k, { a: ga.n < gb.n ? ga : gb, b: ga.n < gb.n ? gb : ga, list: [] });
-        agg.get(k).list.push(`${basename(r.from)} → ${basename(r.to)} (${r.kind})`);
+        agg.get(k).list.push(`${disp(r.from)} → ${disp(r.to)} (${r.kind})`);
       });
       agg.forEach((v, k) => {
         const n = v.list.length;
@@ -962,8 +988,8 @@ async function explainHunk(path, hi) {
 }
 function askScope() {
   const m = model();
-  if (ui.diff && ui.diff.path) return { scope: { kind: 'file', path: ui.diff.path }, label: 'file ' + basename(ui.diff.path) };
-  if (ui.sel.type === 'file') return { scope: { kind: 'file', path: ui.sel.path }, label: 'file ' + basename(ui.sel.path) };
+  if (ui.diff && ui.diff.path) return { scope: { kind: 'file', path: ui.diff.path }, label: 'file ' + disp(ui.diff.path) };
+  if (ui.sel.type === 'file') return { scope: { kind: 'file', path: ui.sel.path }, label: 'file ' + disp(ui.sel.path) };
   if (ui.sel.type === 'group' && m.groupById.has(ui.sel.id)) return { scope: { kind: 'group', id: ui.sel.id }, label: 'group ' + m.groupById.get(ui.sel.id).title };
   return { scope: { kind: 'pr' }, label: 'whole PR' };
 }
@@ -990,7 +1016,7 @@ async function submitAsk(q) {
 function refsHtml(refs) {
   const m = model();
   if (!refs || !refs.length) return '';
-  return `<div class="refs">${refs.map((r) => (m.byPath.has(r.path) ? `<button class="rchip" data-act="openDiffLine" data-path="${esc(r.path)}" data-line="${r.line || ''}">${esc(basename(r.path))}${r.line ? ':' + r.line : ''}</button>` : `<span class="rchip" title="not in this PR">${esc(basename(r.path))}${r.line ? ':' + r.line : ''}</span>`)).join('')}</div>`;
+  return `<div class="refs">${refs.map((r) => (m.byPath.has(r.path) ? `<button class="rchip" data-act="openDiffLine" data-path="${esc(r.path)}" data-line="${r.line || ''}">${esc(disp(r.path))}${r.line ? ':' + r.line : ''}</button>` : `<span class="rchip" title="not in this PR">${esc(disp(r.path))}${r.line ? ':' + r.line : ''}</span>`)).join('')}</div>`;
 }
 function renderAsk() {
   const el = $('ask');
@@ -1177,7 +1203,7 @@ function renderPanel() {
 function fileRow(m, f) {
   const nf = openFindings(m, f.path).length;
   const d = dirname(f.path);
-  return `<div class="row" data-act="selFile" data-path="${esc(f.path)}" title="${esc(f.path)}"><span class="dot ${fRisk(f)}"></span><span class="nm">${ui.viewed.has(f.path) ? '<span class="vchk" title="viewed">\u2713</span> ' : ''}${esc(basename(f.path))}${d ? ` <small>${esc(d)}</small>` : ''}</span>${nf ? `<span class="badge">${nf}</span>` : ''}<span class="stat"><span class="add">+${f.additions}</span> <span class="del">&minus;${f.deletions}</span></span></div>`;
+  return `<div class="row" data-act="selFile" data-path="${esc(f.path)}" title="${esc(f.path)}"><span class="dot ${fRisk(f)}"></span><span class="nm">${ui.viewed.has(f.path) ? '<span class="vchk" title="viewed">\u2713</span> ' : ''}${esc(disp(f.path))}${d ? ` <small>${esc(d)}</small>` : ''}</span>${nf ? `<span class="badge">${nf}</span>` : ''}<span class="stat"><span class="add">+${f.additions}</span> <span class="del">&minus;${f.deletions}</span></span></div>`;
 }
 
 function reviewSection(m) {
@@ -1240,11 +1266,18 @@ function prPanel(m) {
     h += `<h3>${m.provisional ? 'Areas (provisional)' : 'Review order'}<span class="grow"></span></h3><div class="list">` +
       m.groups.map((gr) => { const nvg = viewedOf(gr); return `<div class="row" data-act="selGroup" data-id="${esc(gr.id)}"><span class="num">${gr.n}</span><div class="tx"><b>${esc(gr.title)}</b><div>${gr.files.length} files · <span class="add">+${gr.add}</span> <span class="del">&minus;${gr.del}</span> · <span class="${nvg === gr.files.length ? 'vwd' : ''}">${nvg}/${gr.files.length} viewed</span></div></div>${gr.risk.high ? `<span class="risk high">${gr.risk.high} high</span>` : ''}</div>`; }).join('') + '</div>';
   }
+  if (m.untestedMany) h += `<p class="empty" style="padding:0;margin:8px 0">${m.untestedMany} code files have no test changes</p>`;
   h += reviewSection(m);
   if (p.body && p.body.trim()) h += `<details class="fold" ${!g ? 'open' : ''}><summary>PR description</summary><div class="in md">${md(p.body)}</div></details>`;
   h += descCheckHtml(m);
   const gen = (p.comments || []);
-  if (gen.length) h += `<h3>Comments (${gen.length})<span class="grow"></span></h3>` + gen.map(commentHtml).join('');
+  if (gen.length) {
+    const bots = gen.filter((c) => isBot(c.author)), hum = gen.filter((c) => !isBot(c.author)).sort((a, b) => (Date.parse(a.created_at) || 0) - (Date.parse(b.created_at) || 0));
+    h += `<h3>Comments (${gen.length})<span class="grow"></span></h3>`;
+    if (hum.length > 5) h += `<details class="fold" data-fold="cmt"${ui.folds.has('cmt') ? ' open' : ''}><summary>${hum.length - 3} earlier comments</summary><div class="in">${hum.slice(0, -3).map(commentHtml).join('')}</div></details>` + hum.slice(-3).map(commentHtml).join('');
+    else h += hum.map(commentHtml).join('');
+    if (bots.length) h += `<details class="fold" data-fold="bots"${ui.folds.has('bots') ? ' open' : ''}><summary>${bots.length} bot comment${bots.length > 1 ? 's' : ''}</summary><div class="in">${bots.map(commentHtml).join('')}</div></details>`;
+  }
   h += `<h3>Details<span class="grow"></span></h3><dl class="kvs"><dt>Branch</dt><dd class="mono">${esc(p.base)} &larr; ${esc(p.head)}</dd><dt>Reviewers</dt><dd>${esc((p.reviewers || []).join(', ') || '—')}</dd><dt>Assignees</dt><dd>${esc((p.assignees || []).join(', ') || '—')}</dd><dt>Created</dt><dd>${dt(p.created_at)}</dd><dt>Updated</dt><dd>${dt(p.updated_at)}</dd></dl>`;
   return h + '</div>';
 }
@@ -1254,7 +1287,7 @@ function descCheckHtml(m) {
   const claims = dc.claims || [], un = dc.unmentioned || [];
   if (!claims.length && !un.length) return '';
   const st = { implemented: ['ok', 'implemented'], partial: ['warn', 'partial'], not_found: ['danger', 'not found'] };
-  const pl = (paths) => (paths || []).map((x) => (m.byPath.has(x) ? `<button class="rchip" data-act="selFile" data-path="${esc(x)}" title="${esc(x)}">${esc(basename(x))}</button>` : '')).join('');
+  const pl = (paths) => (paths || []).map((x) => (m.byPath.has(x) ? `<button class="rchip" data-act="selFile" data-path="${esc(x)}" title="${esc(x)}">${esc(disp(x))}</button>` : '')).join('');
   return `<details class="fold" data-fold="desc" ${ui.folds.has('desc') ? 'open' : ''}><summary>Description check${m.unmatched ? ` <span class="chip warn" style="margin-left:6px">${m.unmatched} unmatched</span>` : ' <span class="chip ok" style="margin-left:6px">all matched</span>'}</summary><div class="in dcheck">
     ${claims.map((c) => { const [cls, lbl] = st[c.status] || ['', c.status]; return `<div class="claim"><span class="chip ${cls}">${esc(lbl)}</span><div class="ct">${esc(c.text)}${(c.evidence || []).length ? `<div class="ev">${pl(c.evidence)}</div>` : ''}</div></div>`; }).join('')}
     ${un.length ? `<h4>Changed but not mentioned in the description</h4>${un.map((u) => `<div class="claim"><span class="chip">unmentioned</span><div class="ct">${esc(u.summary)}${(u.paths || []).length ? `<div class="ev">${pl(u.paths)}</div>` : ''}</div></div>`).join('')}` : ''}
@@ -1324,7 +1357,7 @@ function fileFlags(m, f) {
   const pt = m.patOf.get(f.path);
   if (pt && pt.files.length > 1) {
     const diff = (pt.outliers || []).includes(f.path);
-    out.push(`<div class="flag"><span class="chip accent">same change \u00d7${pt.files.length}</span> ${esc(pt.label || 'Repeated change')}${diff ? ' &mdash; <b>this file differs</b>' : ''}${(pt.outliers || []).length && !diff ? ` (${pt.outliers.length} differ${pt.outliers.length > 1 ? '' : 's'})` : ''} <span class="kbd">Shift+V</span> marks the identical ones viewed.</div>`);
+    out.push(`<div class="flag"><span class="chip accent">same change \u00d7${pt.files.length}</span> ${esc(pt.label || 'Repeated change')}${pt.substitution ? ` <code class="subst">${esc(pt.substitution)}</code>` : ''}${diff ? ' &mdash; <b>this file differs</b>' : ''}${(pt.outliers || []).length && !diff ? ` (${pt.outliers.length} differ${pt.outliers.length > 1 ? '' : 's'})` : ''} <span class="kbd">Shift+V</span> marks the identical ones viewed.</div>`);
   }
   if ((f.noise_ratio || 0) > 0) { const k = [...new Set((f.hunks || []).filter((h) => h.noise).map((h) => h.noise.kind))].join(', '); out.push(`<div class="flag"><span class="chip">${Math.round(f.noise_ratio * 100)}% noise</span> ${k ? esc(k) + ' changes are collapsed in the diff.' : ''}</div>`); }
   const th = m.threads.get(f.path) || [], un = th.filter((t) => !t.resolved).length;
@@ -1377,7 +1410,7 @@ const NOISE_LBL = { whitespace: 'whitespace-only change', moved: 'moved code', r
 function threadHtml(t) {
   const key = 'T' + t._i, open = ui.openThreads.has(key);
   const cs = t.comments || [], c0 = cs[0] || {};
-  const snip = String(c0.body || '').replace(/\s+/g, ' ').trim();
+  const snip = stripMd(c0.body);
   return `<div class="thread ${t.resolved ? 'resolved' : ''} ${t.outdated ? 'outdated' : ''}"><button class="thead" data-act="toggleThread" data-key="${key}"><span class="caret">${open ? '▾' : '▸'}</span><b>${esc(c0.author || 'thread')}</b><span class="tsnip">${esc(snip.slice(0, 110))}</span>${cs.length > 1 ? `<span class="chip">${cs.length}</span>` : ''}${t.resolved ? '<span class="chip ok">resolved</span>' : '<span class="chip accent">open</span>'}${t.outdated ? '<span class="chip">outdated</span>' : ''}</button>${open ? `<div class="tbody">${cs.map((c) => `<div class="tc"><div class="th"><b>${esc(c.author)}</b><span>${ago(c.created_at)}</span></div><div class="md">${md(c.body)}</div></div>`).join('')}</div>` : ''}</div>`;
 }
 function noteBox(n) {
@@ -1391,7 +1424,13 @@ function diffRows(f, fnd, limit, isCommit, sha) {
   (fnd || []).forEach((x) => { if (x.line) { if (!byLine.has(x.line)) byLine.set(x.line, []); byLine.get(x.line).push(x); } });
   const thr = isCommit ? [] : (model().threads.get(f.path) || []);
   const thrBy = new Map();
-  thr.forEach((t) => { if (t.line != null) { if (!thrBy.has(t.line)) thrBy.set(t.line, []); thrBy.get(t.line).push(t); } });
+  const outdated = [];
+  thr.forEach((t) => {
+    if (t.outdated || t.line == null) { if (t.outdated) outdated.push(t); return; }
+    const k = (t.side === 'LEFT' ? 'L' : 'R') + t.line;
+    if (!thrBy.has(k)) thrBy.set(k, []); thrBy.get(k).push(t);
+  });
+  const thrAt = (l) => [...(l.kind !== 'add' && l.old ? thrBy.get('L' + l.old) || [] : []), ...(l.kind !== 'del' && l.new ? thrBy.get('R' + l.new) || [] : [])];
   const notes = notesNow().filter((n) => n.path === f.path && (n.commit || null) === (sha || null) && n.line);
   const noteBy = new Map();
   notes.forEach((n) => { const k = n.side + ':' + n.line; if (!noteBy.has(k)) noteBy.set(k, []); noteBy.get(k).push(n); });
@@ -1399,7 +1438,7 @@ function diffRows(f, fnd, limit, isCommit, sha) {
   const lk = (l) => (l.kind === 'del' ? 'o:' + l.old : 'n:' + l.new);
   (f.hunks || []).forEach((hk, hi) => {
     const nkey = f.path + '|' + hi;
-    const anchored = hk.lines.some((l) => (l.kind !== 'del' && l.new && (byLine.has(l.new) || thrBy.has(l.new))) || noteBy.has(lk(l)) || (ed && ed.line && ed.side + ':' + ed.line === lk(l)));
+    const anchored = hk.lines.some((l) => (l.kind !== 'del' && l.new && byLine.has(l.new)) || thrAt(l).length || noteBy.has(lk(l)) || (ed && ed.line && ed.side + ':' + ed.line === lk(l)));
     const noise = hk.noise && hk.noise.kind ? hk.noise : null;
     if (noise && !ui.noiseOpen.has(nkey) && !anchored) {
       rows.push(`<tr class="hunk noisy" data-hi="${hi}"><td colspan="4"><button class="nz" data-act="expandNoise" data-key="${esc(nkey)}"><span class="caret">▸</span>${esc(NOISE_LBL[noise.kind] || noise.kind)}${noise.detail ? ' &middot; ' + esc(noise.detail) : ''} &middot; ${hk.lines.length} lines hidden<span class="hint">click to expand</span></button></td></tr>`);
@@ -1409,7 +1448,27 @@ function diffRows(f, fnd, limit, isCommit, sha) {
     const ex = ui.explain.get(nkey);
     if (ex && !isCommit) rows.push(`<tr class="expl" data-hi="${hi}"><td colspan="4"><div class="exbox"><div class="exh"><b>Explanation</b><span class="chip">AI</span><span class="grow"></span><button class="btn sm ghost" data-act="explainHunk" data-hi="${hi}" title="Close (e)">&times;</button></div>${ex.loading ? '<div class="progmsg" style="max-width:none"><span class="spinner"></span><span>Explaining…</span></div>' : ex.error ? `<div class="errbox">${esc(ex.error)}</div><div class="actions" style="margin:8px 0 0"><button class="btn sm" data-act="explainHunk" data-hi="${hi}">Retry</button></div>` : `<div class="md">${md(ex.answer)}</div>${refsHtml(ex.refs)}`}</div></td></tr>`);
     const ix = ixMap(hk.lines);
-    for (const l of hk.lines) {
+    // runs of >=3 consecutive per-line noise (moved/whitespace/rename inside a mixed hunk) collapse into one row; lines with a thread/finding/note stay
+    const keepL = (l) => (l.kind !== 'del' && l.new && byLine.has(l.new)) || thrAt(l).length || noteBy.has(lk(l)) || (ed && ed.line && ed.side + ':' + ed.line === lk(l));
+    const runs = new Map();
+    for (let a = 0; a < hk.lines.length;) {
+      if (!hk.lines[a].noise || keepL(hk.lines[a])) { a++; continue; }
+      let b = a; while (b < hk.lines.length && hk.lines[b].noise && !keepL(hk.lines[b])) b++;
+      if (b - a >= 3) runs.set(a, b);
+      a = b;
+    }
+    let skipTo = 0;
+    for (let li = 0; li < hk.lines.length; li++) {
+      const l = hk.lines[li];
+      if (li < skipTo) continue;
+      if (runs.has(li)) {
+        const rk = nkey + '|r' + li, n = runs.get(li) - li;
+        if (!ui.noiseOpen.has(rk)) {
+          rows.push(`<tr class="hunk noisy lnoise" data-hi="${hi}"><td colspan="4"><button class="nz" data-act="expandNoise" data-key="${esc(rk)}"><span class="caret">▸</span>${n} moved/unchanged-meaning lines<span class="hint">click to expand</span></button></td></tr>`);
+          skipTo = runs.get(li); continue;
+        }
+        rows.push(`<tr class="hunk noisy lnoise" data-hi="${hi}"><td colspan="4"><button class="nz open" data-act="collapseNoise" data-key="${esc(rk)}" title="Collapse again">${n} moved/unchanged-meaning lines</button></td></tr>`);
+      }
       if (count >= limit) { truncated += 1; continue; }
       count++;
       const sg = l.kind === 'add' ? '+' : l.kind === 'del' ? '&minus;' : '';
@@ -1420,8 +1479,8 @@ function diffRows(f, fnd, limit, isCommit, sha) {
         placed.add(l.new);
         rows.push(`<tr class="fnd"><td colspan="4">${byLine.get(l.new).map((x) => findingHtml(x)).join('')}</td></tr>`);
       }
-      if (l.kind !== 'del' && l.new && thrBy.has(l.new)) {
-        const ts = thrBy.get(l.new).filter((t) => !placedT.has(t._i));
+      {
+        const ts = thrAt(l).filter((t) => !placedT.has(t._i));
         ts.forEach((t) => placedT.add(t._i));
         if (ts.length) rows.push(`<tr class="thr"><td colspan="4">${ts.map(threadHtml).join('')}</td></tr>`);
       }
@@ -1430,8 +1489,8 @@ function diffRows(f, fnd, limit, isCommit, sha) {
     }
   });
   const orphan = (fnd || []).filter((x) => !x.line || !placed.has(x.line));
-  const orphanT = thr.filter((t) => !placedT.has(t._i));
-  return { html: rows.join(''), truncated, orphan, orphanT };
+  const orphanT = thr.filter((t) => !placedT.has(t._i) && !t.outdated);
+  return { html: rows.join(''), truncated, orphan, orphanT, outdated };
 }
 function renderedMd(f) {
   const parts = []; let prevEnd = null;
@@ -1480,7 +1539,7 @@ function renderDiff() {
     const rl = new Map();
     [...(m.relOut.get(f.path) || []).map((r) => [r.to, r.kind]), ...(m.relIn.get(f.path) || []).map((r) => [r.from, r.kind])].forEach(([p, k]) => { if (!rl.has(p)) rl.set(p, k); });
     const an = f.analysis;
-    const sumBox = !isCommit && an ? `<div class="dv-sum"><div class="l">${riskTag(an.risk)}<b>${esc(an.category || '')}</b>${g ? `<span class="chip" title="${esc(g.summary || '')}">${g.n}. ${esc(g.title)}</span>` : ''}</div>${esc(an.summary)}${an.risk_reason ? `<div style="color:var(--text-dim);margin-top:3px;font-size:12.5px">Risk: ${esc(an.risk_reason)}</div>` : ''}${an.key_changes && an.key_changes.length ? `<ul class="keys">${an.key_changes.map((k) => `<li>${esc(k)}</li>`).join('')}</ul>` : ''}${rl.size ? `<div class="relchips"><span>Related:</span>${[...rl.entries()].slice(0, 12).map(([p, k]) => `<button class="rchip" data-act="navFile" data-path="${esc(p)}" title="${esc(p)}"><i style="background:var(--rel-${esc(k)}, var(--rel-related))"></i>${esc(basename(p))}</button>`).join('')}</div>` : ''}</div>` : '';
+    const sumBox = !isCommit && an ? `<div class="dv-sum"><div class="l">${riskTag(an.risk)}<b>${esc(an.category || '')}</b>${g ? `<span class="chip" title="${esc(g.summary || '')}">${g.n}. ${esc(g.title)}</span>` : ''}</div>${esc(an.summary)}${an.risk_reason ? `<div style="color:var(--text-dim);margin-top:3px;font-size:12.5px">Risk: ${esc(an.risk_reason)}</div>` : ''}${an.key_changes && an.key_changes.length ? `<ul class="keys">${an.key_changes.map((k) => `<li>${esc(k)}</li>`).join('')}</ul>` : ''}${rl.size ? `<div class="relchips"><span>Related:</span>${[...rl.entries()].slice(0, 12).map(([p, k]) => `<button class="rchip" data-act="navFile" data-path="${esc(p)}" title="${esc(p)}"><i style="background:var(--rel-${esc(k)}, var(--rel-related))"></i>${esc(disp(p))}</button>`).join('')}</div>` : ''}</div>` : '';
     const commitBox = isCommit && c ? `<div class="dv-commit"><div class="sub" style="display:flex;gap:10px;color:var(--text-dim);font-size:12.5px"><code>${esc(c.short_sha)}</code><span>${esc(c.author)}</span><span>${dt(c.date)}</span></div><pre>${esc(c.message)}</pre></div>` : '';
     let main = '';
     if (f.binary) main = '<div class="dv-notice">Binary file — no textual diff available.</div>';
@@ -1489,6 +1548,7 @@ function renderDiff() {
     else {
       main = (dv.orphan.length ? `<div style="max-width:1100px;margin-bottom:12px"><h3 style="font-size:11.5px;text-transform:uppercase;letter-spacing:.07em;color:var(--text-faint)">File-level findings</h3>${dv.orphan.map((x) => findingHtml(x)).join('')}</div>` : '') +
         (dv.orphanT.length ? `<div class="orphant"><h3>Review threads not anchored to a visible line</h3>${dv.orphanT.map(threadHtml).join('')}</div>` : '') +
+        (dv.outdated.length ? `<details class="fold outdt" data-fold="out:${esc(f.path)}" ${ui.folds.has('out:' + f.path) ? 'open' : ''}><summary>${dv.outdated.length} outdated thread${dv.outdated.length > 1 ? 's' : ''}</summary><div class="in">${dv.outdated.map(threadHtml).join('')}</div></details>` : '') +
         `<table class="diff"><tbody>${dv.html}</tbody></table>` +
         (dv.truncated ? `<div style="margin-top:12px"><button class="btn" data-act="showAllDiff">Show remaining ${dv.truncated} lines</button></div>` : '') +
         (f.truncated ? '<div class="partial" style="margin-top:10px">This diff was truncated by the server.</div>' : '');
@@ -1519,6 +1579,7 @@ function renderDiff() {
   if (dm) dm.scrollTop = same ? st.main : 0;
   if (dn) { dn.scrollTop = st.nav; const cur = dn.querySelector('.row.cur'); if (cur && !same) cur.scrollIntoView({ block: 'nearest' }); }
   if (d.line && !same) setTimeout(() => flashLine(d.line), 30);
+  if (ui.noteEdit) { const ta = el.querySelector('.note-ta'); if (ta) { ta.focus(); const n = ta.value.length; ta.setSelectionRange(n, n); } }
 }
 // chips above the diff, only when the file has something to flag
 function dvFlags(m, f, isCommit) {
@@ -1527,16 +1588,16 @@ function dvFlags(m, f, isCommit) {
   const pt = m.patOf.get(f.path);
   if (pt && pt.files.length > 1) {
     const out1 = (pt.outliers || []);
-    out.push(`<button class="chip accent cbtn ${ui.patOpen ? 'on' : ''}" data-act="patToggle" title="${esc(pt.label || '')}">Same change in ${pt.files.length} files${out1.length ? ` (${out1.length} differ${out1.length > 1 ? '' : 's'})` : ''}${out1.includes(f.path) ? ' \u2014 this one differs' : ''}</button>`);
+    out.push(`<button class="chip accent cbtn ${ui.patOpen ? 'on' : ''}" data-act="patToggle" title="${esc(pt.label || '')}">Same change in ${pt.files.length} files${pt.substitution ? ' \u00b7 ' + esc(pt.substitution) : ''}${out1.length ? ` (${out1.length} differ${out1.length > 1 ? '' : 's'})` : ''}${out1.includes(f.path) ? ' \u2014 this one differs' : ''}</button>`);
   }
-  if (f.untested) out.push('<span class="chip warn" title="No test in this PR touches this file">untested</span>');
+  if (f.untested && !m.untestedMany) out.push('<span class="chip warn" title="No test in this PR touches this file">untested</span>');
   const nh = (f.hunks || []).filter((h) => h.noise).length;
   if (nh) out.push(`<span class="chip" title="Noisy hunks are collapsed; click one to expand">${nh} noisy hunk${nh > 1 ? 's' : ''} collapsed</span>`);
   if (m.sinceFiles && m.sinceFiles.has(f.path)) out.push('<span class="chip accent">changed since your review</span>');
   if (!out.length) return '';
   let more = '';
   if (pt && ui.patOpen) {
-    more = `<div class="patlist"><div class="pl-h">${esc(pt.label || 'Repeated change')}<span class="grow"></span><button class="btn sm" data-act="markPattern" data-path="${esc(f.path)}">Mark identical viewed <span class="kbd">Shift+V</span></button></div>${pt.files.filter((p) => m.byPath.has(p)).map((p) => `<button class="rchip ${(pt.outliers || []).includes(p) ? 'diff' : ''}" data-act="navFile" data-path="${esc(p)}" title="${esc(p)}">${ui.viewed.has(p) ? '\u2713 ' : ''}${esc(basename(p))}${(pt.outliers || []).includes(p) ? ' (differs)' : ''}</button>`).join('')}</div>`;
+    more = `<div class="patlist"><div class="pl-h">${esc(pt.label || 'Repeated change')}${pt.substitution ? ` <code class="subst">${esc(pt.substitution)}</code>` : ''}<span class="grow"></span><button class="btn sm" data-act="markPattern" data-path="${esc(f.path)}">Mark identical viewed <span class="kbd">Shift+V</span></button></div>${pt.files.filter((p) => m.byPath.has(p)).map((p) => `<button class="rchip ${(pt.outliers || []).includes(p) ? 'diff' : ''}" data-act="navFile" data-path="${esc(p)}" title="${esc(p)}">${ui.viewed.has(p) ? '\u2713 ' : ''}${esc(disp(p))}${(pt.outliers || []).includes(p) ? ' (differs)' : ''}</button>`).join('')}</div>`;
   }
   return `<div class="dv-flags">${out.join('')}</div>${more}`;
 }
@@ -1547,7 +1608,7 @@ function navRow(m, p, cur) {
   const v = ui.viewed.has(p);
   const sv = sinceSet(m), un = f ? unresolved(m, p) : 0;
   const dimmed = (sv && !sv.has(p)) || (f && (f.noise_ratio || 0) >= 1);
-  return `<div class="row ${cur ? 'cur' : ''} ${v ? 'viewed' : ''} ${dimmed ? 'faint' : ''}" data-act="navFile" data-path="${esc(p)}" title="${esc(p)}"><span class="dot ${f ? fRisk(f) : ''}"></span><span class="nm">${v ? '<span class="vchk">\u2713</span> ' : ''}${esc(basename(p))}</span>${un ? `<span class="badge info" title="${un} unresolved thread${un > 1 ? 's' : ''}">${un}</span>` : ''}${n ? `<span class="badge">${n}</span>` : ''}${f ? `<span class="stat pm"><span class="add">+${f.additions}</span> <span class="del">&minus;${f.deletions}</span></span>` : ''}</div>`;
+  return `<div class="row ${cur ? 'cur' : ''} ${v ? 'viewed' : ''} ${dimmed ? 'faint' : ''}" data-act="navFile" data-path="${esc(p)}" title="${esc(p)}"><span class="dot ${f ? fRisk(f) : ''}"></span><span class="nm">${v ? '<span class="vchk">\u2713</span> ' : ''}${esc(disp(p))}</span>${un ? `<span class="badge info" title="${un} unresolved thread${un > 1 ? 's' : ''}">${un}</span>` : ''}${n ? `<span class="badge">${n}</span>` : ''}${f ? `<span class="stat pm"><span class="add">+${f.additions}</span> <span class="del">&minus;${f.deletions}</span></span>` : ''}</div>`;
 }
 
 /* ------------------------------------------------------------------ inbox / landing */
@@ -1788,7 +1849,7 @@ document.addEventListener('submit', (e) => { if (e.target.id === 'askform') { e.
 document.addEventListener('keydown', (e) => {
   askPermission();
   const tag = (e.target.tagName || '').toLowerCase();
-  const typing = tag === 'input' || tag === 'textarea';
+  const typing = tag === 'input' || tag === 'textarea' || tag === 'select' || !!e.target.isContentEditable;
   if (e.target.classList && e.target.classList.contains('note-ta')) {
     if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); saveNote(); }
     else if (e.key === 'Escape') { e.preventDefault(); ui.noteEdit = null; bump(); }
@@ -1807,7 +1868,7 @@ document.addEventListener('keydown', (e) => {
     else if (ui.sel.type !== 'pr') selectPr();
     return;
   }
-  if (typing || e.metaKey || e.ctrlKey || e.altKey) return;
+  if (typing || ui.noteEdit || e.metaKey || e.ctrlKey || e.altKey) return;
   if (!S) return;
   if (e.key === '/') { e.preventDefault(); $('search').focus(); return; }
   if (e.key === '?') { e.preventDefault(); openAsk(); return; }
