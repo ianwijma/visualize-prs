@@ -6,6 +6,7 @@ use crate::model::*;
 use crate::url::{self, PrRef};
 use crate::{ai, analyze, noise, provider};
 use anyhow::{anyhow, bail, Result};
+use futures_util::FutureExt as _;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use parking_lot::RwLock;
 use std::sync::Arc;
@@ -19,7 +20,7 @@ pub struct Opts {
     pub haiku_model: String,
     pub sonnet_model: String,
     pub opus_model: String,
-    /// `None`: the model from the user's Codex config.
+    /// `None`: Codex's built-in default model (the user's Codex config is ignored).
     pub codex_model: Option<String>,
     /// Start the review automatically once the graph is ready.
     pub auto_review: bool,
@@ -39,7 +40,7 @@ pub struct Slot {
     started: Option<Instant>,
     finished_ms: Option<u64>,
     pr_ref: PrRef,
-    commit_cache: HashMap<String, CommitDetail>,
+    commit_cache: CommitCache,
     /// Head content of the changed files, fetched on first use by a review (or `digest --out`).
     file_ctx: Arc<tokio::sync::OnceCell<Arc<FileContext>>>,
     tasks: Tasks,
@@ -63,7 +64,7 @@ impl Slot {
             started: Some(Instant::now()),
             finished_ms: None,
             pr_ref: r,
-            commit_cache: HashMap::new(),
+            commit_cache: CommitCache::default(),
             file_ctx: Arc::new(tokio::sync::OnceCell::new()),
             tasks: Tasks::default(),
             seq: 0,
@@ -74,6 +75,7 @@ impl Slot {
 
     fn snapshot(&self, generation: u64) -> State {
         let mut s = self.state.clone();
+        s.key = self.pr_ref.canonical_url();
         s.generation = generation;
         s.stats.elapsed_ms = match (self.finished_ms, self.started) {
             (Some(ms), _) => ms,
@@ -99,6 +101,39 @@ impl Slot {
             additions: pr.map(|p| p.additions).unwrap_or(0),
             deletions: pr.map(|p| p.deletions).unwrap_or(0),
             active,
+        }
+    }
+}
+
+/// Commit details kept per PR, least recently used evicted beyond `COMMIT_CACHE_MAX`.
+#[derive(Default)]
+struct CommitCache {
+    map: HashMap<String, (CommitDetail, std::sync::atomic::AtomicU64)>,
+    tick: std::sync::atomic::AtomicU64,
+}
+
+const COMMIT_CACHE_MAX: usize = 200;
+/// Analysed PRs kept in memory; older idle ones are evicted.
+const SESSION_MAX: usize = 12;
+
+impl CommitCache {
+    fn get(&self, sha: &str) -> Option<CommitDetail> {
+        use std::sync::atomic::Ordering::Relaxed;
+        let (d, t) = self.map.get(sha)?;
+        t.store(self.tick.fetch_add(1, Relaxed) + 1, Relaxed);
+        Some(d.clone())
+    }
+
+    fn insert(&mut self, sha: String, d: CommitDetail) {
+        use std::sync::atomic::Ordering::Relaxed;
+        let t = self.tick.fetch_add(1, Relaxed) + 1;
+        self.map.insert(sha, (d, std::sync::atomic::AtomicU64::new(t)));
+        while self.map.len() > COMMIT_CACHE_MAX {
+            let oldest = self.map.iter().min_by_key(|(_, (_, t))| t.load(Relaxed)).map(|(k, _)| k.clone());
+            match oldest {
+                Some(k) => self.map.remove(&k),
+                None => break,
+            };
         }
     }
 }
@@ -171,6 +206,33 @@ impl AppState {
         let mut open: Vec<&Slot> = self.slots.values().filter(|s| s.state.pr.as_ref().is_some_and(is_open)).collect();
         open.sort_by_key(|s| std::cmp::Reverse(s.seq));
         open.into_iter().take(WATCH_MAX).any(|s| s.id == id)
+    }
+
+    /// Drop the least recently used PRs beyond `SESSION_MAX`. Never the active one, one with a running pipeline,
+    /// analysis or review, or one a browser tab is subscribed to. Run counters (`runs`) are kept.
+    fn evict(&mut self, max: usize) {
+        if self.slots.len() <= max {
+            return;
+        }
+        let mut idle: Vec<(u64, String)> = self
+            .slots
+            .iter()
+            .filter(|(k, s)| {
+                self.active.as_deref() != Some(k.as_str())
+                    && s.tx.receiver_count() == 0
+                    && !s.state.reviews.values().any(|r| r.status == ReviewStatus::Running)
+                    && s.tasks.pipeline.as_ref().is_none_or(|h| h.is_finished())
+                    && !matches!(s.state.stage, Stage::Fetching | Stage::Categorizing | Stage::Relating)
+            })
+            .map(|(k, s)| (s.seq, k.clone()))
+            .collect();
+        idle.sort();
+        let over = self.slots.len() - max;
+        for (_, k) in idle.into_iter().take(over) {
+            if let Some(mut s) = self.slots.remove(&k) {
+                s.tasks.abort_all();
+            }
+        }
     }
 
     fn session(&self) -> Vec<SessionPr> {
@@ -362,11 +424,25 @@ impl Shared {
         }
     }
 
-    /// Wait until no reviewer of the active PR is running.
+    /// Wait until no reviewer of the active PR is running, but not longer than the reviewers' own timeouts plus a
+    /// margin; reviews still "running" then are marked as failed.
     pub async fn wait_reviews(&self) {
+        let deadline = Instant::now() + ai::CODEX_TIMEOUT.max(ai::CLAUDE_REVIEW_TIMEOUT) + Duration::from_secs(120);
         loop {
             let running = self.inner.read().active_slot().is_some_and(|s| s.state.reviews.values().any(|r| r.status == ReviewStatus::Running));
             if !running {
+                return;
+            }
+            if Instant::now() >= deadline {
+                let id = self.inner.read().active_slot().map(|s| s.id);
+                if let Some(id) = id {
+                    self.update(id, |s| {
+                        for r in s.reviews.values_mut().filter(|r| r.status == ReviewStatus::Running) {
+                            r.status = ReviewStatus::Error;
+                            r.error = Some("the review did not finish in time".into());
+                        }
+                    });
+                }
                 return;
             }
             tokio::time::sleep(Duration::from_millis(250)).await;
@@ -380,6 +456,15 @@ impl Shared {
 
     /// Apply `f` to the slot `id` (active or not). Returns false if the slot was discarded.
     fn update(&self, id: u64, f: impl FnOnce(&mut State)) -> bool {
+        self.update_with(id, |s| {
+            f(s);
+            true
+        })
+    }
+
+    /// Like [`Shared::update`], but `f` returns whether clients must be notified (a silent change, e.g. the
+    /// watcher's `checked_at`, is stored without waking any tab). A stage change always notifies.
+    fn update_with(&self, id: u64, f: impl FnOnce(&mut State) -> bool) -> bool {
         let mut g = self.inner.write();
         let active = g.is_active(id);
         let Some(slot) = g.slot_by_id(id) else {
@@ -387,7 +472,7 @@ impl Shared {
         };
         let before = slot.state.stage;
         let slot_tx = slot.tx.clone();
-        f(&mut slot.state);
+        let notify = f(&mut slot.state);
         let mut log: Option<String> = None;
         let after = slot.state.stage;
         if matches!(after, Stage::Ready | Stage::Error) && slot.finished_ms.is_none() {
@@ -418,9 +503,11 @@ impl Shared {
         if let Some(l) = log {
             eprintln!("{l}");
         }
-        slot_tx.send_modify(|v| *v += 1);
-        if active || before != after {
-            self.tx.send_modify(|v| *v += 1);
+        if notify || before != after {
+            slot_tx.send_modify(|v| *v += 1);
+            if active || before != after {
+                self.tx.send_modify(|v| *v += 1);
+            }
         }
         true
     }
@@ -472,6 +559,7 @@ impl Shared {
             slot.tasks.pipeline = Some(h);
             slot_tx = Some(slot.tx.clone());
         }
+        g.evict(SESSION_MAX);
         drop(g);
         eprintln!("{log}");
         if let Some(t) = slot_tx {
@@ -491,7 +579,11 @@ impl Shared {
     }
 
     async fn pipeline(self: Arc<Self>, sid: u64, r: PrRef) {
-        if let Err(e) = self.run_pipeline(sid, &r).await {
+        let res = match std::panic::AssertUnwindSafe(self.run_pipeline(sid, &r)).catch_unwind().await {
+            Ok(r) => r,
+            Err(_) => Err(anyhow!("the analysis crashed (internal error)")),
+        };
+        if let Err(e) = res {
             let msg = format!("{e:#}");
             self.update(sid, |s| {
                 s.stage = Stage::Error;
@@ -871,6 +963,9 @@ impl Shared {
             if f.status == FileStatus::Deleted {
                 return Err(FileError::NotFound(format!("{path} is deleted in this PR (no head content)")));
             }
+            if f.binary {
+                return Err(FileError::Binary);
+            }
             let head = slot.state.pr.as_ref().map(|p| p.head_sha.clone()).unwrap_or_default();
             (slot.file_ctx.clone(), slot.pr_ref.clone(), head)
         };
@@ -969,6 +1064,7 @@ impl Shared {
             let (cell, pr_ref) = (cell.clone(), pr_ref.clone());
             let (opus, codex) = (self.opts.opus_model.clone(), self.opts.codex_model.clone());
             let h = tokio::spawn(async move {
+              let body = async {
                 let t0 = Instant::now();
                 let fctx = cell.get_or_init(|| async { Arc::new(context::fetch(&pr_ref, &pr.head_sha, &files, Some(&graph)).await) }).await.clone();
                 let res = ai::review(agent, &opus, codex.as_deref(), &pr, &graph, &files, Some(&fctx), run_no).await;
@@ -1005,6 +1101,19 @@ impl Shared {
                         });
                     }
                 }
+              };
+              // A panicking review must not leave the status "running" forever.
+              if std::panic::AssertUnwindSafe(body).catch_unwind().await.is_err() {
+                  eprintln!("vpr: [review] {} crashed", agent.label());
+                  me.update(sid, |s| {
+                      if let Some(r) = s.reviews.get_mut(agent.id()) {
+                          r.status = ReviewStatus::Error;
+                          r.error = Some("the review task crashed (internal error)".into());
+                          r.result = None;
+                      }
+                      ai::compute_agreement(&mut s.reviews);
+                  });
+              }
             });
             self.store_task(sid, h, |t, h| {
                 t.reviews.insert(agent, h);
@@ -1034,7 +1143,7 @@ impl Shared {
                 .map(|c| c.sha.clone());
             let full = known.unwrap_or(sha.clone());
             if let Some(d) = slot.commit_cache.get(&full) {
-                return Ok(d.clone());
+                return Ok(d);
             }
             (slot.id, slot.pr_ref.clone(), full)
         };
@@ -1091,7 +1200,8 @@ impl Shared {
                     match g.slot_by_id_ref(id) {
                         None => return,
                         Some(s) if !s.state.pr.as_ref().is_some_and(is_open) => return,
-                        Some(_) if !g.watched(id) => continue,
+                        // Fell out of the watched set: stop (opening the PR again restarts the watcher).
+                        Some(_) if !g.watched(id) => return,
                         Some(_) => {}
                     }
                 }
@@ -1109,14 +1219,24 @@ impl Shared {
             }
         };
         let Ok(hc) = provider::check_head(r, &known).await else { return };
-        self.update(sid, |s| {
+        self.update_with(sid, |s| {
             let analyzed: HashSet<String> =
                 s.pr.iter().flat_map(|p| p.commits_list.iter()).map(|c| c.sha.clone()).collect();
-            if let Some(w) = s.watch.as_mut() {
-                apply_head_check(w, &analyzed, hc, now_iso());
+            match s.watch.as_mut() {
+                Some(w) => {
+                    let before = watch_fingerprint(w);
+                    apply_head_check(w, &analyzed, hc, now_iso());
+                    before != watch_fingerprint(w)
+                }
+                None => false,
             }
         });
     }
+}
+
+/// What a client can see of a watch besides `checked_at`: when it is unchanged, a poll is stored silently.
+fn watch_fingerprint(w: &Watch) -> (String, Vec<String>) {
+    (w.latest_head_sha.clone(), w.new_commits.iter().map(|c| c.sha.clone()).collect())
 }
 
 /// Fold a head poll into the watch state: `new_commits` = commits the analysis has not seen.
@@ -1530,5 +1650,103 @@ mod tests {
         assert_eq!(b.iter().map(|x| x.len()).sum::<usize>(), 8);
         assert!(b.iter().any(|x| x == &vec![7]));
         assert!(b.iter().all(|x| x.len() <= 3));
+    }
+
+    fn ready(sh: &Shared, id: u64) {
+        sh.update(id, |s| s.stage = Stage::Ready);
+    }
+
+    #[test]
+    fn old_idle_prs_are_evicted_but_busy_and_watched_ones_stay() {
+        let sh = test_shared();
+        let ids: Vec<u64> = (1..=8).map(|n| add(&sh, n)).collect();
+        for id in &ids {
+            ready(&sh, *id);
+        }
+        // PR 1 has a running review, PR 2 a subscribed tab, PR 3 is idle; PR 8 is active
+        sh.update(ids[0], |s| {
+            s.reviews.insert("codex".into(), AgentReview { status: ReviewStatus::Running, ..AgentReview::default() });
+        });
+        let _rx = sh.subscribe_pr(Some(&gh(2).canonical_url())).unwrap();
+        sh.inner.write().runs.insert((gh(3).canonical_url(), Agent::Codex), 4);
+        sh.inner.write().evict(4);
+        let keys: Vec<String> = sh.session().into_iter().map(|s| s.url).collect();
+        assert!(keys.contains(&gh(1).canonical_url()), "running review kept: {keys:?}");
+        assert!(keys.contains(&gh(2).canonical_url()), "subscribed tab kept: {keys:?}");
+        assert!(keys.contains(&gh(8).canonical_url()), "active kept: {keys:?}");
+        // least recently used idle ones went first: 3, 4, 5, 6 -> two of them are gone, 7 stays
+        assert_eq!(keys.len(), 4, "{keys:?}");
+        assert!(keys.contains(&gh(7).canonical_url()));
+        assert!(!keys.contains(&gh(3).canonical_url()));
+        // run counters survive eviction
+        assert_eq!(sh.inner.read().runs.get(&(gh(3).canonical_url(), Agent::Codex)), Some(&4));
+    }
+
+    #[test]
+    fn commit_cache_is_lru_capped() {
+        let mut c = CommitCache::default();
+        let d = || CommitDetail { sha: String::new(), message: String::new(), author: String::new(), date: String::new(), files: vec![] };
+        for i in 0..COMMIT_CACHE_MAX {
+            c.insert(format!("k{i}"), d());
+        }
+        assert!(c.get("k0").is_some()); // touch the oldest
+        c.insert("new".into(), d());
+        assert_eq!(c.map.len(), COMMIT_CACHE_MAX);
+        assert!(c.get("k0").is_some() && c.get("new").is_some());
+        assert!(c.get("k1").is_none(), "least recently used went");
+    }
+
+    #[test]
+    fn quiet_watch_polls_do_not_notify_and_state_has_the_canonical_key() {
+        let sh = test_shared();
+        let a = add(&sh, 1);
+        sh.update(a, |s| s.watch = Some(Watch { head_sha: "aaaaaaa1".into(), latest_head_sha: "aaaaaaa1".into(), ..Default::default() }));
+        let mut rx = sh.subscribe_pr(Some(&gh(1).canonical_url())).unwrap();
+        let mut g_rx = sh.subscribe_pr(None).unwrap();
+        rx.mark_unchanged();
+        g_rx.mark_unchanged();
+        // unchanged head: checked_at moves, nobody is woken
+        sh.update_with(a, |s| {
+            let w = s.watch.as_mut().unwrap();
+            let before = watch_fingerprint(w);
+            apply_head_check(w, &HashSet::new(), provider::HeadCheck { head_sha: "aaaaaaa1".into(), commits: vec![] }, "t9".into());
+            before != watch_fingerprint(w)
+        });
+        assert!(!rx.has_changed().unwrap() && !g_rx.has_changed().unwrap());
+        assert_eq!(sh.snapshot().watch.unwrap().checked_at, "t9");
+        // a new head wakes them
+        sh.update_with(a, |s| {
+            let w = s.watch.as_mut().unwrap();
+            let before = watch_fingerprint(w);
+            apply_head_check(w, &HashSet::new(), provider::HeadCheck { head_sha: "bbbbbbb2".into(), commits: vec![Commit::new("bbbbbbb2", "m", "a", "d")] }, "t10".into());
+            before != watch_fingerprint(w)
+        });
+        assert!(rx.has_changed().unwrap() && g_rx.has_changed().unwrap());
+        assert_eq!(sh.snapshot().key, gh(1).canonical_url());
+    }
+
+    #[tokio::test]
+    async fn binary_files_are_rejected_before_fetching() {
+        let sh = test_shared();
+        let a = add(&sh, 1);
+        sh.update(a, |s| {
+            s.files = vec![FileDiff {
+                path: "img.png".into(),
+                old_path: None,
+                status: FileStatus::Modified,
+                additions: 0,
+                deletions: 0,
+                binary: true,
+                hunks: vec![],
+                truncated: false,
+                analysis: None,
+                noise_ratio: 0.0,
+                untested: false,
+                hint: String::new(),
+            }];
+            s.pr = Some(Pr { head_sha: "not-a-sha".into(), ..Pr::default() });
+        });
+        // would be Failed (unknown head) if it got as far as fetching
+        assert!(matches!(sh.file_content(None, "img.png").await, Err(FileError::Binary)));
     }
 }

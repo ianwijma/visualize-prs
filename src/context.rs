@@ -72,18 +72,40 @@ pub fn review_selection<'a>(files: &'a [FileDiff], graph: Option<&Graph>) -> Vec
     all.into_iter().filter(|f| keep.contains(f.path.as_str())).collect()
 }
 
-/// Expected characters of the file-context section of a review prompt, without fetching anything: per selected
-/// file the hunk lines plus the +-`WINDOW` lines around each (about 45 characters per line), capped like the real
-/// rendering. Small files are shown whole, so this over-estimates them slightly.
-pub fn estimate_chars(files: &[FileDiff], graph: Option<&Graph>) -> usize {
-    let total: usize = review_selection(files, graph)
-        .into_iter()
-        .take(MAX_FILES)
-        .map(|f| {
-            let lines: usize = f.hunks.iter().map(|h| h.new_lines.max(1) as usize + 2 * WINDOW as usize).sum();
-            (lines * 45).min(PER_FILE)
+/// Lines of a file's rendering that the estimate expects: the +-`WINDOW` lines around each hunk, clamped to the start
+/// of the file and merged where they overlap. The file length is unknown without fetching, so the last hunk's end is
+/// the only upper bound on what exists (a tiny file is not charged for 80 lines of context that are not there).
+pub fn estimate_lines(hunks: &[Hunk]) -> usize {
+    let mut ranges: Vec<(u32, u32)> = hunks
+        .iter()
+        .map(|h| {
+            let start = h.new_start.max(1);
+            let end = (h.new_start + h.new_lines.saturating_sub(1)).max(start);
+            (start.saturating_sub(WINDOW).max(1), end + WINDOW)
         })
-        .sum();
+        .collect();
+    // Nothing exists past the last hunk except what the file still has: assume the trailing window only for files
+    // whose last hunk is far from the start (small files end close to their last hunk).
+    let last_end = ranges.iter().map(|r| r.1 - WINDOW).max().unwrap_or(0);
+    let tail = if last_end <= WINDOW { last_end.min(WINDOW) / 2 } else { WINDOW };
+    for r in ranges.iter_mut() {
+        r.1 = r.1 - WINDOW + tail.min(WINDOW);
+    }
+    ranges.sort();
+    let mut merged: Vec<(u32, u32)> = Vec::new();
+    for (a, b) in ranges {
+        match merged.last_mut() {
+            Some(last) if a <= last.1 + 1 => last.1 = last.1.max(b),
+            _ => merged.push((a, b)),
+        }
+    }
+    merged.iter().map(|(a, b)| (b - a + 1) as usize).sum()
+}
+
+/// Expected characters of the file-context section of a review prompt, without fetching anything: per selected
+/// file the windowed lines (see [`estimate_lines`], about 45 characters per line), capped like the real rendering.
+pub fn estimate_chars(files: &[FileDiff], graph: Option<&Graph>) -> usize {
+    let total: usize = review_selection(files, graph).into_iter().take(MAX_FILES).map(|f| (estimate_lines(&f.hunks) * 45).min(PER_FILE)).sum();
     total.min(TOTAL_BUDGET)
 }
 
@@ -249,6 +271,20 @@ mod tests {
         let e = estimate_chars(&files, None);
         assert!(e > 0 && e <= TOTAL_BUDGET, "{e}");
         assert_eq!(estimate_chars(&[], None), 0);
+    }
+
+    #[test]
+    fn estimate_clamps_windows_to_small_files_and_merges() {
+        // a 20-line file with one hunk covering it: far below the old 160+ lines
+        assert!(estimate_lines(&[hunk(1, 20)]) <= 40, "{}", estimate_lines(&[hunk(1, 20)]));
+        // two overlapping hunks count their shared window once
+        let two = estimate_lines(&[hunk(1000, 5), hunk(1010, 5)]);
+        let one = estimate_lines(&[hunk(1000, 15)]);
+        assert_eq!(two, one);
+        // far apart hunks are charged separately
+        assert!(estimate_lines(&[hunk(100, 5), hunk(5000, 5)]) > 2 * 160 - 10);
+        let files = vec![fd("tiny.rs", "high")];
+        assert!(estimate_chars(&files, None) < 3_000, "{}", estimate_chars(&files, None));
     }
 
     #[test]

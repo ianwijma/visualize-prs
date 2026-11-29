@@ -71,7 +71,30 @@ pub async fn run(program: &'static str, args: Vec<String>, stdin: Option<String>
     run_timeout(program, args, stdin, CALL_TIMEOUT).await
 }
 
+/// Largest stdout accepted from a normal call; a PR diff may be bigger, a single file is capped lower.
+pub const MAX_OUT: usize = 64 * 1024 * 1024;
+pub const MAX_FILE_OUT: usize = 2 * 1024 * 1024;
+const MAX_ERR: usize = 64 * 1024;
+
 pub async fn run_timeout(program: &'static str, args: Vec<String>, stdin: Option<String>, limit: Duration) -> Result<String> {
+    run_capped(program, args, stdin, limit, MAX_OUT).await
+}
+
+/// Read at most `max` bytes (reads one more to detect overflow); the caller kills the child on overflow.
+async fn read_capped<R: tokio::io::AsyncRead + Unpin>(r: Option<R>, max: usize) -> (Vec<u8>, bool) {
+    use tokio::io::AsyncReadExt;
+    let mut buf = Vec::new();
+    let Some(r) = r else { return (buf, false) };
+    let mut r = r.take(max as u64 + 1);
+    let _ = r.read_to_end(&mut buf).await;
+    let over = buf.len() > max;
+    buf.truncate(max);
+    (buf, over)
+}
+
+/// Like [`run_timeout`], but stdout is read incrementally and the child is killed (error) as soon as it
+/// writes more than `max_out` bytes, so a hostile or huge response never gets buffered whole.
+pub async fn run_capped(program: &'static str, args: Vec<String>, stdin: Option<String>, limit: Duration, max_out: usize) -> Result<String> {
     let mut cmd = Command::new(program);
     cmd.args(&args)
         .stdin(if stdin.is_some() { Stdio::piped() } else { Stdio::null() })
@@ -93,18 +116,36 @@ pub async fn run_timeout(program: &'static str, args: Vec<String>, stdin: Option
             let _ = si.write_all(data.as_bytes()).await;
         });
     }
-    let out = match tokio::time::timeout(limit, child.wait_with_output()).await {
+    let (so, se) = (child.stdout.take(), child.stderr.take());
+    let work = async {
+        let ((out, over), (err, _)) = tokio::join!(read_capped(so, max_out), read_capped(se, MAX_ERR));
+        if over {
+            let _ = child.kill().await;
+            return Err(anyhow!("`{program}` produced more than {} MB of output; refusing to buffer it", max_out / (1024 * 1024)));
+        }
+        let status = child.wait().await?;
+        Ok((status, out, err))
+    };
+    let (status, out, err) = match tokio::time::timeout(limit, work).await {
         Ok(r) => r?,
         // Dropping the future drops the child; kill_on_drop reaps it.
         Err(_) => bail!("`{program}` timed out after {}s", limit.as_secs()),
     };
-    if !out.status.success() {
-        let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
-        let err = if err.is_empty() { String::from_utf8_lossy(&out.stdout).trim().to_string() } else { err };
+    if !status.success() {
+        let err = String::from_utf8_lossy(&err).trim().to_string();
+        let err = if err.is_empty() { String::from_utf8_lossy(&out).trim().to_string() } else { err };
         let sub: Vec<&str> = args.iter().map(String::as_str).filter(|a| !a.starts_with('-')).take(2).collect();
         bail!("`{program} {}` failed: {err}", sub.join(" ").trim());
     }
-    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+    Ok(String::from_utf8_lossy(&out).into_owned())
+}
+
+/// A repository path that may be sent to a host: relative, no empty, `.` or `..` segment, no NUL/backslash.
+pub fn check_repo_path(p: &str) -> Result<()> {
+    if p.contains('\\') || crate::digest::safe_rel_path(p).is_none() || p.split('/').any(|s| s.is_empty() || s == "." || s == "..") {
+        bail!("refusing unsafe file path: {p:?}");
+    }
+    Ok(())
 }
 
 pub async fn fetch(r: &PrRef) -> Result<Fetched> {
@@ -116,6 +157,7 @@ pub async fn fetch(r: &PrRef) -> Result<Fetched> {
 
 /// Raw content of one file at a commit of the PR's repository.
 pub async fn fetch_file(r: &PrRef, sha: &str, path: &str) -> Result<String> {
+    check_repo_path(path)?;
     match r {
         PrRef::GitHub { .. } => github::fetch_file(r, sha, path).await,
         PrRef::Bitbucket { .. } => bitbucket::fetch_file(r, sha, path).await,
@@ -166,4 +208,37 @@ pub fn u(v: &Value, key: &str) -> u64 {
 
 pub fn is_hex_sha(s: &str) -> bool {
     (7..=40).contains(&s.len()) && s.chars().all(|c| c.is_ascii_hexdigit())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn repo_paths_are_checked_before_any_fetch() {
+        for bad in ["", ".", "..", "../x", "a/../b", "a/./b", "/etc/passwd", "a//b", "a/", "a\\b", "a\0b"] {
+            assert!(check_repo_path(bad).is_err(), "{bad:?}");
+        }
+        for ok in ["a.rs", "src/a b/c.rs", ".github/x.yml", "a/.../b"] {
+            assert!(check_repo_path(ok).is_ok(), "{ok:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn fetch_file_rejects_unsafe_paths_without_running_anything() {
+        let r = PrRef::GitHub { owner: "o".into(), repo: "r".into(), number: 1 };
+        let e = fetch_file(&r, "abcdef1", "../../etc/passwd").await.unwrap_err();
+        assert!(e.to_string().contains("unsafe"), "{e}");
+    }
+
+    #[tokio::test]
+    async fn output_is_capped_while_reading() {
+        // `yes` never ends: the child must be killed once past the cap instead of buffering forever.
+        let t0 = std::time::Instant::now();
+        let e = run_capped("yes", vec![], None, Duration::from_secs(30), 100_000).await.unwrap_err();
+        assert!(e.to_string().contains("refusing to buffer"), "{e}");
+        assert!(t0.elapsed() < Duration::from_secs(10));
+        let ok = run_capped("echo", args!["hi"], None, Duration::from_secs(5), 100).await.unwrap();
+        assert_eq!(ok.trim(), "hi");
+    }
 }

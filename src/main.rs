@@ -42,7 +42,7 @@ struct Tuning {
     /// Reviewer agents to use, comma separated: claude, codex (default: every available one).
     #[arg(long, value_delimiter = ',')]
     reviewers: Option<Vec<String>>,
-    /// Model for the Codex reviewer (default: your Codex config).
+    /// Model for the Codex reviewer (default: Codex's built-in default; your Codex config is ignored).
     #[arg(long)]
     codex_model: Option<String>,
     /// Global budget of concurrent `claude` calls (all PRs share it; reviews keep their own slot).
@@ -189,19 +189,35 @@ async fn run_digest(d: DigestArgs) -> Result<()> {
         if st.stage == model::Stage::Error || st.pr.is_none() {
             anyhow::bail!("{}", st.error.unwrap_or_else(|| "analysis failed".into()));
         }
+        // The host reported changed lines but the diff came back empty: nothing real can be digested or reviewed.
+        if st.files.is_empty() && st.pr.as_ref().is_some_and(|p| p.additions + p.deletions > 0) {
+            anyhow::bail!("{}", st.error.clone().unwrap_or_else(|| "the diff came back empty although the PR reports changed lines".into()));
+        }
         if d.review {
             match shared.start_review(None, None) {
                 Ok(()) => shared.wait_reviews().await,
-                Err(_) => eprintln!("vpr: could not start the review"),
+                Err(e) => {
+                    let why = match e {
+                        app::ReviewError::BadRequest(m) | app::ReviewError::NotFound(m) | app::ReviewError::Conflict(m) => m,
+                    };
+                    anyhow::bail!("could not start the review: {why}");
+                }
             }
         }
-        // Head content of the changed files for `--out DIR/context/` (cached already when a review ran).
+        // Head content of every eligible changed file for `--out DIR/context/` (a separate fetch: the review's cache only
+        // holds its trimmed selection of risky files).
         let ctx = if d.out.is_some() { shared.file_context(None).await } else { None };
         Ok((shared.snapshot(), ctx))
     };
     let result = tokio::select! {
         r = work => r,
-        _ = tokio::signal::ctrl_c() => { shared.shutdown(); eprintln!("\nvpr: interrupted"); std::process::exit(130); }
+        _ = tokio::signal::ctrl_c() => {
+            shared.shutdown();
+            eprintln!("\nvpr: interrupted");
+            // Let the aborted tasks drop (reaps child processes, removes their temp dirs) before exiting.
+            tokio::time::sleep(Duration::from_millis(400)).await;
+            std::process::exit(130);
+        }
     };
     shared.shutdown();
     let (st, ctx) = match result {

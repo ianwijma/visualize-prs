@@ -806,7 +806,27 @@ fn write_rel(base: &Path, rel: &Path, suffix: &str, text: &str) -> std::io::Resu
     if std::fs::symlink_metadata(&target).is_ok_and(|m| m.file_type().is_symlink()) {
         return Err(std::io::Error::other("refusing to write through a symlink"));
     }
-    std::fs::write(target, text)
+    write_atomic(&target, text)
+}
+
+fn is_symlink(p: &Path) -> bool {
+    std::fs::symlink_metadata(p).is_ok_and(|m| m.file_type().is_symlink())
+}
+
+/// Write through a temp file in the same directory and rename it over `target`: never follows a symlink at
+/// `target` (it is refused, and a rename would replace the link itself, not what it points to).
+fn write_atomic(target: &Path, text: &str) -> std::io::Result<()> {
+    use std::io::Write as _;
+    use std::os::unix::fs::PermissionsExt as _;
+    if is_symlink(target) {
+        return Err(std::io::Error::other(format!("refusing to write through a symlink: {}", target.display())));
+    }
+    let dir = target.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
+    tmp.write_all(text.as_bytes())?;
+    tmp.as_file().set_permissions(std::fs::Permissions::from_mode(0o644))?;
+    tmp.persist(target).map_err(|e| e.error)?;
+    Ok(())
 }
 
 fn reset_dir(p: &Path) -> std::io::Result<()> {
@@ -856,7 +876,13 @@ fn only_diffs(p: &Path) -> bool {
 /// Without the marker, `dir` must be new/empty, hold only earlier vpr output (digest.md/json plus `files/` and `full/`
 /// containing only `.diff` files), and not be a git checkout root. Nothing is deleted before this succeeds.
 pub fn prepare_out(dir: &Path) -> Result<(), OutError> {
-    let marked = dir.join(MARKER).is_file();
+    // A symlinked marker (or digest file) could point anywhere: it neither counts as ownership nor gets written through.
+    for name in [MARKER, "digest.md", "digest.json"] {
+        if is_symlink(&dir.join(name)) {
+            return Err(OutError::Refused(format!("refusing to use {} as --out: {name} is a symlink", dir.display())));
+        }
+    }
+    let marked = std::fs::symlink_metadata(dir.join(MARKER)).is_ok_and(|m| m.file_type().is_file());
     if dir.exists() && !dir.is_dir() {
         return Err(OutError::Refused(format!("{} exists and is not a directory", dir.display())));
     }
@@ -894,7 +920,7 @@ pub fn prepare_out(dir: &Path) -> Result<(), OutError> {
     for sub in ["files", "full"] {
         std::fs::create_dir_all(dir.join(sub))?;
     }
-    std::fs::write(dir.join(MARKER), "written by vpr digest --out; files/, full/ and context/ in here are replaced on every run\n")?;
+    write_atomic(&dir.join(MARKER), "written by vpr digest --out; files/, full/ and context/ in here are replaced on every run\n")?;
     Ok(())
 }
 
@@ -911,8 +937,8 @@ pub fn markdown_text(st: &State, since_only: bool) -> String {
 /// content `context/<path>` into `dir` (after `prepare_out`). Returns warnings (skipped paths, failed writes).
 pub fn write_out(dir: &Path, st: &State, since_only: bool, ctx: Option<&crate::context::FileContext>) -> Result<Vec<String>, OutError> {
     prepare_out(dir)?;
-    std::fs::write(dir.join("digest.md"), markdown_text(st, since_only))?;
-    std::fs::write(dir.join("digest.json"), serde_json::to_string(&json(st)).unwrap_or_default())?;
+    write_atomic(&dir.join("digest.md"), &markdown_text(st, since_only))?;
+    write_atomic(&dir.join("digest.json"), &serde_json::to_string(&json(st)).unwrap_or_default())?;
     let mut warns = Vec::new();
     for f in &st.files {
         let Some(rel) = safe_rel_path(&f.path) else {
@@ -1293,5 +1319,39 @@ mod tests {
         // g1 now comes first: its all-noise and member files are individual lines
         assert!(md.contains("- `src/moved.rs` +5"), "{md}");
         assert!(md.contains("- `src/mem.rs` +2"), "{md}");
+    }
+
+    #[test]
+    fn symlinked_outputs_are_refused() {
+        use std::os::unix::fs::symlink;
+        let victim = scratch("victim");
+        std::fs::create_dir_all(&victim).unwrap();
+        let target = victim.join("secret.txt");
+        std::fs::write(&target, "keep").unwrap();
+        // digest.md is a symlink to a file elsewhere: refused, target untouched
+        let d = scratch("symlink-md");
+        std::fs::create_dir_all(&d).unwrap();
+        symlink(&target, d.join("digest.md")).unwrap();
+        assert!(matches!(prepare_out(&d), Err(OutError::Refused(_))));
+        assert!(matches!(write_out(&d, &fixture(), false, None), Err(OutError::Refused(_))));
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "keep");
+        // a symlinked marker does not make the directory "owned"
+        let d2 = scratch("symlink-marker");
+        std::fs::create_dir_all(&d2).unwrap();
+        std::fs::write(d2.join("mine.txt"), "x").unwrap();
+        symlink(&target, d2.join(MARKER)).unwrap();
+        assert!(matches!(prepare_out(&d2), Err(OutError::Refused(_))));
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "keep");
+        // write_atomic never follows a link at the target
+        let l = victim.join("link");
+        symlink(&target, &l).unwrap();
+        assert!(write_atomic(&l, "pwned").is_err());
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "keep");
+        // and replaces a regular file in place
+        write_atomic(&target, "new").unwrap();
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "new");
+        let _ = std::fs::remove_dir_all(&victim);
+        let _ = std::fs::remove_dir_all(&d);
+        let _ = std::fs::remove_dir_all(&d2);
     }
 }

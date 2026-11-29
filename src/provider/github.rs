@@ -560,5 +560,5 @@ mod accel_tests {
 pub async fn fetch_file(r: &PrRef, sha: &str, path: &str) -> Result<String> {
     let (owner, repo, _) = parts(r);
     let ep = format!("repos/{owner}/{repo}/contents/{}?ref={sha}", super::bitbucket::pct_path(path));
-    run_timeout("gh", args!["api", "-H", "Accept: application/vnd.github.raw", ep], None, std::time::Duration::from_secs(30)).await
+    super::run_capped("gh", args!["api", "-H", "Accept: application/vnd.github.raw", ep], None, std::time::Duration::from_secs(30), super::MAX_FILE_OUT).await
 }

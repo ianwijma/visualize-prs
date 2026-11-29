@@ -412,6 +412,9 @@ pub struct ReviewEstimate {
 
 #[derive(Serialize, Clone, Debug, Default)]
 pub struct State {
+    /// The slot's canonical key (normalized PR URL, `SessionPr.url`): what a client pins and compares on.
+    /// `pr.url` comes from the provider and may differ (renamed/transferred repo, redirects). Empty before any PR is opened.
+    pub key: String,
     pub stage: Stage,
     pub generation: u64,
     pub progress: Progress,

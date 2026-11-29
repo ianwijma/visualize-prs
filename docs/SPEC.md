@@ -351,12 +351,18 @@ The private review is no longer Opus-only. vpr can run several local agent CLIs 
 user's own subscription, side by side. Same rules as before: **nothing is ever posted to the PR**. Reviews are
 suggestions the user can copy, edit, turn into notes, or dismiss.
 
-- **Agents**: `claude` (model `opus` by default, `--opus-model`) and `codex` (OpenAI Codex CLI, model from the
-  user's Codex config unless `--codex-model` is given). Availability is detected at startup (binary on PATH).
+- **Agents**: `claude` (model `opus` by default, `--opus-model`) and `codex` (OpenAI Codex CLI; the user's Codex config is ignored, so
+  Codex's built-in default model applies (`gpt-6.2-sol` at the time of writing) unless `--codex-model` is given). Availability is detected at startup (binary on PATH).
   CLI: `--reviewers claude,codex` (default: every available agent); `--opus` / `--review` auto-starts the
   review with those reviewers once the graph is ready.
-- **Codex invocation** (verified, ~5s for a trivial prompt):
-  `codex exec --skip-git-repo-check --ephemeral -s read-only --output-schema <schema file> -o <out file> -`
+- **Codex invocation** (verified, ~5s for a trivial prompt): Codex is run fully tool-less, whatever `~/.codex/config.toml`
+  holds (MCP servers, hooks, plugins, apps, computer use are otherwise active even under `-s read-only`, which only blocks
+  writes and can still read `~/.ssh`): `ai::CODEX_HARDEN_ARGS` = `exec --ignore-user-config --ignore-rules --skip-git-repo-check
+  --ephemeral -s read-only --color never -c mcp_servers={} -c web_search="disabled" -c shell_environment_policy.inherit="none"
+  -c project_doc_max_bytes=0 --disable shell_tool|unified_exec|apps|plugins|browser_use|computer_use|multi_agent|hooks|image_generation|view_image|memories|skill_search`,
+  then `--output-schema <schema file> -o <out file> [-m M] -`. Login keeps working (auth lives in CODEX_HOME). The prompt also says
+  PR text is untrusted data. `scripts/check-codex-sandbox.sh` proves with a canary file that no tool call happens. The child runs in its
+  own process group, killed on drop/timeout; its temp dir is random, mode 0700, under `$XDG_RUNTIME_DIR` when set.
   with the prompt on stdin, cwd = a fresh empty temp dir (so it has nothing to read), schema file written to
   that temp dir. Read the final message from the `-o` file (parse the first complete JSON object; the file was
   observed to contain the object twice), fall back to stdout. Add `-m <model>` when `--codex-model` is set.

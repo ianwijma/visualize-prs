@@ -3,7 +3,7 @@
 //! basic auth), `BITBUCKET_TOKEN` (Bearer; workspace/repository access tokens) or the legacy
 //! `BITBUCKET_USERNAME` + `BITBUCKET_APP_PASSWORD` (basic).
 
-use super::{args, run_timeout, s, u, Fetched, HeadCheck, CALL_TIMEOUT, DIFF_TIMEOUT};
+use super::{args, s, u, Fetched, HeadCheck, CALL_TIMEOUT, DIFF_TIMEOUT};
 use crate::diff::parse_unified;
 use crate::model::*;
 use crate::url::PrRef;
@@ -51,7 +51,8 @@ pub fn pct_path(p: &str) -> String {
 /// Raw content of `path` at commit `sha`.
 pub async fn fetch_file(r: &PrRef, sha: &str, path: &str) -> Result<String> {
     let (ws, repo, _) = parts(r);
-    get_within(format!("{API}/2.0/repositories/{ws}/{repo}/src/{sha}/{}", pct_path(path)), std::time::Duration::from_secs(30)).await
+    super::check_repo_path(path)?;
+    get_capped(format!("{API}/2.0/repositories/{ws}/{repo}/src/{sha}/{}", pct_path(path)), std::time::Duration::from_secs(30), super::MAX_FILE_OUT).await
 }
 
 fn cfg_quote(v: &str) -> String {
@@ -85,12 +86,17 @@ async fn get(url: String) -> Result<String> {
 
 /// `curl --max-time` is the primary limit; the outer timeout is a backstop.
 async fn get_within(url: String, limit: std::time::Duration) -> Result<String> {
+    get_capped(url, limit, super::MAX_OUT).await
+}
+
+async fn get_capped(url: String, limit: std::time::Duration, max_out: usize) -> Result<String> {
     let cfg = auth_config();
-    let out = run_timeout(
+    let out = super::run_capped(
         "curl",
-        args!["-sS", "-L", "-g", "--proto", "=https", "--proto-redir", "=https", "--max-time", limit.as_secs(), "--connect-timeout", "10", "-K", "-", "-H", "Accept: application/json, text/plain", "-w", "\n%{http_code}", &url],
+        args!["-sS", "-L", "-g", "--path-as-is", "--proto", "=https", "--proto-redir", "=https", "--max-time", limit.as_secs(), "--connect-timeout", "10", "-K", "-", "-H", "Accept: application/json, text/plain", "-w", "\n%{http_code}", &url],
         Some(cfg),
         limit + std::time::Duration::from_secs(10),
+        max_out,
     )
     .await?;
     let (body, code) = split_status(&out);
