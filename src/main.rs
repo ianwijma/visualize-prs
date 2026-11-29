@@ -10,7 +10,7 @@ mod provider;
 mod server;
 mod url;
 
-use anyhow::{Context, Result};
+use anyhow::{anyhow, Result};
 use clap::{Parser, Subcommand, ValueEnum};
 use std::time::Duration;
 
@@ -45,7 +45,7 @@ struct Tuning {
     /// Model for the Codex reviewer (default: your Codex config).
     #[arg(long)]
     codex_model: Option<String>,
-    /// Maximum number of concurrent Haiku calls.
+    /// Global budget of concurrent `claude` calls (all PRs share it; reviews keep their own slot).
     #[arg(long, default_value_t = 24)]
     concurrency: usize,
     #[arg(long, default_value = "haiku")]
@@ -72,7 +72,7 @@ enum Format {
 struct DigestArgs {
     /// Pull request URL.
     url: String,
-    /// Write digest.md, digest.json, files/<path>.diff (noise collapsed) and full/<path>.diff into this directory.
+    /// Write digest.md, digest.json, files/<path>.diff (noise collapsed), full/<path>.diff and context/<path> (head content of the changed files) into this directory.
     #[arg(long)]
     out: Option<std::path::PathBuf>,
     /// What to print on stdout.
@@ -86,6 +86,15 @@ struct DigestArgs {
     since_review: bool,
     #[command(flatten)]
     tuning: Tuning,
+}
+
+/// A readable error for a failed bind (the common case: the port is taken, often by another vpr).
+fn bind_error(port: u16, e: &std::io::Error) -> anyhow::Error {
+    if e.kind() == std::io::ErrorKind::AddrInUse {
+        anyhow!("port {port} is already in use (another vpr running?). Omit --port to pick a free one.")
+    } else {
+        anyhow!("failed to bind 127.0.0.1:{port}: {e}")
+    }
 }
 
 fn open_browser(url: &str) {
@@ -280,7 +289,7 @@ async fn main() -> Result<()> {
         watch_interval: Duration::from_secs(watch_secs.max(1)),
     });
 
-    let listener = tokio::net::TcpListener::bind(("127.0.0.1", args.port)).await.context("failed to bind 127.0.0.1")?;
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", args.port)).await.map_err(|e| bind_error(args.port, &e))?;
     let addr = listener.local_addr()?;
     let page = format!("http://127.0.0.1:{}/", addr.port());
     eprintln!("vpr \u{2192} {page}");

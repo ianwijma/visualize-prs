@@ -73,7 +73,7 @@ Flags: `[noise 97% moved]` mostly moved or whitespace changes, `[pattern p1]` sa
 5. Check unresolved threads and description-check mismatches against the diffs: is the concern addressed, is the claim true?
 6. If something is not in the digest (a callsite, a test), look at the code instead of guessing. First try
    `<dir>/context/<path>` (the full file at the PR head). Otherwise, in a checkout of the PR head read the file there;
-   outside a checkout fetch it at the head SHA from the digest header (the `head` value, full 40 characters):
+   outside a checkout fetch it at the head SHA from the digest header (the `head` value; a full 40-character sha on GitHub, and on Bitbucket unless the host could not resolve it, in which case it is abbreviated):
    `gh api "repos/<owner>/<repo>/contents/<path>?ref=<head_sha>" -H "Accept: application/vnd.github.raw"`
    (Bitbucket: `https://api.bitbucket.org/2.0/repositories/<ws>/<repo>/src/<head_sha>/<path>`).
 7. Verify every claim that depends on code outside the diff (a guard, a caller, an invariant) in the full file before

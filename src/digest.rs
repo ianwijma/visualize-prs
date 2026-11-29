@@ -663,7 +663,7 @@ pub fn json(st: &State) -> Value {
     json!({
         "pr": {
             "provider": pr.provider, "url": pr.url, "repo": repo_slug(&pr.url), "number": pr.number, "title": pr.title, "author": pr.author,
-            "state": pr.state, "draft": pr.draft, "base": pr.base, "head": pr.head, "head_sha": pr.head_sha,
+            "state": pr.state, "draft": pr.draft, "base": pr.base, "head": pr.head, "head_sha": pr.head_sha, "base_sha": pr.base_sha,
             "additions": pr.additions, "deletions": pr.deletions, "commits": pr.commits, "files": st.files.len(),
         },
         "overview": st.graph.as_ref().map(|g| g.overview.clone()),

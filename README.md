@@ -22,11 +22,12 @@ vpr                      # opens on your PR inbox
 ```
 
 Options: `--port N` (default random), `--no-open`, `--review` (alias `--opus`: run the AI review automatically), `--reviewers claude,codex` (default: every installed one), `--codex-model M`,
-`--concurrency N` (max parallel `claude` calls across all PRs, default 24; ask and review have a separate reserve of 4), `--haiku-model`, `--sonnet-model`, `--opus-model`.
+`--concurrency N` (global budget of concurrent `claude` calls across all PRs, default 24; ask and review have a separate reserve of 4), `--haiku-model`, `--sonnet-model`, `--opus-model`.
 
 vpr starts a server on `127.0.0.1`, prints `vpr → http://127.0.0.1:PORT/`, opens your browser and works in
-the background (stage changes are printed to stderr). Ctrl-C quits. While the page is open, the PR head is
-polled every 60s and a banner appears when new commits are pushed.
+the background (stage changes are printed to stderr). Ctrl-C quits. While a PR is open (not merged or closed) in this
+vpr run, its head is polled every 60s (the 5 most recently used open PRs) and a banner appears when new commits are pushed.
+Several browser tabs can show different PRs at once: `/api/state` and `/api/events` take `?pr=<url>`.
 
 ## Workflow
 
@@ -47,7 +48,8 @@ Typical time and cost (Haiku + Sonnet, via your `claude` login):
 |---|---|---|
 | ~22 files | ~36s | ~$0.15 |
 | 150 to 200 files | ~70 to 80s | ~$0.40 to $0.50 |
-| Claude Opus review (on demand) | ~40s to 3 min | ~$0.15 to $1 |
+| Claude Opus review (on demand) | ~1 to 3 min | ~$0.50 to $1.20 (measured on a 22-file PR: $0.94, 129s; it was $1.27, 96s before the file-context budget was cut). The page shows an estimate before you run it |
+| 1 to 3 files | ~5 to 10s (one Haiku call; no grouping call) | < $0.01 |
 | Codex review (on demand) | ~10s to 2 min | not billed per call: uses your ChatGPT/Codex plan |
 
 ## For agents
@@ -77,6 +79,10 @@ or copy the folder to `~/.claude/skills/vpr`.
   `BITBUCKET_TOKEN` (bearer; workspace/repository access token) or the legacy `BITBUCKET_USERNAME` +
   `BITBUCKET_APP_PASSWORD`. For the inbox also set `BITBUCKET_WORKSPACE`. Public repositories work without credentials.
 - Rust (stable) to build.
+
+Bitbucket token scopes: an Atlassian API token needs `read:user`, `read:pullrequest`, `read:repository` and
+`read:workspace`. The **inbox** needs an account API token (`BITBUCKET_EMAIL` + `BITBUCKET_API_TOKEN`): workspace and
+repository access tokens (`BITBUCKET_TOKEN`) can open a PR by URL but cannot list "my" PRs (`/2.0/user` fails).
 
 ## Development
 

@@ -115,6 +115,9 @@ pub struct Pr {
     pub comments: Vec<Comment>,
     /// Head commit of the PR as reported by the host (not part of the v0.1 contract; additive).
     pub head_sha: String,
+    /// Base commit the PR targets (GitHub `baseRefOid`, Bitbucket `destination.commit.hash`, resolved to the full sha
+    /// when possible); empty if unknown. Lets old-side note links be permalinks (additive).
+    pub base_sha: String,
     pub threads: Vec<Thread>,
 }
 
@@ -398,6 +401,15 @@ pub struct Pattern {
     pub substitution: Option<String>,
 }
 
+/// Rough size and cost of running one reviewer on this PR (`State.review_estimate`, keyed by agent id).
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub struct ReviewEstimate {
+    /// Characters of the review prompt (PR text, summaries, diffs and the expected file context).
+    pub input_chars: u64,
+    /// Rough USD at list price (Claude only); `null` when the agent reports no price (Codex).
+    pub est_cost_usd: Option<f64>,
+}
+
 #[derive(Serialize, Clone, Debug, Default)]
 pub struct State {
     pub stage: Stage,
@@ -414,6 +426,8 @@ pub struct State {
     pub description_check: Option<DescriptionCheck>,
     pub since_review: Option<SinceReview>,
     pub patterns: Vec<Pattern>,
+    /// Per reviewer agent: expected input size and cost; empty until the PR is ready.
+    pub review_estimate: BTreeMap<String, ReviewEstimate>,
 }
 
 /// A PR as listed in the inbox.

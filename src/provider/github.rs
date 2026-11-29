@@ -7,7 +7,7 @@ use crate::url::PrRef;
 use anyhow::{anyhow, Context, Result};
 use serde_json::Value;
 
-const VIEW_FIELDS: &str = "number,title,body,author,state,isDraft,baseRefName,headRefName,labels,reviewRequests,reviews,assignees,additions,deletions,changedFiles,createdAt,updatedAt,url,commits,files,comments,headRefOid";
+const VIEW_FIELDS: &str = "number,title,body,author,state,isDraft,baseRefName,headRefName,labels,reviewRequests,reviews,assignees,additions,deletions,changedFiles,createdAt,updatedAt,url,commits,files,comments,headRefOid,baseRefOid";
 
 fn parts(r: &PrRef) -> (String, String, String) {
     match r {
@@ -121,6 +121,7 @@ pub fn map_pr_view(v: &Value, r: &PrRef) -> Pr {
         commits_list,
         comments,
         head_sha: s(v, &["headRefOid"]),
+        base_sha: s(v, &["baseRefOid"]),
         threads: Vec::new(),
     }
 }

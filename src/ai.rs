@@ -853,6 +853,29 @@ pub fn review_input(pr: &Pr, graph: &Graph, files: &[FileDiff], budget: usize, c
     s
 }
 
+/// Assumed output of an Opus review (findings plus thinking), in tokens, for the cost estimate. Calibrated on two real
+/// reviews: 550k chars -> $1.27 and 206k chars -> $0.94 (both within ~10% of the formula below).
+const EST_OUTPUT_TOKENS: f64 = 25_000.0;
+
+/// Rough Claude review cost from the prompt size: input tokens ~ chars / 3.5, at $5 per million input tokens, plus
+/// `EST_OUTPUT_TOKENS` at $25 per million output tokens (Opus list pricing). 
+pub fn estimate_claude_cost(input_chars: usize) -> f64 {
+    let cost = input_chars as f64 / 3.5 * 5.0 / 1e6 + EST_OUTPUT_TOKENS * 25.0 / 1e6;
+    (cost * 100.0).round() / 100.0
+}
+
+/// `State.review_estimate`: expected prompt size (without fetching file context) and cost per reviewer agent id.
+pub fn review_estimates(agents: &[&str], pr: &Pr, graph: &Graph, files: &[FileDiff]) -> BTreeMap<String, ReviewEstimate> {
+    let chars = review_input(pr, graph, files, REVIEW_BUDGET_CHARS, None).len() + REVIEW_SYSTEM.len() + context::estimate_chars(files, Some(graph));
+    agents
+        .iter()
+        .map(|a| {
+            let cost = (*a == "claude").then(|| estimate_claude_cost(chars));
+            (a.to_string(), ReviewEstimate { input_chars: chars as u64, est_cost_usd: cost })
+        })
+        .collect()
+}
+
 #[derive(Deserialize, Default, Debug)]
 #[serde(default)]
 pub struct RawReview {
@@ -1713,6 +1736,20 @@ mod tests {
         assert_eq!(parse_codex_tokens("tokens used\n5\n"), Some(5));
         assert_eq!(parse_codex_tokens("nothing"), None);
         assert_eq!(parse_codex_tokens("tokens used\n"), None);
+    }
+
+    #[test]
+    fn review_estimate_per_agent() {
+        let pr = Pr { title: "T".into(), ..Default::default() };
+        let e = review_estimates(&["claude", "codex"], &pr, &Graph::default(), &[]);
+        let (c, x) = (&e["claude"], &e["codex"]);
+        assert_eq!(c.input_chars, x.input_chars);
+        assert!(c.input_chars as usize >= REVIEW_SYSTEM.len());
+        assert!(c.est_cost_usd.unwrap() >= 0.6 && x.est_cost_usd.is_none());
+        // 500k chars ~ 143k tokens: about $0.71 of input plus $0.63 of assumed output
+        let big = estimate_claude_cost(500_000);
+        assert!(big > 1.2 && big < 1.5, "{big}");
+        assert!(estimate_claude_cost(100_000) < big);
     }
 
     #[test]

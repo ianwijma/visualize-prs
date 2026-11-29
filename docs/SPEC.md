@@ -103,9 +103,9 @@ All state is in memory (`Arc<RwLock<AppState>>`). The frontend is embedded in th
   starts. A previous attempt that failed during fetching is retried rather than replayed. `refresh: true`
   ("Re-analyze") discards that URL's state (aborting its tasks) and recomputes from scratch.
   Background work for a PR that is no longer active (analysis, Opus review) keeps running to completion and writes only
-  into its own slot; only the active PR is watched for new commits. `state.generation` is a client-visible counter that
-  is bumped on every `/api/open` (including cached switches), so the client resets its view; `/api/state` and
-  `/api/events` describe the active PR. `/api/review`, `/api/ask` and `/api/commit/<sha>` act on the PR named
+  into its own slot; the 5 most recently used PRs that are still open are watched for new commits (one watcher each). `state.generation` is a client-visible counter that
+  is bumped on every `/api/open` (including cached switches), so the client resets its view; `GET /api/state?pr=<url>` and
+  `GET /api/events?pr=<url>` serve that PR's slot (own change channel, own `generation` = its last activation; 404 `{error}` if not in the session), without `pr` the active PR; `GET /api/file?pr=<url>&path=<p>` -> `{path, content, truncated}` (head content, 1 MB cap, 404 unless `path` is a non-deleted file of the PR, 415 binary, 502 fetch failure). State additions: `pr.base_sha`, `review_estimate: {"<agent>": {input_chars, est_cost_usd|null}}` (set when ready). Review file context: 120k chars total, 30k per file, windows of +-80 lines for files over 400 lines, only high/medium-risk files and their related files. PRs of at most 3 files skip the Sonnet grouping call (deterministic one-group graph, Haiku summaries joined as overview). `/api/review`, `/api/ask` and `/api/commit/<sha>` act on the PR named
   by the client: `POST /api/review` and `POST /api/ask` bodies carry `"pr": "<normalized url>"` (review: the body is optional,
   `{"pr": ...}`), `GET /api/commit/<sha>?pr=<url-encoded url>`. The PR's slot is used even if it is not active; 404 `{error}` when
   that PR is not in the session. If `pr` is missing the active PR is used (backward compatible). The normalized URL is

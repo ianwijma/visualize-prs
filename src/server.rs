@@ -1,6 +1,6 @@
 //! axum routes and the embedded frontend.
 
-use crate::app::{ReviewError, Shared, TargetError};
+use crate::app::{FileError, ReviewError, Shared, TargetError};
 use axum::body::Bytes;
 use axum::extract::Query;
 use axum::extract::{Path, State};
@@ -11,7 +11,7 @@ use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{Html, IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use futures_util::stream::{self, Stream};
+use futures_util::stream;
 use rust_embed::RustEmbed;
 use serde::Deserialize;
 use serde_json::json;
@@ -111,6 +111,7 @@ pub fn router(app: App, port: u16) -> Router {
         .route("/assets/{*path}", get(asset))
         .route("/api/state", get(state))
         .route("/api/events", get(events))
+        .route("/api/file", get(file))
         .route("/api/review", post(review))
         .route("/api/open", post(open))
         .route("/api/ask", post(ask))
@@ -146,15 +147,35 @@ async fn asset(Path(path): Path<String>) -> Response {
     }
 }
 
-async fn state(State(app): State<App>) -> Response {
-    let mut r = Json(app.snapshot()).into_response();
-    r.headers_mut().insert(header::CACHE_CONTROL, "no-store".parse().unwrap());
-    r
+#[derive(Deserialize)]
+struct PrQuery {
+    pr: Option<String>,
 }
 
-async fn events(State(app): State<App>) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
-    let rx = app.subscribe();
-    let s = stream::unfold((rx, app, true), |(mut rx, app, first)| async move {
+fn unknown_pr(e: TargetError) -> Response {
+    (StatusCode::NOT_FOUND, Json(json!({"error": e.to_string()}))).into_response()
+}
+
+/// `?pr=<url>`: that PR's state (404 JSON if it is not in this session); without `pr`: the active PR.
+async fn state(State(app): State<App>, Query(q): Query<PrQuery>) -> Response {
+    match app.snapshot_pr(q.pr.as_deref()) {
+        Ok(st) => {
+            let mut r = Json(st).into_response();
+            r.headers_mut().insert(header::CACHE_CONTROL, "no-store".parse().unwrap());
+            r
+        }
+        Err(e) => unknown_pr(e),
+    }
+}
+
+/// SSE of `state` events for `?pr=<url>` (its own change channel; 404 JSON if unknown) or the active PR.
+async fn events(State(app): State<App>, Query(q): Query<PrQuery>) -> Response {
+    let rx = match app.subscribe_pr(q.pr.as_deref()) {
+        Ok(rx) => rx,
+        Err(e) => return unknown_pr(e),
+    };
+    let pr = q.pr.clone();
+    let s = stream::unfold((rx, app, pr, true), |(mut rx, app, pr, first)| async move {
         if !first {
             if rx.changed().await.is_err() {
                 return None;
@@ -163,10 +184,32 @@ async fn events(State(app): State<App>) -> Sse<impl Stream<Item = Result<Event, 
             tokio::time::sleep(Duration::from_millis(250)).await;
             rx.borrow_and_update();
         }
-        let ev = Event::default().event("state").json_data(app.snapshot()).unwrap_or_else(|_| Event::default());
-        Some((Ok(ev), (rx, app, false)))
+        // The PR may have been discarded (refresh): end the stream, the client reconnects.
+        let st = app.snapshot_pr(pr.as_deref()).ok()?;
+        let ev = Event::default().event("state").json_data(st).unwrap_or_else(|_| Event::default());
+        Some((Ok::<Event, Infallible>(ev), (rx, app, pr, false)))
     });
-    Sse::new(s).keep_alive(KeepAlive::default())
+    Sse::new(s).keep_alive(KeepAlive::default()).into_response()
+}
+
+#[derive(Deserialize)]
+struct FileQuery {
+    pr: Option<String>,
+    path: String,
+}
+
+/// Head content of one changed file: `{ path, content, truncated }` (1 MB cap).
+async fn file(State(app): State<App>, Query(q): Query<FileQuery>) -> Response {
+    match app.file_content(q.pr.as_deref(), &q.path).await {
+        Ok(f) => {
+            let mut r = Json(f).into_response();
+            r.headers_mut().insert(header::CACHE_CONTROL, "no-store".parse().unwrap());
+            r
+        }
+        Err(FileError::NotFound(m)) => (StatusCode::NOT_FOUND, Json(json!({"error": m}))).into_response(),
+        Err(FileError::Binary) => (StatusCode::UNSUPPORTED_MEDIA_TYPE, Json(json!({"error": "binary file"}))).into_response(),
+        Err(FileError::Failed(m)) => (StatusCode::BAD_GATEWAY, Json(json!({"error": m}))).into_response(),
+    }
 }
 
 #[derive(Deserialize, Default)]
@@ -305,7 +348,14 @@ mod tests {
             watch_interval: Duration::from_secs(60),
         });
         let router = router(app, 7893);
-        for (uri, host, want) in [("/api/state", "localhost:7893", 200), ("/api/state", "evil.example", 403), ("/nope", "localhost:7893", 404)] {
+        for (uri, host, want) in [
+            ("/api/state", "localhost:7893", 200),
+            ("/api/state?pr=https%3A%2F%2Fgithub.com%2Fo%2Fr%2Fpull%2F9", "localhost:7893", 404),
+            ("/api/events?pr=https%3A%2F%2Fgithub.com%2Fo%2Fr%2Fpull%2F9", "localhost:7893", 404),
+            ("/api/file?path=a.rs", "localhost:7893", 404),
+            ("/api/state", "evil.example", 403),
+            ("/nope", "localhost:7893", 404),
+        ] {
             let req = Request::builder().uri(uri).header("host", host).body(axum::body::Body::empty()).unwrap();
             let resp = router.clone().oneshot(req).await.unwrap();
             assert_eq!(resp.status().as_u16(), want, "{uri}");

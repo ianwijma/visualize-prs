@@ -169,6 +169,7 @@ pub fn map_pr(v: &Value, r: &PrRef) -> Pr {
         commits_list: Vec::new(),
         comments: Vec::new(),
         head_sha: s(v, &["source", "commit", "hash"]),
+        base_sha: s(v, &["destination", "commit", "hash"]),
         threads: Vec::new(),
     }
 }
@@ -177,7 +178,7 @@ pub fn map_pr(v: &Value, r: &PrRef) -> Pr {
 pub fn map_threads(values: &[Value]) -> Vec<Thread> {
     let live: Vec<&Value> = values
         .iter()
-        .filter(|c| !c["deleted"].as_bool().unwrap_or(false) && !s(c, &["content", "raw"]).is_empty())
+        .filter(|c| !c["deleted"].as_bool().unwrap_or(false) && !c["pending"].as_bool().unwrap_or(false) && !s(c, &["content", "raw"]).is_empty())
         .collect();
     let mut root_of: HashMap<u64, u64> = HashMap::new();
     for c in &live {
@@ -209,7 +210,8 @@ pub fn map_threads(values: &[Value]) -> Vec<Thread> {
             side: if first["inline"]["to"].as_u64().is_some() { "RIGHT".into() } else { "LEFT".into() },
             original_line: line,
             resolved: !first["resolution"].is_null(),
-            outdated: first["outdated"].as_bool().unwrap_or(false),
+            // Bitbucket reports it under `inline.outdated`; accept a top-level flag as well.
+            outdated: first["inline"]["outdated"].as_bool().or_else(|| first["outdated"].as_bool()).unwrap_or(false),
             comments: cs
                 .iter()
                 .map(|c| ThreadComment { author: user_name(&c["user"]), body: s(c, &["content", "raw"]), created_at: s(c, &["created_on"]) })
@@ -259,7 +261,7 @@ pub fn files_from_diffstat(values: &[Value]) -> Vec<FileDiff> {
 pub fn map_comments(values: &[Value]) -> Vec<Comment> {
     values
         .iter()
-        .filter(|c| !c["deleted"].as_bool().unwrap_or(false))
+        .filter(|c| !c["deleted"].as_bool().unwrap_or(false) && !c["pending"].as_bool().unwrap_or(false))
         .filter(|c| !s(c, &["content", "raw"]).is_empty())
         .map(|c| Comment {
             author: user_name(&c["user"]),
@@ -302,6 +304,11 @@ pub async fn fetch(r: &PrRef) -> Result<Fetched> {
         get_paged(format!("{base}/diffstat?pagelen=100")),
     );
     let mut pr = map_pr(&pr_v?, r);
+    // The PR payload carries abbreviated hashes (12 chars); resolve the full shas (falls back to the short ones).
+    let repo_base = format!("{API}/2.0/repositories/{ws}/{repo}");
+    let (head_full, base_full) = tokio::join!(resolve_full_sha(&repo_base, &pr.head_sha), resolve_full_sha(&repo_base, &pr.base_sha));
+    pr.head_sha = head_full;
+    pr.base_sha = base_full;
     let files = match diff {
         Ok(text) => parse_unified(&text),
         Err(first) => match stat {
@@ -324,6 +331,28 @@ pub async fn fetch(r: &PrRef) -> Result<Fetched> {
     pr.additions = files.iter().map(|f| f.additions as u64).sum();
     pr.deletions = files.iter().map(|f| f.deletions as u64).sum();
     Ok(Fetched { pr, files })
+}
+
+/// Full 40-character sha for a (possibly abbreviated) hash via `/commit/{hash}`; the input itself when it is already
+/// full, empty, or cannot be resolved.
+async fn resolve_full_sha(repo_base: &str, hash: &str) -> String {
+    if hash.len() >= 40 || hash.is_empty() {
+        return hash.to_string();
+    }
+    match get_json(format!("{repo_base}/commit/{hash}")).await {
+        Ok(v) => full_hash_from_commit(&v, hash),
+        Err(_) => hash.to_string(),
+    }
+}
+
+/// The `hash` of a `/commit/{hash}` payload when it extends `short`, else `short`.
+pub fn full_hash_from_commit(v: &Value, short: &str) -> String {
+    let h = s(v, &["hash"]);
+    if h.len() > short.len() && h.starts_with(short) {
+        h
+    } else {
+        short.to_string()
+    }
 }
 
 pub async fn fetch_commit(r: &PrRef, sha: &str) -> Result<CommitDetail> {
@@ -403,7 +432,16 @@ pub async fn inbox() -> Inbox {
     }
     let res: Result<(Vec<InboxPr>, Vec<InboxPr>, Vec<String>)> = async {
         let ws = env("BITBUCKET_WORKSPACE").ok_or_else(|| anyhow!("BITBUCKET_WORKSPACE is not set"))?;
-        let me = get_json(format!("{API}/2.0/user")).await?;
+        let me = get_json(format!("{API}/2.0/user")).await.map_err(|e| {
+            if env("BITBUCKET_TOKEN").is_some() && env("BITBUCKET_API_TOKEN").is_none() && env("BITBUCKET_APP_PASSWORD").is_none() {
+                anyhow!(
+                    "the inbox needs an account API token (BITBUCKET_EMAIL + BITBUCKET_API_TOKEN with scopes read:user, read:pullrequest, \
+                     read:repository, read:workspace): workspace/repository access tokens (BITBUCKET_TOKEN) cannot list \"my\" PRs ({e})"
+                )
+            } else {
+                e
+            }
+        })?;
         let uuid = s(&me, &["uuid"]);
         let enc = pct(&uuid);
         // `/workspaces/{ws}/pullrequests/{uuid}` lists the PRs *authored* by the user.
@@ -539,6 +577,27 @@ mod tests {
         assert!(f[0].truncated && f[0].additions == 3 && f[0].deletions == 1);
         assert_eq!((f[1].path.as_str(), f[1].old_path.as_deref(), f[1].truncated), ("c.rs", Some("b.rs"), false));
         assert_eq!((f[2].path.as_str(), f[2].status), ("d.rs", FileStatus::Deleted));
+    }
+
+    #[test]
+    fn bitbucket_defensive_mappings() {
+        // outdated under inline.outdated, top-level also accepted, pending comments skipped
+        let cs = vec![
+            json!({"id": 1, "content": {"raw": "a"}, "user": {}, "created_on": "t1", "inline": {"path": "x.rs", "to": 4, "outdated": true}}),
+            json!({"id": 2, "content": {"raw": "b"}, "user": {}, "created_on": "t2", "outdated": true, "inline": {"path": "y.rs", "to": 1}}),
+            json!({"id": 3, "content": {"raw": "c"}, "user": {}, "created_on": "t3", "inline": {"path": "z.rs", "to": 1}}),
+            json!({"id": 4, "content": {"raw": "draft"}, "pending": true, "user": {}, "created_on": "t4", "inline": {"path": "w.rs", "to": 1}}),
+        ];
+        let t = map_threads(&cs);
+        assert_eq!(t.len(), 3);
+        assert!(t[0].outdated && t[1].outdated && !t[2].outdated);
+        assert_eq!(map_comments(&cs).len(), 3);
+        // short hashes resolve to the full sha only when the payload extends them
+        assert_eq!(full_hash_from_commit(&json!({"hash": "abcdef0123456789abcdef0123456789abcdef01"}), "abcdef012345"), "abcdef0123456789abcdef0123456789abcdef01");
+        assert_eq!(full_hash_from_commit(&json!({"hash": "ffffffffffff1111"}), "abcdef012345"), "abcdef012345");
+        assert_eq!(full_hash_from_commit(&json!({}), "abc"), "abc");
+        let v = json!({"id": 7, "destination": {"commit": {"hash": "123456789abc"}}});
+        assert_eq!(map_pr(&v, &rf()).base_sha, "123456789abc");
     }
 
     #[test]

@@ -45,6 +45,10 @@ pub struct Slot {
     tasks: Tasks,
     /// Last time this slot was made active (orders the session list, most recent first).
     seq: u64,
+    /// Client-visible generation of this slot's last activation (`State.generation` of a snapshot of this slot).
+    gen: u64,
+    /// Bumped on every change of this slot, so a tab subscribed to this PR is never woken by another PR's updates.
+    tx: watch::Sender<u64>,
 }
 
 impl Slot {
@@ -63,6 +67,8 @@ impl Slot {
             file_ctx: Arc::new(tokio::sync::OnceCell::new()),
             tasks: Tasks::default(),
             seq: 0,
+            gen: 0,
+            tx: watch::channel(0u64).0,
         }
     }
 
@@ -147,23 +153,24 @@ impl AppState {
         id
     }
 
-    /// Make `key` the active PR and bump the generation. Aborts the previous watcher.
+    /// Make `key` the active PR and bump the generation (watchers of other PRs keep running).
     /// Returns whether the new slot needs its watcher (re)started.
     fn activate(&mut self, key: &str) -> bool {
-        if self.active.as_deref() != Some(key) {
-            if let Some(old) = self.active.as_ref().and_then(|k| self.slots.get_mut(k)) {
-                if let Some(h) = old.tasks.watcher.take() {
-                    h.abort();
-                }
-            }
-        }
         self.generation += 1;
         self.next_seq += 1;
-        let seq = self.next_seq;
+        let (seq, gen) = (self.next_seq, self.generation);
         self.active = Some(key.to_string());
         let slot = self.slots.get_mut(key).expect("slot exists");
         slot.seq = seq;
-        slot.state.watch.is_some() && slot.tasks.watcher.as_ref().is_none_or(|h| h.is_finished())
+        slot.gen = gen;
+        slot.state.watch.is_some() && slot.state.pr.as_ref().is_some_and(is_open) && slot.tasks.watcher.as_ref().is_none_or(|h| h.is_finished())
+    }
+
+    /// Whether slot `id` is among the `WATCH_MAX` most recently used PRs that are still open (those get polled).
+    fn watched(&self, id: u64) -> bool {
+        let mut open: Vec<&Slot> = self.slots.values().filter(|s| s.state.pr.as_ref().is_some_and(is_open)).collect();
+        open.sort_by_key(|s| std::cmp::Reverse(s.seq));
+        open.into_iter().take(WATCH_MAX).any(|s| s.id == id)
     }
 
     fn session(&self) -> Vec<SessionPr> {
@@ -171,6 +178,13 @@ impl AppState {
         v.sort_by_key(|s| std::cmp::Reverse(s.seq));
         v.into_iter().map(|s| s.summary(self.is_active(s.id))).collect()
     }
+}
+
+/// At most this many open PRs (most recently used first) have their head polled for new commits.
+const WATCH_MAX: usize = 5;
+
+fn is_open(pr: &Pr) -> bool {
+    pr.state.eq_ignore_ascii_case("open")
 }
 
 /// Why an API call could not be matched to a PR slot.
@@ -222,6 +236,39 @@ fn combined_review_status(reviews: &BTreeMap<String, AgentReview>) -> ReviewStat
     }
 }
 
+/// Largest file content `GET /api/file` returns.
+pub const MAX_FILE_BYTES: usize = 1_000_000;
+
+#[derive(Debug, serde::Serialize, PartialEq)]
+pub struct FileContent {
+    pub path: String,
+    pub content: String,
+    pub truncated: bool,
+}
+
+/// Cut `content` to `MAX_FILE_BYTES` at a character boundary.
+fn cap_file(path: &str, mut content: String) -> FileContent {
+    let truncated = content.len() > MAX_FILE_BYTES;
+    if truncated {
+        let mut end = MAX_FILE_BYTES;
+        while !content.is_char_boundary(end) {
+            end -= 1;
+        }
+        content.truncate(end);
+    }
+    FileContent { path: path.to_string(), content, truncated }
+}
+
+#[derive(Debug)]
+pub enum FileError {
+    /// 404: unknown PR, a path that is not a (non-deleted) file of the PR.
+    NotFound(String),
+    /// 415: the content is binary.
+    Binary,
+    /// 502: the host could not deliver it.
+    Failed(String),
+}
+
 pub enum ReviewError {
     /// 400: unknown or unavailable agent.
     BadRequest(String),
@@ -263,23 +310,41 @@ impl Shared {
         Arc::new(Shared { inner: RwLock::new(AppState::default()), tx, opts })
     }
 
-    pub fn subscribe(&self) -> watch::Receiver<u64> {
-        self.tx.subscribe()
+
+    /// Change notifications for the PR `pr` (its own slot channel; `TargetError::Unknown` when it is not in this session)
+    /// or, without `pr`, for the active PR (global channel: also fires when the active PR switches).
+    pub fn subscribe_pr(&self, pr: Option<&str>) -> Result<watch::Receiver<u64>, TargetError> {
+        let g = self.inner.read();
+        match pr.map(str::trim).filter(|p| !p.is_empty()) {
+            None => Ok(self.tx.subscribe()),
+            Some(_) => g.target(pr).map(|s| s.tx.subscribe()),
+        }
     }
 
-    /// The active PR's state (or an empty idle state before anything was opened).
-    pub fn snapshot(&self) -> State {
+    /// The state of the PR `pr` (else the active one; an empty idle state before anything was opened).
+    pub fn snapshot_pr(&self, pr: Option<&str>) -> Result<State, TargetError> {
         let g = self.inner.read();
-        let mut st = match g.active_slot() {
-            Some(s) => s.snapshot(g.generation),
-            None => State { generation: g.generation, ..State::default() },
+        let named = pr.map(str::trim).is_some_and(|p| !p.is_empty());
+        let mut st = if named {
+            let s = g.target(pr)?;
+            s.snapshot(s.gen)
+        } else {
+            match g.active_slot() {
+                Some(s) => s.snapshot(s.gen),
+                None => State { generation: g.generation, ..State::default() },
+            }
         };
         // Every known agent has an entry (idle until it runs).
         for a in &self.opts.agents {
             st.reviews.entry(a.id.to_string()).or_insert_with(AgentReview::default);
         }
         st.review_agents = self.opts.agents.clone();
-        st
+        Ok(st)
+    }
+
+    /// The active PR's state.
+    pub fn snapshot(&self) -> State {
+        self.snapshot_pr(None).unwrap_or_default()
     }
 
     /// Wait until the active PR's pipeline task has finished completely (graph, side tasks, everything),
@@ -321,6 +386,7 @@ impl Shared {
             return false;
         };
         let before = slot.state.stage;
+        let slot_tx = slot.tx.clone();
         f(&mut slot.state);
         let mut log: Option<String> = None;
         let after = slot.state.stage;
@@ -352,6 +418,7 @@ impl Shared {
         if let Some(l) = log {
             eprintln!("{l}");
         }
+        slot_tx.send_modify(|v| *v += 1);
         if active || before != after {
             self.tx.send_modify(|v| *v += 1);
         }
@@ -369,7 +436,7 @@ impl Shared {
     /// Switch to another PR. A PR already analysed (or still being analysed) in this run becomes active
     /// instantly with its state intact; otherwise the pipeline starts. `refresh` discards the cached
     /// state of that URL first and recomputes. The generation is bumped either way.
-    /// Work for other PRs keeps running in the background; only the active PR is watched.
+    /// Work for other PRs keeps running in the background; the 5 most recently used open PRs are watched.
     pub fn open(self: &Arc<Self>, url_str: &str, refresh: bool) -> Result<u64> {
         let r = url::parse(url_str)?;
         let key = r.canonical_url();
@@ -385,6 +452,7 @@ impl Shared {
         }
         let sid;
         let log;
+        let slot_tx;
         if g.slots.contains_key(&key) {
             let restart_watcher = g.activate(&key);
             sid = g.generation;
@@ -392,6 +460,7 @@ impl Shared {
                 self.start_watcher_locked(&mut g, &key);
             }
             log = format!("vpr: [switch] {key} (cached)");
+            slot_tx = g.slots.get(&key).map(|s| s.tx.clone());
         } else {
             let id = g.new_slot(&r);
             g.activate(&key);
@@ -399,10 +468,15 @@ impl Shared {
             log = format!("vpr: [fetching] {key}");
             let me = self.clone();
             let h = tokio::spawn(async move { me.pipeline(id, r).await });
-            g.slots.get_mut(&key).expect("slot exists").tasks.pipeline = Some(h);
+            let slot = g.slots.get_mut(&key).expect("slot exists");
+            slot.tasks.pipeline = Some(h);
+            slot_tx = Some(slot.tx.clone());
         }
         drop(g);
         eprintln!("{log}");
+        if let Some(t) = slot_tx {
+            t.send_modify(|v| *v += 1);
+        }
         self.tx.send_modify(|v| *v += 1);
         Ok(sid)
     }
@@ -550,7 +624,9 @@ impl Shared {
                     s.progress = Progress {
                         done: 0,
                         total: 1,
-                        message: if pending > 0 {
+                        message: if files_now.len() <= analyze::TINY_PR_FILES {
+                            "Building the graph".into()
+                        } else if pending > 0 {
                             format!("Grouping files and finding relationships with Sonnet ({pending} files still being summarised)")
                         } else {
                             "Grouping files and finding relationships with Sonnet".into()
@@ -559,7 +635,9 @@ impl Shared {
                 }) {
                     return Ok(());
                 }
-                let model = self.opts.sonnet_model.clone();
+                // Tiny PRs: no grouping call and the cheap model for the description check.
+                let tiny = files_now.len() <= analyze::TINY_PR_FILES;
+                let model = if tiny { self.opts.haiku_model.clone() } else { self.opts.sonnet_model.clone() };
                 {
                     let (pr_g, files_g, model_g) = (pr_now.clone(), files_now.clone(), model.clone());
                     let hints = analyze::find_hints(&files_g);
@@ -568,6 +646,10 @@ impl Shared {
                     let h = side.spawn(async move {
                         if files_g.is_empty() {
                             return Side::Graph(Ok((Graph::default(), None)), hints, files_g);
+                        }
+                        if tiny {
+                            let g = analyze::tiny_graph(&pr_g.title, &files_g, &hints);
+                            return Side::Graph(Ok((g, None)), hints, files_g);
                         }
                         let r = ai::sonnet(&model_g, &pr_g, &files_g, &hints).await.map(|(g, c)| (g, Some(c)));
                         Side::Graph(r, hints, files_g)
@@ -609,11 +691,15 @@ impl Shared {
             if graph_shown && haiku.is_empty() && !ready {
                 ready = true;
                 let err = if warnings.is_empty() { None } else { Some(warnings.join("; ")) };
+                let agent_ids: Vec<&'static str> = self.opts.agents.iter().map(|a| a.id).collect();
                 if !self.update(sid, move |s| {
                     s.stage = Stage::Ready;
                     s.error = err;
                     s.progress = Progress { done: 1, total: 1, message: "Ready".into() };
                     refresh_untested(s);
+                    if let (Some(pr), Some(g)) = (&s.pr, &s.graph) {
+                        s.review_estimate = ai::review_estimates(&agent_ids, pr, g, &s.files);
+                    }
                 }) {
                     return Ok(());
                 }
@@ -750,10 +836,10 @@ impl Shared {
         if !matches!(req.scope.kind.as_str(), "file" | "hunk") {
             return None;
         }
-        if let Some(c) = cell.get() {
+        let path = req.scope.path.as_deref()?;
+        if let Some(c) = cell.get().filter(|c| c.get(path).is_some()) {
             return Some(c.clone());
         }
-        let path = req.scope.path.as_deref()?;
         let f = files.iter().find(|f| f.path == path)?;
         if !context::eligible(f) || !provider::is_hex_sha(&pr.head_sha) {
             return None;
@@ -762,14 +848,46 @@ impl Shared {
         Some(Arc::new(FileContext { files: vec![(path.to_string(), c)] }))
     }
 
-    /// Head content of the changed files of the PR `pr` (else the active one), fetched once and cached in its slot.
+    /// Head content of every eligible changed file of the PR `pr` (else the active one); for `digest --out`.
     pub async fn file_context(self: &Arc<Self>, pr: Option<&str>) -> Option<Arc<FileContext>> {
-        let (cell, r, head, files) = {
+        let (r, head, files) = {
             let g = self.inner.read();
             let slot = g.target(pr).ok()?;
-            (slot.file_ctx.clone(), slot.pr_ref.clone(), slot.state.pr.as_ref()?.head_sha.clone(), slot.state.files.clone())
+            (slot.pr_ref.clone(), slot.state.pr.as_ref()?.head_sha.clone(), slot.state.files.clone())
         };
-        Some(cell.get_or_init(|| async { Arc::new(context::fetch(&r, &head, &files).await) }).await.clone())
+        // Every eligible file (not the trimmed review selection), so not shared with the review's cache.
+        Some(Arc::new(context::fetch(&r, &head, &files, None).await))
+    }
+
+    /// Head content of one changed file of the PR `pr` (else the active one), for `GET /api/file`.
+    pub async fn file_content(self: &Arc<Self>, pr: Option<&str>, path: &str) -> Result<FileContent, FileError> {
+        let (cell, r, head) = {
+            let g = self.inner.read();
+            let slot = g.target(pr).map_err(|e| match e {
+                TargetError::NoPr => FileError::NotFound(e.to_string()),
+                TargetError::Unknown(_) => FileError::NotFound(e.to_string()),
+            })?;
+            let f = slot.state.files.iter().find(|f| f.path == path).ok_or_else(|| FileError::NotFound(format!("not a file of this PR: {path}")))?;
+            if f.status == FileStatus::Deleted {
+                return Err(FileError::NotFound(format!("{path} is deleted in this PR (no head content)")));
+            }
+            let head = slot.state.pr.as_ref().map(|p| p.head_sha.clone()).unwrap_or_default();
+            (slot.file_ctx.clone(), slot.pr_ref.clone(), head)
+        };
+        // Already fetched by a review: no new request.
+        let content = match cell.get().and_then(|c| c.get(path)) {
+            Some(c) => c.to_string(),
+            None => {
+                if !provider::is_hex_sha(&head) {
+                    return Err(FileError::Failed("the PR head commit is unknown".into()));
+                }
+                provider::fetch_file(&r, &head, path).await.map_err(|e| FileError::Failed(format!("{e:#}")))?
+            }
+        };
+        if content.contains('\0') {
+            return Err(FileError::Binary);
+        }
+        Ok(cap_file(path, content))
     }
 
     // ------------------------------------------------------------ AI review
@@ -852,7 +970,7 @@ impl Shared {
             let (opus, codex) = (self.opts.opus_model.clone(), self.opts.codex_model.clone());
             let h = tokio::spawn(async move {
                 let t0 = Instant::now();
-                let fctx = cell.get_or_init(|| async { Arc::new(context::fetch(&pr_ref, &pr.head_sha, &files).await) }).await.clone();
+                let fctx = cell.get_or_init(|| async { Arc::new(context::fetch(&pr_ref, &pr.head_sha, &files, Some(&graph)).await) }).await.clone();
                 let res = ai::review(agent, &opus, codex.as_deref(), &pr, &graph, &files, Some(&fctx), run_no).await;
                 let duration_ms = t0.elapsed().as_millis() as u64;
                 match res {
@@ -928,6 +1046,7 @@ impl Shared {
         let active = g.is_active(sid);
         if let Some(slot) = g.slot_by_id(sid) {
             slot.commit_cache.insert(full.clone(), d2);
+            let slot_tx = slot.tx.clone();
             let st = &mut slot.state;
             let in_pr = st.pr.iter_mut().flat_map(|p| p.commits_list.iter_mut());
             let in_new = st.watch.iter_mut().flat_map(|w| w.new_commits.iter_mut());
@@ -937,6 +1056,7 @@ impl Shared {
                 }
             }
             drop(g);
+            slot_tx.send_modify(|v| *v += 1);
             if active {
                 self.tx.send_modify(|v| *v += 1);
             }
@@ -946,11 +1066,11 @@ impl Shared {
 
     // ------------------------------------------------------------ new-commit watch
 
-    /// Start the head watcher for slot `id`, only if it is the active PR.
+    /// Start the head watcher for slot `id` (only for a PR that is still open).
     fn start_watcher(self: &Arc<Self>, id: u64) {
         let mut g = self.inner.write();
-        let key = match g.active_slot() {
-            Some(s) if s.id == id => s.pr_ref.canonical_url(),
+        let key = match g.slot_by_id_ref(id) {
+            Some(s) if s.state.pr.as_ref().is_some_and(is_open) => s.pr_ref.canonical_url(),
             _ => return,
         };
         self.start_watcher_locked(&mut g, &key);
@@ -966,8 +1086,14 @@ impl Shared {
         slot.tasks.watcher = Some(tokio::spawn(async move {
             loop {
                 tokio::time::sleep(interval).await;
-                if !me.inner.read().is_active(id) {
-                    return;
+                {
+                    let g = me.inner.read();
+                    match g.slot_by_id_ref(id) {
+                        None => return,
+                        Some(s) if !s.state.pr.as_ref().is_some_and(is_open) => return,
+                        Some(_) if !g.watched(id) => continue,
+                        Some(_) => {}
+                    }
                 }
                 me.watch_once(id, &r).await;
             }
@@ -1293,6 +1419,89 @@ mod tests {
         assert!(matches!(e.downcast_ref::<TargetError>(), Some(TargetError::Unknown(_))));
         let e = sh.commit_detail("zz", None).await.unwrap_err();
         assert!(e.to_string().contains("invalid commit sha"));
+    }
+
+    #[test]
+    fn per_slot_snapshots_and_notifications() {
+        let sh = test_shared();
+        let a = add(&sh, 1);
+        let b = add(&sh, 2); // B active
+        let (ua, ub) = ("https://github.com/o/r/pull/1", "https://github.com/o/r/pull/2");
+        sh.update(a, |s| s.progress.message = "A work".into());
+        sh.update(b, |s| s.progress.message = "B work".into());
+        // named lookups return that slot, no pr returns the active one
+        assert_eq!(sh.snapshot_pr(Some(ua)).unwrap().progress.message, "A work");
+        assert_eq!(sh.snapshot_pr(Some(ub)).unwrap().progress.message, "B work");
+        assert_eq!(sh.snapshot_pr(None).unwrap().progress.message, "B work");
+        assert_eq!(sh.snapshot().progress.message, "B work");
+        assert!(matches!(sh.snapshot_pr(Some("https://github.com/o/r/pull/9")), Err(TargetError::Unknown(_))));
+        assert!(sh.subscribe_pr(Some("https://github.com/o/r/pull/9")).is_err());
+        // a subscriber of A is woken by A's updates only
+        let rx_a = sh.subscribe_pr(Some(ua)).unwrap();
+        let mut rx_b = sh.subscribe_pr(Some(ub)).unwrap();
+        sh.update(b, |s| s.progress.message = "B more".into());
+        assert!(!rx_a.has_changed().unwrap());
+        assert!(rx_b.has_changed().unwrap());
+        rx_b.borrow_and_update();
+        sh.update(a, |s| s.progress.message = "A more".into());
+        assert!(rx_a.has_changed().unwrap());
+        assert!(!rx_b.has_changed().unwrap());
+        // activating A gives its snapshot the new generation, B keeps its older one
+        let gb = sh.snapshot_pr(Some(ub)).unwrap().generation;
+        sh.inner.write().activate(&gh(1).canonical_url());
+        let (ga, gb2) = (sh.snapshot_pr(Some(ua)).unwrap().generation, sh.snapshot_pr(Some(ub)).unwrap().generation);
+        assert!(ga > gb && gb2 == gb);
+        assert_eq!(sh.snapshot().generation, ga);
+    }
+
+    #[test]
+    fn watch_cap_and_open_only() {
+        let sh = test_shared();
+        let ids: Vec<u64> = (1..=7).map(|n| add(&sh, n)).collect();
+        for id in &ids {
+            sh.update(*id, |s| s.pr = Some(Pr { state: "OPEN".into(), ..Pr::default() }));
+        }
+        let g = sh.inner.read();
+        assert!(!g.watched(ids[0]) && !g.watched(ids[1]));
+        assert!(ids[2..].iter().all(|i| g.watched(*i)));
+        drop(g);
+        sh.update(ids[6], |s| s.pr = Some(Pr { state: "MERGED".into(), ..Pr::default() }));
+        let g = sh.inner.read();
+        assert!(!g.watched(ids[6]) && g.watched(ids[1]));
+    }
+
+    #[tokio::test]
+    async fn file_endpoint_validates_the_path() {
+        let sh = test_shared();
+        let a = add(&sh, 1);
+        let file = |path: &str, status| FileDiff {
+            path: path.into(),
+            old_path: None,
+            status,
+            additions: 1,
+            deletions: 0,
+            binary: false,
+            hunks: vec![],
+            truncated: false,
+            analysis: None,
+            noise_ratio: 0.0,
+            untested: false,
+            hint: String::new(),
+        };
+        sh.update(a, |s| {
+            s.files = vec![file("src/a.md", FileStatus::Modified), file("gone.md", FileStatus::Deleted)];
+            s.pr = Some(Pr { head_sha: "not-a-sha".into(), ..Pr::default() });
+        });
+        let nf = |r: Result<FileContent, FileError>| matches!(r, Err(FileError::NotFound(_)));
+        assert!(nf(sh.file_content(None, "../../etc/passwd").await));
+        assert!(nf(sh.file_content(None, "other.md").await));
+        assert!(nf(sh.file_content(None, "gone.md").await));
+        assert!(nf(sh.file_content(Some("https://github.com/o/r/pull/9"), "src/a.md").await));
+        // a valid path reaches the fetch, which fails here (no usable head sha) as a 502, not a 404
+        assert!(matches!(sh.file_content(None, "src/a.md").await, Err(FileError::Failed(_))));
+        let big = cap_file("x", "é".repeat(MAX_FILE_BYTES));
+        assert!(big.truncated && big.content.len() <= MAX_FILE_BYTES && big.content.len() > MAX_FILE_BYTES - 4);
+        assert!(!cap_file("x", "small".into()).truncated);
     }
 
     #[test]

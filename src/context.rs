@@ -1,7 +1,7 @@
 //! Full new-side file content at the PR head, given to the reviewers (and `ask`) so they can check claims about
 //! code outside the diff. Fetched through the provider, concurrently, with timeouts; failures are never fatal.
 
-use crate::model::{FileDiff, FileStatus, Hunk};
+use crate::model::{FileDiff, FileStatus, Graph, Hunk};
 use crate::provider;
 use crate::url::PrRef;
 use std::collections::HashMap;
@@ -9,13 +9,15 @@ use std::fmt::Write as _;
 use std::sync::Arc;
 
 /// Characters of file context in one review prompt.
-pub const TOTAL_BUDGET: usize = 250_000;
+pub const TOTAL_BUDGET: usize = 120_000;
 /// Characters of one file; a bigger file is shown as windows around its hunks.
-pub const PER_FILE: usize = 60_000;
+pub const PER_FILE: usize = 30_000;
+/// A file with more lines than this is shown as windows around its hunks even if it would fit in `PER_FILE`.
+pub const WHOLE_FILE_MAX_LINES: usize = 400;
 /// Lines of context around each hunk when a file is too large.
 pub const WINDOW: u32 = 80;
 /// Never fetch more files than this (highest risk first).
-const MAX_FILES: usize = 60;
+const MAX_FILES: usize = 40;
 /// Files bigger than this are not kept at all.
 const MAX_FETCH_CHARS: usize = 600_000;
 const CONCURRENCY: usize = 8;
@@ -48,16 +50,60 @@ pub fn priority(files: &[FileDiff]) -> Vec<&FileDiff> {
     v
 }
 
+/// The files whose head content a review gets: high- and medium-risk files plus the files they are related to
+/// (graph relationships, either direction). Falls back to the five top-priority files when none is rated.
+pub fn review_selection<'a>(files: &'a [FileDiff], graph: Option<&Graph>) -> Vec<&'a FileDiff> {
+    let all = priority(files);
+    let risky: Vec<&str> = all.iter().filter(|f| crate::ai::risk_rank(f) < 2).map(|f| f.path.as_str()).collect();
+    if risky.is_empty() {
+        return all.into_iter().take(5).collect();
+    }
+    let mut keep: std::collections::HashSet<&str> = risky.iter().copied().collect();
+    if let Some(g) = graph {
+        for rel in &g.relationships {
+            if risky.contains(&rel.from.as_str()) {
+                keep.insert(rel.to.as_str());
+            }
+            if risky.contains(&rel.to.as_str()) {
+                keep.insert(rel.from.as_str());
+            }
+        }
+    }
+    all.into_iter().filter(|f| keep.contains(f.path.as_str())).collect()
+}
+
+/// Expected characters of the file-context section of a review prompt, without fetching anything: per selected
+/// file the hunk lines plus the +-`WINDOW` lines around each (about 45 characters per line), capped like the real
+/// rendering. Small files are shown whole, so this over-estimates them slightly.
+pub fn estimate_chars(files: &[FileDiff], graph: Option<&Graph>) -> usize {
+    let total: usize = review_selection(files, graph)
+        .into_iter()
+        .take(MAX_FILES)
+        .map(|f| {
+            let lines: usize = f.hunks.iter().map(|h| h.new_lines.max(1) as usize + 2 * WINDOW as usize).sum();
+            (lines * 45).min(PER_FILE)
+        })
+        .sum();
+    total.min(TOTAL_BUDGET)
+}
+
 fn usable(content: &str) -> bool {
     content.len() <= MAX_FETCH_CHARS && !content.contains('\0')
 }
 
-/// Fetch the head content of the eligible changed files. Never fails: unreadable files are skipped.
-pub async fn fetch(r: &PrRef, head_sha: &str, files: &[FileDiff]) -> FileContext {
+/// Fetch the head content of changed files: every eligible file (`graph == None`, used by `digest --out`) or the
+/// [`review_selection`]. Never fails: unreadable files are skipped.
+pub async fn fetch(r: &PrRef, head_sha: &str, files: &[FileDiff], graph: Option<&Graph>) -> FileContext {
     if !provider::is_hex_sha(head_sha) {
         return FileContext::default();
     }
-    let order: Vec<&FileDiff> = priority(files).into_iter().take(MAX_FILES).collect();
+    let order: Vec<&FileDiff> = match graph {
+        Some(_) => review_selection(files, graph),
+        None => priority(files),
+    }
+    .into_iter()
+    .take(MAX_FILES)
+    .collect();
     let sem = Arc::new(tokio::sync::Semaphore::new(CONCURRENCY));
     let mut set = tokio::task::JoinSet::new();
     for f in &order {
@@ -92,7 +138,7 @@ fn numbered(lines: &[&str], from: u32, to: u32, out: &mut String) {
     }
 }
 
-/// Render a file with new-side line numbers: whole when it fits in `cap`, otherwise only the lines within
+/// Render a file with new-side line numbers: whole when it fits in `cap` and has at most `WHOLE_FILE_MAX_LINES` lines, otherwise only the lines within
 /// `WINDOW` of the given hunks. Returns the text and whether it is windowed.
 pub fn render_file(content: &str, hunks: &[&Hunk], cap: usize) -> (String, bool) {
     let lines: Vec<&str> = content.lines().collect();
@@ -101,7 +147,7 @@ pub fn render_file(content: &str, hunks: &[&Hunk], cap: usize) -> (String, bool)
         return (String::new(), false);
     }
     let mut out = String::new();
-    if content.len() <= cap {
+    if content.len() <= cap && lines.len() <= WHOLE_FILE_MAX_LINES {
         numbered(&lines, 1, total, &mut out);
         return (out, false);
     }
@@ -195,6 +241,52 @@ mod tests {
         // two hunks that overlap are merged into one window
         let (s, _) = render_file(&content, &[&hunk(1500, 3), &hunk(1560, 2)], 5_000);
         assert_eq!(s.matches("not shown").count(), 2);
+    }
+
+    #[test]
+    fn estimate_is_capped() {
+        let files: Vec<FileDiff> = (0..30).map(|i| fd(&format!("f{i}.rs"), "high")).collect();
+        let e = estimate_chars(&files, None);
+        assert!(e > 0 && e <= TOTAL_BUDGET, "{e}");
+        assert_eq!(estimate_chars(&[], None), 0);
+    }
+
+    #[test]
+    fn long_files_are_windowed_even_when_small() {
+        let content: String = (1..=500).map(|i| format!("l{i}\n")).collect();
+        let (s, w) = render_file(&content, &[&hunk(250, 2)], 100_000);
+        assert!(w && s.contains("not shown") && !s.contains("  l1\n"), "{s}");
+    }
+
+    fn fd(path: &str, risk: &str) -> FileDiff {
+        FileDiff {
+            path: path.into(),
+            old_path: None,
+            status: FileStatus::Modified,
+            additions: 1,
+            deletions: 0,
+            binary: false,
+            hunks: vec![hunk(1, 1)],
+            truncated: false,
+            analysis: Some(crate::model::Analysis { risk: risk.into(), kind: "logic".into(), ..Default::default() }),
+            noise_ratio: 0.0,
+            untested: false,
+            hint: String::new(),
+        }
+    }
+
+    #[test]
+    fn selection_is_risky_files_plus_their_relations() {
+        let files = vec![fd("a.rs", "high"), fd("b.rs", "low"), fd("c.rs", "low"), fd("d.rs", "medium")];
+        let g = Graph {
+            relationships: vec![crate::model::Relationship { from: "b.rs".into(), to: "a.rs".into(), kind: "uses".into(), reason: String::new() }],
+            ..Default::default()
+        };
+        let paths = |v: Vec<&FileDiff>| v.into_iter().map(|f| f.path.clone()).collect::<Vec<_>>();
+        assert_eq!(paths(review_selection(&files, Some(&g))), vec!["a.rs", "d.rs", "b.rs"]);
+        // nothing rated high/medium: a handful of top files instead of none
+        let low = vec![fd("x.rs", "low"), fd("y.rs", "low")];
+        assert_eq!(review_selection(&low, None).len(), 2);
     }
 
     #[test]
