@@ -1,0 +1,5597 @@
+{
+ "stage": "ready",
+ "generation": 1,
+ "progress": {
+  "done": 26,
+  "total": 26,
+  "message": "Done"
+ },
+ "error": null,
+ "pr": {
+  "provider": "github",
+  "url": "https://github.com/acme/web-platform/pull/812",
+  "number": 812,
+  "title": "uv: crate roots",
+  "body": "## Summary\nAdds OAuth2 PKCE login, replaces the legacy auth.\n\n## Changes\n- PKCE helpers + Redis token store\n- `/api/login`, `/api/callback`, `/api/logout`, `/api/refresh`\n- React `SessionProvider`\n- e2e tests using a mock IdP\n\n## Testing\n`npm test && npm run e2e`\n\nCloses #812",
+  "author": "alice",
+  "state": "OPEN",
+  "draft": false,
+  "base": "main",
+  "head": "feature/oauth-pkce",
+  "labels": [
+   "security",
+   "auth",
+   "needs-review"
+  ],
+  "reviewers": [
+   "carol",
+   "dave"
+  ],
+  "assignees": [
+   "alice"
+  ],
+  "created_at": "2026-11-24T09:00:00Z",
+  "updated_at": "2026-11-28T11:05:00Z",
+  "additions": 270,
+  "deletions": 60,
+  "commits": 6,
+  "commits_list": [],
+  "comments": [
+   {
+    "author": "carol",
+    "body": "Do we really want 14 day sessions? Security team prefers 7.",
+    "path": null,
+    "line": null,
+    "created_at": "2026-11-25T12:00:00Z"
+   },
+   {
+    "author": "alice",
+    "body": "Good point, will make it configurable (see `sessionTtlDays`).",
+    "path": null,
+    "line": null,
+    "created_at": "2026-11-25T13:30:00Z"
+   },
+   {
+    "author": "carol",
+    "body": "Should this be encrypted?",
+    "path": "src/auth/token-store.ts",
+    "line": 10,
+    "created_at": "2026-11-26T09:10:00Z"
+   },
+   {
+    "author": "bob",
+    "body": "`new URL(req.url)` throws on relative URLs in some runtimes.",
+    "path": "src/api/login.ts",
+    "line": 6,
+    "created_at": "2026-11-27T18:00:00Z"
+   },
+   {
+    "author": "codspeed-hq[bot]",
+    "body": "## CodSpeed Performance Report\nMerging this PR will not alter performance.",
+    "path": null,
+    "line": null,
+    "created_at": "2026-11-20T10:00:00Z"
+   },
+   {
+    "author": "github-actions",
+    "body": "Coverage: 81%",
+    "path": null,
+    "line": null,
+    "created_at": "2026-11-21T10:00:00Z"
+   },
+   {
+    "author": "renovate[bot]",
+    "body": "Rebased",
+    "path": null,
+    "line": null,
+    "created_at": "2026-11-22T10:00:00Z"
+   },
+   {
+    "author": "merge-bot",
+    "body": "queued",
+    "path": null,
+    "line": null,
+    "created_at": "2026-11-23T10:00:00Z"
+   },
+   {
+    "author": "frank",
+    "body": "LGTM overall, one question on the cookie flags.",
+    "path": null,
+    "line": null,
+    "created_at": "2026-11-24T10:00:00Z"
+   },
+   {
+    "author": "grace",
+    "body": "Can we split the UI change out?",
+    "path": null,
+    "line": null,
+    "created_at": "2026-11-25T10:00:00Z"
+   },
+   {
+    "author": "heidi",
+    "body": "+1",
+    "path": null,
+    "line": null,
+    "created_at": "2026-11-26T10:00:00Z"
+   }
+  ],
+  "threads": []
+ },
+ "files": [
+  {
+   "path": "crates/uv-pep508/src/lib.rs",
+   "old_path": null,
+   "status": "modified",
+   "additions": 3,
+   "deletions": 0,
+   "binary": false,
+   "hunks": [
+    {
+     "header": "@@ -0,0 +1,17 @@",
+     "old_start": 0,
+     "old_lines": 0,
+     "new_start": 1,
+     "new_lines": 17,
+     "lines": [
+      {
+       "kind": "add",
+       "old": null,
+       "new": 1,
+       "text": "import { randomBytes, createHash } from 'node:crypto';"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 2,
+       "text": ""
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 3,
+       "text": "export interface PkcePair { verifier: string; challenge: string }"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 4,
+       "text": ""
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 5,
+       "text": "const b64url = (b: Buffer) =>"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 6,
+       "text": "  b.toString('base64').replace(/\\+/g, '-').replace(/\\//g, '_').replace(/=+$/, '');"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 7,
+       "text": ""
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 8,
+       "text": "/** Generate an RFC 7636 verifier/challenge pair (S256). */"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 9,
+       "text": "export function createPkcePair(): PkcePair {"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 10,
+       "text": "  const verifier = b64url(randomBytes(48));"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 11,
+       "text": "  const challenge = b64url(createHash('sha256').update(verifier).digest());"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 12,
+       "text": "  return { verifier, challenge };"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 13,
+       "text": "}"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 14,
+       "text": ""
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 15,
+       "text": "export function verifyChallenge(verifier: string, challenge: string): boolean {"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 16,
+       "text": "  return b64url(createHash('sha256').update(verifier).digest()) === challenge;"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 17,
+       "text": "}"
+      }
+     ]
+    }
+   ],
+   "truncated": false,
+   "analysis": {
+    "category": "Auth core",
+    "summary": "Adds PKCE verifier/challenge helpers using S256 as per RFC 7636. Small, pure and self-contained.",
+    "kind": "code",
+    "risk": "low",
+    "risk_reason": "Security primitive; comparison is not constant-time.",
+    "key_changes": [
+     "createPkcePair()",
+     "verifyChallenge() uses ===",
+     "48 random bytes for the verifier"
+    ]
+   }
+  },
+  {
+   "path": "crates/uv-cli/src/lib.rs",
+   "old_path": null,
+   "status": "modified",
+   "additions": 4,
+   "deletions": 1,
+   "binary": false,
+   "hunks": [
+    {
+     "header": "@@ -0,0 +1,17 @@",
+     "old_start": 0,
+     "old_lines": 0,
+     "new_start": 1,
+     "new_lines": 17,
+     "lines": [
+      {
+       "kind": "add",
+       "old": null,
+       "new": 1,
+       "text": "import { randomBytes, createHash } from 'node:crypto';"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 2,
+       "text": ""
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 3,
+       "text": "export interface PkcePair { verifier: string; challenge: string }"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 4,
+       "text": ""
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 5,
+       "text": "const b64url = (b: Buffer) =>"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 6,
+       "text": "  b.toString('base64').replace(/\\+/g, '-').replace(/\\//g, '_').replace(/=+$/, '');"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 7,
+       "text": ""
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 8,
+       "text": "/** Generate an RFC 7636 verifier/challenge pair (S256). */"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 9,
+       "text": "export function createPkcePair(): PkcePair {"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 10,
+       "text": "  const verifier = b64url(randomBytes(48));"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 11,
+       "text": "  const challenge = b64url(createHash('sha256').update(verifier).digest());"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 12,
+       "text": "  return { verifier, challenge };"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 13,
+       "text": "}"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 14,
+       "text": ""
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 15,
+       "text": "export function verifyChallenge(verifier: string, challenge: string): boolean {"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 16,
+       "text": "  return b64url(createHash('sha256').update(verifier).digest()) === challenge;"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 17,
+       "text": "}"
+      }
+     ]
+    }
+   ],
+   "truncated": false,
+   "analysis": {
+    "category": "Auth core",
+    "summary": "Adds PKCE verifier/challenge helpers using S256 as per RFC 7636. Small, pure and self-contained.",
+    "kind": "code",
+    "risk": "low",
+    "risk_reason": "Security primitive; comparison is not constant-time.",
+    "key_changes": [
+     "createPkcePair()",
+     "verifyChallenge() uses ===",
+     "48 random bytes for the verifier"
+    ]
+   }
+  },
+  {
+   "path": "crates/uv-pep440/src/lib.rs",
+   "old_path": null,
+   "status": "modified",
+   "additions": 5,
+   "deletions": 2,
+   "binary": false,
+   "hunks": [
+    {
+     "header": "@@ -0,0 +1,17 @@",
+     "old_start": 0,
+     "old_lines": 0,
+     "new_start": 1,
+     "new_lines": 17,
+     "lines": [
+      {
+       "kind": "add",
+       "old": null,
+       "new": 1,
+       "text": "import { randomBytes, createHash } from 'node:crypto';"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 2,
+       "text": ""
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 3,
+       "text": "export interface PkcePair { verifier: string; challenge: string }"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 4,
+       "text": ""
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 5,
+       "text": "const b64url = (b: Buffer) =>"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 6,
+       "text": "  b.toString('base64').replace(/\\+/g, '-').replace(/\\//g, '_').replace(/=+$/, '');"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 7,
+       "text": ""
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 8,
+       "text": "/** Generate an RFC 7636 verifier/challenge pair (S256). */"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 9,
+       "text": "export function createPkcePair(): PkcePair {"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 10,
+       "text": "  const verifier = b64url(randomBytes(48));"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 11,
+       "text": "  const challenge = b64url(createHash('sha256').update(verifier).digest());"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 12,
+       "text": "  return { verifier, challenge };"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 13,
+       "text": "}"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 14,
+       "text": ""
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 15,
+       "text": "export function verifyChallenge(verifier: string, challenge: string): boolean {"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 16,
+       "text": "  return b64url(createHash('sha256').update(verifier).digest()) === challenge;"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 17,
+       "text": "}"
+      }
+     ]
+    }
+   ],
+   "truncated": false,
+   "analysis": {
+    "category": "Auth core",
+    "summary": "Adds PKCE verifier/challenge helpers using S256 as per RFC 7636. Small, pure and self-contained.",
+    "kind": "code",
+    "risk": "medium",
+    "risk_reason": "Security primitive; comparison is not constant-time.",
+    "key_changes": [
+     "createPkcePair()",
+     "verifyChallenge() uses ===",
+     "48 random bytes for the verifier"
+    ]
+   }
+  },
+  {
+   "path": "crates/uv-resolver/src/lib.rs",
+   "old_path": null,
+   "status": "modified",
+   "additions": 6,
+   "deletions": 3,
+   "binary": false,
+   "hunks": [
+    {
+     "header": "@@ -0,0 +1,17 @@",
+     "old_start": 0,
+     "old_lines": 0,
+     "new_start": 1,
+     "new_lines": 17,
+     "lines": [
+      {
+       "kind": "add",
+       "old": null,
+       "new": 1,
+       "text": "import { randomBytes, createHash } from 'node:crypto';"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 2,
+       "text": ""
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 3,
+       "text": "export interface PkcePair { verifier: string; challenge: string }"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 4,
+       "text": ""
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 5,
+       "text": "const b64url = (b: Buffer) =>"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 6,
+       "text": "  b.toString('base64').replace(/\\+/g, '-').replace(/\\//g, '_').replace(/=+$/, '');"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 7,
+       "text": ""
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 8,
+       "text": "/** Generate an RFC 7636 verifier/challenge pair (S256). */"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 9,
+       "text": "export function createPkcePair(): PkcePair {"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 10,
+       "text": "  const verifier = b64url(randomBytes(48));"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 11,
+       "text": "  const challenge = b64url(createHash('sha256').update(verifier).digest());"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 12,
+       "text": "  return { verifier, challenge };"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 13,
+       "text": "}"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 14,
+       "text": ""
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 15,
+       "text": "export function verifyChallenge(verifier: string, challenge: string): boolean {"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 16,
+       "text": "  return b64url(createHash('sha256').update(verifier).digest()) === challenge;"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 17,
+       "text": "}"
+      }
+     ]
+    }
+   ],
+   "truncated": false,
+   "analysis": {
+    "category": "Auth core",
+    "summary": "Adds PKCE verifier/challenge helpers using S256 as per RFC 7636. Small, pure and self-contained.",
+    "kind": "code",
+    "risk": "low",
+    "risk_reason": "Security primitive; comparison is not constant-time.",
+    "key_changes": [
+     "createPkcePair()",
+     "verifyChallenge() uses ===",
+     "48 random bytes for the verifier"
+    ]
+   }
+  },
+  {
+   "path": "crates/uv-client/src/lib.rs",
+   "old_path": null,
+   "status": "modified",
+   "additions": 7,
+   "deletions": 0,
+   "binary": false,
+   "hunks": [
+    {
+     "header": "@@ -0,0 +1,17 @@",
+     "old_start": 0,
+     "old_lines": 0,
+     "new_start": 1,
+     "new_lines": 17,
+     "lines": [
+      {
+       "kind": "add",
+       "old": null,
+       "new": 1,
+       "text": "import { randomBytes, createHash } from 'node:crypto';"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 2,
+       "text": ""
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 3,
+       "text": "export interface PkcePair { verifier: string; challenge: string }"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 4,
+       "text": ""
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 5,
+       "text": "const b64url = (b: Buffer) =>"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 6,
+       "text": "  b.toString('base64').replace(/\\+/g, '-').replace(/\\//g, '_').replace(/=+$/, '');"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 7,
+       "text": ""
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 8,
+       "text": "/** Generate an RFC 7636 verifier/challenge pair (S256). */"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 9,
+       "text": "export function createPkcePair(): PkcePair {"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 10,
+       "text": "  const verifier = b64url(randomBytes(48));"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 11,
+       "text": "  const challenge = b64url(createHash('sha256').update(verifier).digest());"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 12,
+       "text": "  return { verifier, challenge };"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 13,
+       "text": "}"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 14,
+       "text": ""
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 15,
+       "text": "export function verifyChallenge(verifier: string, challenge: string): boolean {"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 16,
+       "text": "  return b64url(createHash('sha256').update(verifier).digest()) === challenge;"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 17,
+       "text": "}"
+      }
+     ]
+    }
+   ],
+   "truncated": false,
+   "analysis": {
+    "category": "Auth core",
+    "summary": "Adds PKCE verifier/challenge helpers using S256 as per RFC 7636. Small, pure and self-contained.",
+    "kind": "code",
+    "risk": "high",
+    "risk_reason": "Security primitive; comparison is not constant-time.",
+    "key_changes": [
+     "createPkcePair()",
+     "verifyChallenge() uses ===",
+     "48 random bytes for the verifier"
+    ]
+   }
+  },
+  {
+   "path": "crates/uv-distribution/src/lib.rs",
+   "old_path": null,
+   "status": "modified",
+   "additions": 8,
+   "deletions": 1,
+   "binary": false,
+   "hunks": [
+    {
+     "header": "@@ -0,0 +1,17 @@",
+     "old_start": 0,
+     "old_lines": 0,
+     "new_start": 1,
+     "new_lines": 17,
+     "lines": [
+      {
+       "kind": "add",
+       "old": null,
+       "new": 1,
+       "text": "import { randomBytes, createHash } from 'node:crypto';"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 2,
+       "text": ""
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 3,
+       "text": "export interface PkcePair { verifier: string; challenge: string }"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 4,
+       "text": ""
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 5,
+       "text": "const b64url = (b: Buffer) =>"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 6,
+       "text": "  b.toString('base64').replace(/\\+/g, '-').replace(/\\//g, '_').replace(/=+$/, '');"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 7,
+       "text": ""
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 8,
+       "text": "/** Generate an RFC 7636 verifier/challenge pair (S256). */"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 9,
+       "text": "export function createPkcePair(): PkcePair {"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 10,
+       "text": "  const verifier = b64url(randomBytes(48));"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 11,
+       "text": "  const challenge = b64url(createHash('sha256').update(verifier).digest());"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 12,
+       "text": "  return { verifier, challenge };"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 13,
+       "text": "}"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 14,
+       "text": ""
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 15,
+       "text": "export function verifyChallenge(verifier: string, challenge: string): boolean {"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 16,
+       "text": "  return b64url(createHash('sha256').update(verifier).digest()) === challenge;"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 17,
+       "text": "}"
+      }
+     ]
+    }
+   ],
+   "truncated": false,
+   "analysis": {
+    "category": "Auth core",
+    "summary": "Adds PKCE verifier/challenge helpers using S256 as per RFC 7636. Small, pure and self-contained.",
+    "kind": "code",
+    "risk": "low",
+    "risk_reason": "Security primitive; comparison is not constant-time.",
+    "key_changes": [
+     "createPkcePair()",
+     "verifyChallenge() uses ===",
+     "48 random bytes for the verifier"
+    ]
+   }
+  },
+  {
+   "path": "crates/uv-install-wheel/src/lib.rs",
+   "old_path": null,
+   "status": "modified",
+   "additions": 9,
+   "deletions": 2,
+   "binary": false,
+   "hunks": [
+    {
+     "header": "@@ -0,0 +1,17 @@",
+     "old_start": 0,
+     "old_lines": 0,
+     "new_start": 1,
+     "new_lines": 17,
+     "lines": [
+      {
+       "kind": "add",
+       "old": null,
+       "new": 1,
+       "text": "import { randomBytes, createHash } from 'node:crypto';"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 2,
+       "text": ""
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 3,
+       "text": "export interface PkcePair { verifier: string; challenge: string }"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 4,
+       "text": ""
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 5,
+       "text": "const b64url = (b: Buffer) =>"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 6,
+       "text": "  b.toString('base64').replace(/\\+/g, '-').replace(/\\//g, '_').replace(/=+$/, '');"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 7,
+       "text": ""
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 8,
+       "text": "/** Generate an RFC 7636 verifier/challenge pair (S256). */"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 9,
+       "text": "export function createPkcePair(): PkcePair {"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 10,
+       "text": "  const verifier = b64url(randomBytes(48));"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 11,
+       "text": "  const challenge = b64url(createHash('sha256').update(verifier).digest());"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 12,
+       "text": "  return { verifier, challenge };"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 13,
+       "text": "}"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 14,
+       "text": ""
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 15,
+       "text": "export function verifyChallenge(verifier: string, challenge: string): boolean {"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 16,
+       "text": "  return b64url(createHash('sha256').update(verifier).digest()) === challenge;"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 17,
+       "text": "}"
+      }
+     ]
+    }
+   ],
+   "truncated": false,
+   "analysis": {
+    "category": "Auth core",
+    "summary": "Adds PKCE verifier/challenge helpers using S256 as per RFC 7636. Small, pure and self-contained.",
+    "kind": "code",
+    "risk": "low",
+    "risk_reason": "Security primitive; comparison is not constant-time.",
+    "key_changes": [
+     "createPkcePair()",
+     "verifyChallenge() uses ===",
+     "48 random bytes for the verifier"
+    ]
+   }
+  },
+  {
+   "path": "crates/uv-cache/src/lib.rs",
+   "old_path": null,
+   "status": "modified",
+   "additions": 10,
+   "deletions": 3,
+   "binary": false,
+   "hunks": [
+    {
+     "header": "@@ -0,0 +1,17 @@",
+     "old_start": 0,
+     "old_lines": 0,
+     "new_start": 1,
+     "new_lines": 17,
+     "lines": [
+      {
+       "kind": "add",
+       "old": null,
+       "new": 1,
+       "text": "import { randomBytes, createHash } from 'node:crypto';"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 2,
+       "text": ""
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 3,
+       "text": "export interface PkcePair { verifier: string; challenge: string }"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 4,
+       "text": ""
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 5,
+       "text": "const b64url = (b: Buffer) =>"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 6,
+       "text": "  b.toString('base64').replace(/\\+/g, '-').replace(/\\//g, '_').replace(/=+$/, '');"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 7,
+       "text": ""
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 8,
+       "text": "/** Generate an RFC 7636 verifier/challenge pair (S256). */"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 9,
+       "text": "export function createPkcePair(): PkcePair {"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 10,
+       "text": "  const verifier = b64url(randomBytes(48));"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 11,
+       "text": "  const challenge = b64url(createHash('sha256').update(verifier).digest());"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 12,
+       "text": "  return { verifier, challenge };"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 13,
+       "text": "}"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 14,
+       "text": ""
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 15,
+       "text": "export function verifyChallenge(verifier: string, challenge: string): boolean {"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 16,
+       "text": "  return b64url(createHash('sha256').update(verifier).digest()) === challenge;"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 17,
+       "text": "}"
+      }
+     ]
+    }
+   ],
+   "truncated": false,
+   "analysis": {
+    "category": "Auth core",
+    "summary": "Adds PKCE verifier/challenge helpers using S256 as per RFC 7636. Small, pure and self-contained.",
+    "kind": "code",
+    "risk": "medium",
+    "risk_reason": "Security primitive; comparison is not constant-time.",
+    "key_changes": [
+     "createPkcePair()",
+     "verifyChallenge() uses ===",
+     "48 random bytes for the verifier"
+    ]
+   }
+  },
+  {
+   "path": "crates/uv-build/src/lib.rs",
+   "old_path": null,
+   "status": "modified",
+   "additions": 11,
+   "deletions": 0,
+   "binary": false,
+   "hunks": [
+    {
+     "header": "@@ -0,0 +1,17 @@",
+     "old_start": 0,
+     "old_lines": 0,
+     "new_start": 1,
+     "new_lines": 17,
+     "lines": [
+      {
+       "kind": "add",
+       "old": null,
+       "new": 1,
+       "text": "import { randomBytes, createHash } from 'node:crypto';"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 2,
+       "text": ""
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 3,
+       "text": "export interface PkcePair { verifier: string; challenge: string }"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 4,
+       "text": ""
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 5,
+       "text": "const b64url = (b: Buffer) =>"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 6,
+       "text": "  b.toString('base64').replace(/\\+/g, '-').replace(/\\//g, '_').replace(/=+$/, '');"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 7,
+       "text": ""
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 8,
+       "text": "/** Generate an RFC 7636 verifier/challenge pair (S256). */"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 9,
+       "text": "export function createPkcePair(): PkcePair {"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 10,
+       "text": "  const verifier = b64url(randomBytes(48));"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 11,
+       "text": "  const challenge = b64url(createHash('sha256').update(verifier).digest());"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 12,
+       "text": "  return { verifier, challenge };"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 13,
+       "text": "}"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 14,
+       "text": ""
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 15,
+       "text": "export function verifyChallenge(verifier: string, challenge: string): boolean {"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 16,
+       "text": "  return b64url(createHash('sha256').update(verifier).digest()) === challenge;"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 17,
+       "text": "}"
+      }
+     ]
+    }
+   ],
+   "truncated": false,
+   "analysis": {
+    "category": "Auth core",
+    "summary": "Adds PKCE verifier/challenge helpers using S256 as per RFC 7636. Small, pure and self-contained.",
+    "kind": "code",
+    "risk": "low",
+    "risk_reason": "Security primitive; comparison is not constant-time.",
+    "key_changes": [
+     "createPkcePair()",
+     "verifyChallenge() uses ===",
+     "48 random bytes for the verifier"
+    ]
+   }
+  },
+  {
+   "path": "crates/uv-git/src/lib.rs",
+   "old_path": null,
+   "status": "modified",
+   "additions": 3,
+   "deletions": 1,
+   "binary": false,
+   "hunks": [
+    {
+     "header": "@@ -0,0 +1,17 @@",
+     "old_start": 0,
+     "old_lines": 0,
+     "new_start": 1,
+     "new_lines": 17,
+     "lines": [
+      {
+       "kind": "add",
+       "old": null,
+       "new": 1,
+       "text": "import { randomBytes, createHash } from 'node:crypto';"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 2,
+       "text": ""
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 3,
+       "text": "export interface PkcePair { verifier: string; challenge: string }"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 4,
+       "text": ""
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 5,
+       "text": "const b64url = (b: Buffer) =>"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 6,
+       "text": "  b.toString('base64').replace(/\\+/g, '-').replace(/\\//g, '_').replace(/=+$/, '');"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 7,
+       "text": ""
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 8,
+       "text": "/** Generate an RFC 7636 verifier/challenge pair (S256). */"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 9,
+       "text": "export function createPkcePair(): PkcePair {"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 10,
+       "text": "  const verifier = b64url(randomBytes(48));"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 11,
+       "text": "  const challenge = b64url(createHash('sha256').update(verifier).digest());"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 12,
+       "text": "  return { verifier, challenge };"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 13,
+       "text": "}"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 14,
+       "text": ""
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 15,
+       "text": "export function verifyChallenge(verifier: string, challenge: string): boolean {"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 16,
+       "text": "  return b64url(createHash('sha256').update(verifier).digest()) === challenge;"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 17,
+       "text": "}"
+      }
+     ]
+    }
+   ],
+   "truncated": false,
+   "analysis": {
+    "category": "Auth core",
+    "summary": "Adds PKCE verifier/challenge helpers using S256 as per RFC 7636. Small, pure and self-contained.",
+    "kind": "code",
+    "risk": "high",
+    "risk_reason": "Security primitive; comparison is not constant-time.",
+    "key_changes": [
+     "createPkcePair()",
+     "verifyChallenge() uses ===",
+     "48 random bytes for the verifier"
+    ]
+   }
+  },
+  {
+   "path": "crates/uv-fs/src/lib.rs",
+   "old_path": null,
+   "status": "modified",
+   "additions": 4,
+   "deletions": 2,
+   "binary": false,
+   "hunks": [
+    {
+     "header": "@@ -0,0 +1,17 @@",
+     "old_start": 0,
+     "old_lines": 0,
+     "new_start": 1,
+     "new_lines": 17,
+     "lines": [
+      {
+       "kind": "add",
+       "old": null,
+       "new": 1,
+       "text": "import { randomBytes, createHash } from 'node:crypto';"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 2,
+       "text": ""
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 3,
+       "text": "export interface PkcePair { verifier: string; challenge: string }"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 4,
+       "text": ""
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 5,
+       "text": "const b64url = (b: Buffer) =>"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 6,
+       "text": "  b.toString('base64').replace(/\\+/g, '-').replace(/\\//g, '_').replace(/=+$/, '');"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 7,
+       "text": ""
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 8,
+       "text": "/** Generate an RFC 7636 verifier/challenge pair (S256). */"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 9,
+       "text": "export function createPkcePair(): PkcePair {"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 10,
+       "text": "  const verifier = b64url(randomBytes(48));"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 11,
+       "text": "  const challenge = b64url(createHash('sha256').update(verifier).digest());"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 12,
+       "text": "  return { verifier, challenge };"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 13,
+       "text": "}"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 14,
+       "text": ""
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 15,
+       "text": "export function verifyChallenge(verifier: string, challenge: string): boolean {"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 16,
+       "text": "  return b64url(createHash('sha256').update(verifier).digest()) === challenge;"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 17,
+       "text": "}"
+      }
+     ]
+    }
+   ],
+   "truncated": false,
+   "analysis": {
+    "category": "Auth core",
+    "summary": "Adds PKCE verifier/challenge helpers using S256 as per RFC 7636. Small, pure and self-contained.",
+    "kind": "code",
+    "risk": "low",
+    "risk_reason": "Security primitive; comparison is not constant-time.",
+    "key_changes": [
+     "createPkcePair()",
+     "verifyChallenge() uses ===",
+     "48 random bytes for the verifier"
+    ]
+   }
+  },
+  {
+   "path": "crates/uv-types/src/lib.rs",
+   "old_path": null,
+   "status": "modified",
+   "additions": 5,
+   "deletions": 3,
+   "binary": false,
+   "hunks": [
+    {
+     "header": "@@ -0,0 +1,17 @@",
+     "old_start": 0,
+     "old_lines": 0,
+     "new_start": 1,
+     "new_lines": 17,
+     "lines": [
+      {
+       "kind": "add",
+       "old": null,
+       "new": 1,
+       "text": "import { randomBytes, createHash } from 'node:crypto';"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 2,
+       "text": ""
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 3,
+       "text": "export interface PkcePair { verifier: string; challenge: string }"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 4,
+       "text": ""
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 5,
+       "text": "const b64url = (b: Buffer) =>"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 6,
+       "text": "  b.toString('base64').replace(/\\+/g, '-').replace(/\\//g, '_').replace(/=+$/, '');"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 7,
+       "text": ""
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 8,
+       "text": "/** Generate an RFC 7636 verifier/challenge pair (S256). */"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 9,
+       "text": "export function createPkcePair(): PkcePair {"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 10,
+       "text": "  const verifier = b64url(randomBytes(48));"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 11,
+       "text": "  const challenge = b64url(createHash('sha256').update(verifier).digest());"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 12,
+       "text": "  return { verifier, challenge };"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 13,
+       "text": "}"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 14,
+       "text": ""
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 15,
+       "text": "export function verifyChallenge(verifier: string, challenge: string): boolean {"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 16,
+       "text": "  return b64url(createHash('sha256').update(verifier).digest()) === challenge;"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 17,
+       "text": "}"
+      }
+     ]
+    }
+   ],
+   "truncated": false,
+   "analysis": {
+    "category": "Auth core",
+    "summary": "Adds PKCE verifier/challenge helpers using S256 as per RFC 7636. Small, pure and self-contained.",
+    "kind": "code",
+    "risk": "low",
+    "risk_reason": "Security primitive; comparison is not constant-time.",
+    "key_changes": [
+     "createPkcePair()",
+     "verifyChallenge() uses ===",
+     "48 random bytes for the verifier"
+    ]
+   }
+  },
+  {
+   "path": "crates/uv-auth/src/lib.rs",
+   "old_path": null,
+   "status": "modified",
+   "additions": 6,
+   "deletions": 0,
+   "binary": false,
+   "hunks": [
+    {
+     "header": "@@ -0,0 +1,17 @@",
+     "old_start": 0,
+     "old_lines": 0,
+     "new_start": 1,
+     "new_lines": 17,
+     "lines": [
+      {
+       "kind": "add",
+       "old": null,
+       "new": 1,
+       "text": "import { randomBytes, createHash } from 'node:crypto';"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 2,
+       "text": ""
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 3,
+       "text": "export interface PkcePair { verifier: string; challenge: string }"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 4,
+       "text": ""
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 5,
+       "text": "const b64url = (b: Buffer) =>"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 6,
+       "text": "  b.toString('base64').replace(/\\+/g, '-').replace(/\\//g, '_').replace(/=+$/, '');"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 7,
+       "text": ""
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 8,
+       "text": "/** Generate an RFC 7636 verifier/challenge pair (S256). */"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 9,
+       "text": "export function createPkcePair(): PkcePair {"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 10,
+       "text": "  const verifier = b64url(randomBytes(48));"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 11,
+       "text": "  const challenge = b64url(createHash('sha256').update(verifier).digest());"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 12,
+       "text": "  return { verifier, challenge };"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 13,
+       "text": "}"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 14,
+       "text": ""
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 15,
+       "text": "export function verifyChallenge(verifier: string, challenge: string): boolean {"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 16,
+       "text": "  return b64url(createHash('sha256').update(verifier).digest()) === challenge;"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 17,
+       "text": "}"
+      }
+     ]
+    }
+   ],
+   "truncated": false,
+   "analysis": {
+    "category": "Auth core",
+    "summary": "Adds PKCE verifier/challenge helpers using S256 as per RFC 7636. Small, pure and self-contained.",
+    "kind": "code",
+    "risk": "medium",
+    "risk_reason": "Security primitive; comparison is not constant-time.",
+    "key_changes": [
+     "createPkcePair()",
+     "verifyChallenge() uses ===",
+     "48 random bytes for the verifier"
+    ]
+   }
+  },
+  {
+   "path": "crates/uv-settings/src/lib.rs",
+   "old_path": null,
+   "status": "modified",
+   "additions": 7,
+   "deletions": 1,
+   "binary": false,
+   "hunks": [
+    {
+     "header": "@@ -0,0 +1,17 @@",
+     "old_start": 0,
+     "old_lines": 0,
+     "new_start": 1,
+     "new_lines": 17,
+     "lines": [
+      {
+       "kind": "add",
+       "old": null,
+       "new": 1,
+       "text": "import { randomBytes, createHash } from 'node:crypto';"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 2,
+       "text": ""
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 3,
+       "text": "export interface PkcePair { verifier: string; challenge: string }"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 4,
+       "text": ""
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 5,
+       "text": "const b64url = (b: Buffer) =>"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 6,
+       "text": "  b.toString('base64').replace(/\\+/g, '-').replace(/\\//g, '_').replace(/=+$/, '');"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 7,
+       "text": ""
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 8,
+       "text": "/** Generate an RFC 7636 verifier/challenge pair (S256). */"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 9,
+       "text": "export function createPkcePair(): PkcePair {"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 10,
+       "text": "  const verifier = b64url(randomBytes(48));"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 11,
+       "text": "  const challenge = b64url(createHash('sha256').update(verifier).digest());"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 12,
+       "text": "  return { verifier, challenge };"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 13,
+       "text": "}"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 14,
+       "text": ""
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 15,
+       "text": "export function verifyChallenge(verifier: string, challenge: string): boolean {"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 16,
+       "text": "  return b64url(createHash('sha256').update(verifier).digest()) === challenge;"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 17,
+       "text": "}"
+      }
+     ]
+    }
+   ],
+   "truncated": false,
+   "analysis": {
+    "category": "Auth core",
+    "summary": "Adds PKCE verifier/challenge helpers using S256 as per RFC 7636. Small, pure and self-contained.",
+    "kind": "code",
+    "risk": "low",
+    "risk_reason": "Security primitive; comparison is not constant-time.",
+    "key_changes": [
+     "createPkcePair()",
+     "verifyChallenge() uses ===",
+     "48 random bytes for the verifier"
+    ]
+   }
+  },
+  {
+   "path": "crates/uv-python/src/lib.rs",
+   "old_path": null,
+   "status": "modified",
+   "additions": 8,
+   "deletions": 2,
+   "binary": false,
+   "hunks": [
+    {
+     "header": "@@ -0,0 +1,17 @@",
+     "old_start": 0,
+     "old_lines": 0,
+     "new_start": 1,
+     "new_lines": 17,
+     "lines": [
+      {
+       "kind": "add",
+       "old": null,
+       "new": 1,
+       "text": "import { randomBytes, createHash } from 'node:crypto';"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 2,
+       "text": ""
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 3,
+       "text": "export interface PkcePair { verifier: string; challenge: string }"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 4,
+       "text": ""
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 5,
+       "text": "const b64url = (b: Buffer) =>"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 6,
+       "text": "  b.toString('base64').replace(/\\+/g, '-').replace(/\\//g, '_').replace(/=+$/, '');"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 7,
+       "text": ""
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 8,
+       "text": "/** Generate an RFC 7636 verifier/challenge pair (S256). */"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 9,
+       "text": "export function createPkcePair(): PkcePair {"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 10,
+       "text": "  const verifier = b64url(randomBytes(48));"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 11,
+       "text": "  const challenge = b64url(createHash('sha256').update(verifier).digest());"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 12,
+       "text": "  return { verifier, challenge };"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 13,
+       "text": "}"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 14,
+       "text": ""
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 15,
+       "text": "export function verifyChallenge(verifier: string, challenge: string): boolean {"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 16,
+       "text": "  return b64url(createHash('sha256').update(verifier).digest()) === challenge;"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 17,
+       "text": "}"
+      }
+     ]
+    }
+   ],
+   "truncated": false,
+   "analysis": {
+    "category": "Auth core",
+    "summary": "Adds PKCE verifier/challenge helpers using S256 as per RFC 7636. Small, pure and self-contained.",
+    "kind": "code",
+    "risk": "high",
+    "risk_reason": "Security primitive; comparison is not constant-time.",
+    "key_changes": [
+     "createPkcePair()",
+     "verifyChallenge() uses ===",
+     "48 random bytes for the verifier"
+    ]
+   }
+  },
+  {
+   "path": "crates/uv-platform/src/lib.rs",
+   "old_path": null,
+   "status": "modified",
+   "additions": 9,
+   "deletions": 3,
+   "binary": false,
+   "hunks": [
+    {
+     "header": "@@ -0,0 +1,17 @@",
+     "old_start": 0,
+     "old_lines": 0,
+     "new_start": 1,
+     "new_lines": 17,
+     "lines": [
+      {
+       "kind": "add",
+       "old": null,
+       "new": 1,
+       "text": "import { randomBytes, createHash } from 'node:crypto';"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 2,
+       "text": ""
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 3,
+       "text": "export interface PkcePair { verifier: string; challenge: string }"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 4,
+       "text": ""
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 5,
+       "text": "const b64url = (b: Buffer) =>"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 6,
+       "text": "  b.toString('base64').replace(/\\+/g, '-').replace(/\\//g, '_').replace(/=+$/, '');"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 7,
+       "text": ""
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 8,
+       "text": "/** Generate an RFC 7636 verifier/challenge pair (S256). */"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 9,
+       "text": "export function createPkcePair(): PkcePair {"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 10,
+       "text": "  const verifier = b64url(randomBytes(48));"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 11,
+       "text": "  const challenge = b64url(createHash('sha256').update(verifier).digest());"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 12,
+       "text": "  return { verifier, challenge };"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 13,
+       "text": "}"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 14,
+       "text": ""
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 15,
+       "text": "export function verifyChallenge(verifier: string, challenge: string): boolean {"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 16,
+       "text": "  return b64url(createHash('sha256').update(verifier).digest()) === challenge;"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 17,
+       "text": "}"
+      }
+     ]
+    }
+   ],
+   "truncated": false,
+   "analysis": {
+    "category": "Auth core",
+    "summary": "Adds PKCE verifier/challenge helpers using S256 as per RFC 7636. Small, pure and self-contained.",
+    "kind": "code",
+    "risk": "low",
+    "risk_reason": "Security primitive; comparison is not constant-time.",
+    "key_changes": [
+     "createPkcePair()",
+     "verifyChallenge() uses ===",
+     "48 random bytes for the verifier"
+    ]
+   }
+  },
+  {
+   "path": "crates/uv-normalize/src/lib.rs",
+   "old_path": null,
+   "status": "modified",
+   "additions": 10,
+   "deletions": 0,
+   "binary": false,
+   "hunks": [
+    {
+     "header": "@@ -0,0 +1,17 @@",
+     "old_start": 0,
+     "old_lines": 0,
+     "new_start": 1,
+     "new_lines": 17,
+     "lines": [
+      {
+       "kind": "add",
+       "old": null,
+       "new": 1,
+       "text": "import { randomBytes, createHash } from 'node:crypto';"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 2,
+       "text": ""
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 3,
+       "text": "export interface PkcePair { verifier: string; challenge: string }"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 4,
+       "text": ""
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 5,
+       "text": "const b64url = (b: Buffer) =>"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 6,
+       "text": "  b.toString('base64').replace(/\\+/g, '-').replace(/\\//g, '_').replace(/=+$/, '');"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 7,
+       "text": ""
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 8,
+       "text": "/** Generate an RFC 7636 verifier/challenge pair (S256). */"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 9,
+       "text": "export function createPkcePair(): PkcePair {"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 10,
+       "text": "  const verifier = b64url(randomBytes(48));"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 11,
+       "text": "  const challenge = b64url(createHash('sha256').update(verifier).digest());"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 12,
+       "text": "  return { verifier, challenge };"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 13,
+       "text": "}"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 14,
+       "text": ""
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 15,
+       "text": "export function verifyChallenge(verifier: string, challenge: string): boolean {"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 16,
+       "text": "  return b64url(createHash('sha256').update(verifier).digest()) === challenge;"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 17,
+       "text": "}"
+      }
+     ]
+    }
+   ],
+   "truncated": false,
+   "analysis": {
+    "category": "Auth core",
+    "summary": "Adds PKCE verifier/challenge helpers using S256 as per RFC 7636. Small, pure and self-contained.",
+    "kind": "code",
+    "risk": "low",
+    "risk_reason": "Security primitive; comparison is not constant-time.",
+    "key_changes": [
+     "createPkcePair()",
+     "verifyChallenge() uses ===",
+     "48 random bytes for the verifier"
+    ]
+   }
+  },
+  {
+   "path": "crates/uv-requirements/src/lib.rs",
+   "old_path": null,
+   "status": "modified",
+   "additions": 11,
+   "deletions": 1,
+   "binary": false,
+   "hunks": [
+    {
+     "header": "@@ -0,0 +1,17 @@",
+     "old_start": 0,
+     "old_lines": 0,
+     "new_start": 1,
+     "new_lines": 17,
+     "lines": [
+      {
+       "kind": "add",
+       "old": null,
+       "new": 1,
+       "text": "import { randomBytes, createHash } from 'node:crypto';"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 2,
+       "text": ""
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 3,
+       "text": "export interface PkcePair { verifier: string; challenge: string }"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 4,
+       "text": ""
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 5,
+       "text": "const b64url = (b: Buffer) =>"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 6,
+       "text": "  b.toString('base64').replace(/\\+/g, '-').replace(/\\//g, '_').replace(/=+$/, '');"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 7,
+       "text": ""
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 8,
+       "text": "/** Generate an RFC 7636 verifier/challenge pair (S256). */"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 9,
+       "text": "export function createPkcePair(): PkcePair {"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 10,
+       "text": "  const verifier = b64url(randomBytes(48));"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 11,
+       "text": "  const challenge = b64url(createHash('sha256').update(verifier).digest());"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 12,
+       "text": "  return { verifier, challenge };"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 13,
+       "text": "}"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 14,
+       "text": ""
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 15,
+       "text": "export function verifyChallenge(verifier: string, challenge: string): boolean {"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 16,
+       "text": "  return b64url(createHash('sha256').update(verifier).digest()) === challenge;"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 17,
+       "text": "}"
+      }
+     ]
+    }
+   ],
+   "truncated": false,
+   "analysis": {
+    "category": "Auth core",
+    "summary": "Adds PKCE verifier/challenge helpers using S256 as per RFC 7636. Small, pure and self-contained.",
+    "kind": "code",
+    "risk": "medium",
+    "risk_reason": "Security primitive; comparison is not constant-time.",
+    "key_changes": [
+     "createPkcePair()",
+     "verifyChallenge() uses ===",
+     "48 random bytes for the verifier"
+    ]
+   }
+  },
+  {
+   "path": "crates/uv-scripts/src/lib.rs",
+   "old_path": null,
+   "status": "modified",
+   "additions": 3,
+   "deletions": 2,
+   "binary": false,
+   "hunks": [
+    {
+     "header": "@@ -0,0 +1,17 @@",
+     "old_start": 0,
+     "old_lines": 0,
+     "new_start": 1,
+     "new_lines": 17,
+     "lines": [
+      {
+       "kind": "add",
+       "old": null,
+       "new": 1,
+       "text": "import { randomBytes, createHash } from 'node:crypto';"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 2,
+       "text": ""
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 3,
+       "text": "export interface PkcePair { verifier: string; challenge: string }"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 4,
+       "text": ""
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 5,
+       "text": "const b64url = (b: Buffer) =>"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 6,
+       "text": "  b.toString('base64').replace(/\\+/g, '-').replace(/\\//g, '_').replace(/=+$/, '');"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 7,
+       "text": ""
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 8,
+       "text": "/** Generate an RFC 7636 verifier/challenge pair (S256). */"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 9,
+       "text": "export function createPkcePair(): PkcePair {"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 10,
+       "text": "  const verifier = b64url(randomBytes(48));"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 11,
+       "text": "  const challenge = b64url(createHash('sha256').update(verifier).digest());"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 12,
+       "text": "  return { verifier, challenge };"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 13,
+       "text": "}"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 14,
+       "text": ""
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 15,
+       "text": "export function verifyChallenge(verifier: string, challenge: string): boolean {"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 16,
+       "text": "  return b64url(createHash('sha256').update(verifier).digest()) === challenge;"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 17,
+       "text": "}"
+      }
+     ]
+    }
+   ],
+   "truncated": false,
+   "analysis": {
+    "category": "Auth core",
+    "summary": "Adds PKCE verifier/challenge helpers using S256 as per RFC 7636. Small, pure and self-contained.",
+    "kind": "code",
+    "risk": "low",
+    "risk_reason": "Security primitive; comparison is not constant-time.",
+    "key_changes": [
+     "createPkcePair()",
+     "verifyChallenge() uses ===",
+     "48 random bytes for the verifier"
+    ]
+   }
+  },
+  {
+   "path": "crates/uv-state/src/lib.rs",
+   "old_path": null,
+   "status": "modified",
+   "additions": 4,
+   "deletions": 3,
+   "binary": false,
+   "hunks": [
+    {
+     "header": "@@ -0,0 +1,17 @@",
+     "old_start": 0,
+     "old_lines": 0,
+     "new_start": 1,
+     "new_lines": 17,
+     "lines": [
+      {
+       "kind": "add",
+       "old": null,
+       "new": 1,
+       "text": "import { randomBytes, createHash } from 'node:crypto';"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 2,
+       "text": ""
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 3,
+       "text": "export interface PkcePair { verifier: string; challenge: string }"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 4,
+       "text": ""
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 5,
+       "text": "const b64url = (b: Buffer) =>"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 6,
+       "text": "  b.toString('base64').replace(/\\+/g, '-').replace(/\\//g, '_').replace(/=+$/, '');"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 7,
+       "text": ""
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 8,
+       "text": "/** Generate an RFC 7636 verifier/challenge pair (S256). */"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 9,
+       "text": "export function createPkcePair(): PkcePair {"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 10,
+       "text": "  const verifier = b64url(randomBytes(48));"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 11,
+       "text": "  const challenge = b64url(createHash('sha256').update(verifier).digest());"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 12,
+       "text": "  return { verifier, challenge };"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 13,
+       "text": "}"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 14,
+       "text": ""
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 15,
+       "text": "export function verifyChallenge(verifier: string, challenge: string): boolean {"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 16,
+       "text": "  return b64url(createHash('sha256').update(verifier).digest()) === challenge;"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 17,
+       "text": "}"
+      }
+     ]
+    }
+   ],
+   "truncated": false,
+   "analysis": {
+    "category": "Auth core",
+    "summary": "Adds PKCE verifier/challenge helpers using S256 as per RFC 7636. Small, pure and self-contained.",
+    "kind": "code",
+    "risk": "high",
+    "risk_reason": "Security primitive; comparison is not constant-time.",
+    "key_changes": [
+     "createPkcePair()",
+     "verifyChallenge() uses ===",
+     "48 random bytes for the verifier"
+    ]
+   }
+  },
+  {
+   "path": "crates/uv-tool/src/lib.rs",
+   "old_path": null,
+   "status": "modified",
+   "additions": 5,
+   "deletions": 0,
+   "binary": false,
+   "hunks": [
+    {
+     "header": "@@ -0,0 +1,17 @@",
+     "old_start": 0,
+     "old_lines": 0,
+     "new_start": 1,
+     "new_lines": 17,
+     "lines": [
+      {
+       "kind": "add",
+       "old": null,
+       "new": 1,
+       "text": "import { randomBytes, createHash } from 'node:crypto';"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 2,
+       "text": ""
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 3,
+       "text": "export interface PkcePair { verifier: string; challenge: string }"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 4,
+       "text": ""
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 5,
+       "text": "const b64url = (b: Buffer) =>"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 6,
+       "text": "  b.toString('base64').replace(/\\+/g, '-').replace(/\\//g, '_').replace(/=+$/, '');"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 7,
+       "text": ""
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 8,
+       "text": "/** Generate an RFC 7636 verifier/challenge pair (S256). */"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 9,
+       "text": "export function createPkcePair(): PkcePair {"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 10,
+       "text": "  const verifier = b64url(randomBytes(48));"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 11,
+       "text": "  const challenge = b64url(createHash('sha256').update(verifier).digest());"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 12,
+       "text": "  return { verifier, challenge };"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 13,
+       "text": "}"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 14,
+       "text": ""
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 15,
+       "text": "export function verifyChallenge(verifier: string, challenge: string): boolean {"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 16,
+       "text": "  return b64url(createHash('sha256').update(verifier).digest()) === challenge;"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 17,
+       "text": "}"
+      }
+     ]
+    }
+   ],
+   "truncated": false,
+   "analysis": {
+    "category": "Auth core",
+    "summary": "Adds PKCE verifier/challenge helpers using S256 as per RFC 7636. Small, pure and self-contained.",
+    "kind": "code",
+    "risk": "low",
+    "risk_reason": "Security primitive; comparison is not constant-time.",
+    "key_changes": [
+     "createPkcePair()",
+     "verifyChallenge() uses ===",
+     "48 random bytes for the verifier"
+    ]
+   }
+  },
+  {
+   "path": "crates/uv-trampoline/src/lib.rs",
+   "old_path": null,
+   "status": "modified",
+   "additions": 6,
+   "deletions": 1,
+   "binary": false,
+   "hunks": [
+    {
+     "header": "@@ -0,0 +1,17 @@",
+     "old_start": 0,
+     "old_lines": 0,
+     "new_start": 1,
+     "new_lines": 17,
+     "lines": [
+      {
+       "kind": "add",
+       "old": null,
+       "new": 1,
+       "text": "import { randomBytes, createHash } from 'node:crypto';"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 2,
+       "text": ""
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 3,
+       "text": "export interface PkcePair { verifier: string; challenge: string }"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 4,
+       "text": ""
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 5,
+       "text": "const b64url = (b: Buffer) =>"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 6,
+       "text": "  b.toString('base64').replace(/\\+/g, '-').replace(/\\//g, '_').replace(/=+$/, '');"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 7,
+       "text": ""
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 8,
+       "text": "/** Generate an RFC 7636 verifier/challenge pair (S256). */"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 9,
+       "text": "export function createPkcePair(): PkcePair {"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 10,
+       "text": "  const verifier = b64url(randomBytes(48));"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 11,
+       "text": "  const challenge = b64url(createHash('sha256').update(verifier).digest());"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 12,
+       "text": "  return { verifier, challenge };"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 13,
+       "text": "}"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 14,
+       "text": ""
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 15,
+       "text": "export function verifyChallenge(verifier: string, challenge: string): boolean {"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 16,
+       "text": "  return b64url(createHash('sha256').update(verifier).digest()) === challenge;"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 17,
+       "text": "}"
+      }
+     ]
+    }
+   ],
+   "truncated": false,
+   "analysis": {
+    "category": "Auth core",
+    "summary": "Adds PKCE verifier/challenge helpers using S256 as per RFC 7636. Small, pure and self-contained.",
+    "kind": "code",
+    "risk": "low",
+    "risk_reason": "Security primitive; comparison is not constant-time.",
+    "key_changes": [
+     "createPkcePair()",
+     "verifyChallenge() uses ===",
+     "48 random bytes for the verifier"
+    ]
+   }
+  },
+  {
+   "path": "crates/uv-virtualenv/src/lib.rs",
+   "old_path": null,
+   "status": "modified",
+   "additions": 7,
+   "deletions": 2,
+   "binary": false,
+   "hunks": [
+    {
+     "header": "@@ -0,0 +1,17 @@",
+     "old_start": 0,
+     "old_lines": 0,
+     "new_start": 1,
+     "new_lines": 17,
+     "lines": [
+      {
+       "kind": "add",
+       "old": null,
+       "new": 1,
+       "text": "import { randomBytes, createHash } from 'node:crypto';"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 2,
+       "text": ""
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 3,
+       "text": "export interface PkcePair { verifier: string; challenge: string }"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 4,
+       "text": ""
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 5,
+       "text": "const b64url = (b: Buffer) =>"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 6,
+       "text": "  b.toString('base64').replace(/\\+/g, '-').replace(/\\//g, '_').replace(/=+$/, '');"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 7,
+       "text": ""
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 8,
+       "text": "/** Generate an RFC 7636 verifier/challenge pair (S256). */"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 9,
+       "text": "export function createPkcePair(): PkcePair {"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 10,
+       "text": "  const verifier = b64url(randomBytes(48));"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 11,
+       "text": "  const challenge = b64url(createHash('sha256').update(verifier).digest());"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 12,
+       "text": "  return { verifier, challenge };"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 13,
+       "text": "}"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 14,
+       "text": ""
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 15,
+       "text": "export function verifyChallenge(verifier: string, challenge: string): boolean {"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 16,
+       "text": "  return b64url(createHash('sha256').update(verifier).digest()) === challenge;"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 17,
+       "text": "}"
+      }
+     ]
+    }
+   ],
+   "truncated": false,
+   "analysis": {
+    "category": "Auth core",
+    "summary": "Adds PKCE verifier/challenge helpers using S256 as per RFC 7636. Small, pure and self-contained.",
+    "kind": "code",
+    "risk": "medium",
+    "risk_reason": "Security primitive; comparison is not constant-time.",
+    "key_changes": [
+     "createPkcePair()",
+     "verifyChallenge() uses ===",
+     "48 random bytes for the verifier"
+    ]
+   }
+  },
+  {
+   "path": "crates/uv-warnings/src/lib.rs",
+   "old_path": null,
+   "status": "modified",
+   "additions": 8,
+   "deletions": 3,
+   "binary": false,
+   "hunks": [
+    {
+     "header": "@@ -0,0 +1,17 @@",
+     "old_start": 0,
+     "old_lines": 0,
+     "new_start": 1,
+     "new_lines": 17,
+     "lines": [
+      {
+       "kind": "add",
+       "old": null,
+       "new": 1,
+       "text": "import { randomBytes, createHash } from 'node:crypto';"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 2,
+       "text": ""
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 3,
+       "text": "export interface PkcePair { verifier: string; challenge: string }"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 4,
+       "text": ""
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 5,
+       "text": "const b64url = (b: Buffer) =>"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 6,
+       "text": "  b.toString('base64').replace(/\\+/g, '-').replace(/\\//g, '_').replace(/=+$/, '');"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 7,
+       "text": ""
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 8,
+       "text": "/** Generate an RFC 7636 verifier/challenge pair (S256). */"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 9,
+       "text": "export function createPkcePair(): PkcePair {"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 10,
+       "text": "  const verifier = b64url(randomBytes(48));"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 11,
+       "text": "  const challenge = b64url(createHash('sha256').update(verifier).digest());"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 12,
+       "text": "  return { verifier, challenge };"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 13,
+       "text": "}"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 14,
+       "text": ""
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 15,
+       "text": "export function verifyChallenge(verifier: string, challenge: string): boolean {"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 16,
+       "text": "  return b64url(createHash('sha256').update(verifier).digest()) === challenge;"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 17,
+       "text": "}"
+      }
+     ]
+    }
+   ],
+   "truncated": false,
+   "analysis": {
+    "category": "Auth core",
+    "summary": "Adds PKCE verifier/challenge helpers using S256 as per RFC 7636. Small, pure and self-contained.",
+    "kind": "code",
+    "risk": "low",
+    "risk_reason": "Security primitive; comparison is not constant-time.",
+    "key_changes": [
+     "createPkcePair()",
+     "verifyChallenge() uses ===",
+     "48 random bytes for the verifier"
+    ]
+   }
+  },
+  {
+   "path": "crates/uv-workspace/src/lib.rs",
+   "old_path": null,
+   "status": "modified",
+   "additions": 9,
+   "deletions": 0,
+   "binary": false,
+   "hunks": [
+    {
+     "header": "@@ -0,0 +1,17 @@",
+     "old_start": 0,
+     "old_lines": 0,
+     "new_start": 1,
+     "new_lines": 17,
+     "lines": [
+      {
+       "kind": "add",
+       "old": null,
+       "new": 1,
+       "text": "import { randomBytes, createHash } from 'node:crypto';"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 2,
+       "text": ""
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 3,
+       "text": "export interface PkcePair { verifier: string; challenge: string }"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 4,
+       "text": ""
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 5,
+       "text": "const b64url = (b: Buffer) =>"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 6,
+       "text": "  b.toString('base64').replace(/\\+/g, '-').replace(/\\//g, '_').replace(/=+$/, '');"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 7,
+       "text": ""
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 8,
+       "text": "/** Generate an RFC 7636 verifier/challenge pair (S256). */"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 9,
+       "text": "export function createPkcePair(): PkcePair {"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 10,
+       "text": "  const verifier = b64url(randomBytes(48));"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 11,
+       "text": "  const challenge = b64url(createHash('sha256').update(verifier).digest());"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 12,
+       "text": "  return { verifier, challenge };"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 13,
+       "text": "}"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 14,
+       "text": ""
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 15,
+       "text": "export function verifyChallenge(verifier: string, challenge: string): boolean {"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 16,
+       "text": "  return b64url(createHash('sha256').update(verifier).digest()) === challenge;"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 17,
+       "text": "}"
+      }
+     ]
+    }
+   ],
+   "truncated": false,
+   "analysis": {
+    "category": "Auth core",
+    "summary": "Adds PKCE verifier/challenge helpers using S256 as per RFC 7636. Small, pure and self-contained.",
+    "kind": "code",
+    "risk": "high",
+    "risk_reason": "Security primitive; comparison is not constant-time.",
+    "key_changes": [
+     "createPkcePair()",
+     "verifyChallenge() uses ===",
+     "48 random bytes for the verifier"
+    ]
+   }
+  },
+  {
+   "path": "crates/uv-version-ranges/src/lib.rs",
+   "old_path": null,
+   "status": "modified",
+   "additions": 10,
+   "deletions": 1,
+   "binary": false,
+   "hunks": [
+    {
+     "header": "@@ -0,0 +1,17 @@",
+     "old_start": 0,
+     "old_lines": 0,
+     "new_start": 1,
+     "new_lines": 17,
+     "lines": [
+      {
+       "kind": "add",
+       "old": null,
+       "new": 1,
+       "text": "import { randomBytes, createHash } from 'node:crypto';"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 2,
+       "text": ""
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 3,
+       "text": "export interface PkcePair { verifier: string; challenge: string }"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 4,
+       "text": ""
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 5,
+       "text": "const b64url = (b: Buffer) =>"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 6,
+       "text": "  b.toString('base64').replace(/\\+/g, '-').replace(/\\//g, '_').replace(/=+$/, '');"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 7,
+       "text": ""
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 8,
+       "text": "/** Generate an RFC 7636 verifier/challenge pair (S256). */"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 9,
+       "text": "export function createPkcePair(): PkcePair {"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 10,
+       "text": "  const verifier = b64url(randomBytes(48));"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 11,
+       "text": "  const challenge = b64url(createHash('sha256').update(verifier).digest());"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 12,
+       "text": "  return { verifier, challenge };"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 13,
+       "text": "}"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 14,
+       "text": ""
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 15,
+       "text": "export function verifyChallenge(verifier: string, challenge: string): boolean {"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 16,
+       "text": "  return b64url(createHash('sha256').update(verifier).digest()) === challenge;"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 17,
+       "text": "}"
+      }
+     ]
+    }
+   ],
+   "truncated": false,
+   "analysis": {
+    "category": "Auth core",
+    "summary": "Adds PKCE verifier/challenge helpers using S256 as per RFC 7636. Small, pure and self-contained.",
+    "kind": "code",
+    "risk": "low",
+    "risk_reason": "Security primitive; comparison is not constant-time.",
+    "key_changes": [
+     "createPkcePair()",
+     "verifyChallenge() uses ===",
+     "48 random bytes for the verifier"
+    ]
+   }
+  },
+  {
+   "path": "crates/uv-shell/src/lib.rs",
+   "old_path": null,
+   "status": "modified",
+   "additions": 11,
+   "deletions": 2,
+   "binary": false,
+   "hunks": [
+    {
+     "header": "@@ -0,0 +1,17 @@",
+     "old_start": 0,
+     "old_lines": 0,
+     "new_start": 1,
+     "new_lines": 17,
+     "lines": [
+      {
+       "kind": "add",
+       "old": null,
+       "new": 1,
+       "text": "import { randomBytes, createHash } from 'node:crypto';"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 2,
+       "text": ""
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 3,
+       "text": "export interface PkcePair { verifier: string; challenge: string }"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 4,
+       "text": ""
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 5,
+       "text": "const b64url = (b: Buffer) =>"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 6,
+       "text": "  b.toString('base64').replace(/\\+/g, '-').replace(/\\//g, '_').replace(/=+$/, '');"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 7,
+       "text": ""
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 8,
+       "text": "/** Generate an RFC 7636 verifier/challenge pair (S256). */"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 9,
+       "text": "export function createPkcePair(): PkcePair {"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 10,
+       "text": "  const verifier = b64url(randomBytes(48));"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 11,
+       "text": "  const challenge = b64url(createHash('sha256').update(verifier).digest());"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 12,
+       "text": "  return { verifier, challenge };"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 13,
+       "text": "}"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 14,
+       "text": ""
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 15,
+       "text": "export function verifyChallenge(verifier: string, challenge: string): boolean {"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 16,
+       "text": "  return b64url(createHash('sha256').update(verifier).digest()) === challenge;"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 17,
+       "text": "}"
+      }
+     ]
+    }
+   ],
+   "truncated": false,
+   "analysis": {
+    "category": "Auth core",
+    "summary": "Adds PKCE verifier/challenge helpers using S256 as per RFC 7636. Small, pure and self-contained.",
+    "kind": "code",
+    "risk": "low",
+    "risk_reason": "Security primitive; comparison is not constant-time.",
+    "key_changes": [
+     "createPkcePair()",
+     "verifyChallenge() uses ===",
+     "48 random bytes for the verifier"
+    ]
+   }
+  },
+  {
+   "path": "crates/uv-static/src/lib.rs",
+   "old_path": null,
+   "status": "modified",
+   "additions": 3,
+   "deletions": 3,
+   "binary": false,
+   "hunks": [
+    {
+     "header": "@@ -0,0 +1,17 @@",
+     "old_start": 0,
+     "old_lines": 0,
+     "new_start": 1,
+     "new_lines": 17,
+     "lines": [
+      {
+       "kind": "add",
+       "old": null,
+       "new": 1,
+       "text": "import { randomBytes, createHash } from 'node:crypto';"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 2,
+       "text": ""
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 3,
+       "text": "export interface PkcePair { verifier: string; challenge: string }"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 4,
+       "text": ""
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 5,
+       "text": "const b64url = (b: Buffer) =>"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 6,
+       "text": "  b.toString('base64').replace(/\\+/g, '-').replace(/\\//g, '_').replace(/=+$/, '');"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 7,
+       "text": ""
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 8,
+       "text": "/** Generate an RFC 7636 verifier/challenge pair (S256). */"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 9,
+       "text": "export function createPkcePair(): PkcePair {"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 10,
+       "text": "  const verifier = b64url(randomBytes(48));"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 11,
+       "text": "  const challenge = b64url(createHash('sha256').update(verifier).digest());"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 12,
+       "text": "  return { verifier, challenge };"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 13,
+       "text": "}"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 14,
+       "text": ""
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 15,
+       "text": "export function verifyChallenge(verifier: string, challenge: string): boolean {"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 16,
+       "text": "  return b64url(createHash('sha256').update(verifier).digest()) === challenge;"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 17,
+       "text": "}"
+      }
+     ]
+    }
+   ],
+   "truncated": false,
+   "analysis": {
+    "category": "Auth core",
+    "summary": "Adds PKCE verifier/challenge helpers using S256 as per RFC 7636. Small, pure and self-contained.",
+    "kind": "code",
+    "risk": "medium",
+    "risk_reason": "Security primitive; comparison is not constant-time.",
+    "key_changes": [
+     "createPkcePair()",
+     "verifyChallenge() uses ===",
+     "48 random bytes for the verifier"
+    ]
+   }
+  },
+  {
+   "path": "crates/uv-small-str/src/lib.rs",
+   "old_path": null,
+   "status": "modified",
+   "additions": 4,
+   "deletions": 0,
+   "binary": false,
+   "hunks": [
+    {
+     "header": "@@ -0,0 +1,17 @@",
+     "old_start": 0,
+     "old_lines": 0,
+     "new_start": 1,
+     "new_lines": 17,
+     "lines": [
+      {
+       "kind": "add",
+       "old": null,
+       "new": 1,
+       "text": "import { randomBytes, createHash } from 'node:crypto';"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 2,
+       "text": ""
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 3,
+       "text": "export interface PkcePair { verifier: string; challenge: string }"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 4,
+       "text": ""
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 5,
+       "text": "const b64url = (b: Buffer) =>"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 6,
+       "text": "  b.toString('base64').replace(/\\+/g, '-').replace(/\\//g, '_').replace(/=+$/, '');"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 7,
+       "text": ""
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 8,
+       "text": "/** Generate an RFC 7636 verifier/challenge pair (S256). */"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 9,
+       "text": "export function createPkcePair(): PkcePair {"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 10,
+       "text": "  const verifier = b64url(randomBytes(48));"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 11,
+       "text": "  const challenge = b64url(createHash('sha256').update(verifier).digest());"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 12,
+       "text": "  return { verifier, challenge };"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 13,
+       "text": "}"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 14,
+       "text": ""
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 15,
+       "text": "export function verifyChallenge(verifier: string, challenge: string): boolean {"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 16,
+       "text": "  return b64url(createHash('sha256').update(verifier).digest()) === challenge;"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 17,
+       "text": "}"
+      }
+     ]
+    }
+   ],
+   "truncated": false,
+   "analysis": {
+    "category": "Auth core",
+    "summary": "Adds PKCE verifier/challenge helpers using S256 as per RFC 7636. Small, pure and self-contained.",
+    "kind": "code",
+    "risk": "low",
+    "risk_reason": "Security primitive; comparison is not constant-time.",
+    "key_changes": [
+     "createPkcePair()",
+     "verifyChallenge() uses ===",
+     "48 random bytes for the verifier"
+    ]
+   }
+  },
+  {
+   "path": "crates/uv-redacted/src/lib.rs",
+   "old_path": null,
+   "status": "modified",
+   "additions": 5,
+   "deletions": 1,
+   "binary": false,
+   "hunks": [
+    {
+     "header": "@@ -0,0 +1,17 @@",
+     "old_start": 0,
+     "old_lines": 0,
+     "new_start": 1,
+     "new_lines": 17,
+     "lines": [
+      {
+       "kind": "add",
+       "old": null,
+       "new": 1,
+       "text": "import { randomBytes, createHash } from 'node:crypto';"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 2,
+       "text": ""
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 3,
+       "text": "export interface PkcePair { verifier: string; challenge: string }"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 4,
+       "text": ""
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 5,
+       "text": "const b64url = (b: Buffer) =>"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 6,
+       "text": "  b.toString('base64').replace(/\\+/g, '-').replace(/\\//g, '_').replace(/=+$/, '');"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 7,
+       "text": ""
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 8,
+       "text": "/** Generate an RFC 7636 verifier/challenge pair (S256). */"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 9,
+       "text": "export function createPkcePair(): PkcePair {"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 10,
+       "text": "  const verifier = b64url(randomBytes(48));"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 11,
+       "text": "  const challenge = b64url(createHash('sha256').update(verifier).digest());"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 12,
+       "text": "  return { verifier, challenge };"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 13,
+       "text": "}"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 14,
+       "text": ""
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 15,
+       "text": "export function verifyChallenge(verifier: string, challenge: string): boolean {"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 16,
+       "text": "  return b64url(createHash('sha256').update(verifier).digest()) === challenge;"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 17,
+       "text": "}"
+      }
+     ]
+    }
+   ],
+   "truncated": false,
+   "analysis": {
+    "category": "Auth core",
+    "summary": "Adds PKCE verifier/challenge helpers using S256 as per RFC 7636. Small, pure and self-contained.",
+    "kind": "code",
+    "risk": "high",
+    "risk_reason": "Security primitive; comparison is not constant-time.",
+    "key_changes": [
+     "createPkcePair()",
+     "verifyChallenge() uses ===",
+     "48 random bytes for the verifier"
+    ]
+   }
+  },
+  {
+   "path": "crates/uv-once-map/src/lib.rs",
+   "old_path": null,
+   "status": "modified",
+   "additions": 6,
+   "deletions": 2,
+   "binary": false,
+   "hunks": [
+    {
+     "header": "@@ -0,0 +1,17 @@",
+     "old_start": 0,
+     "old_lines": 0,
+     "new_start": 1,
+     "new_lines": 17,
+     "lines": [
+      {
+       "kind": "add",
+       "old": null,
+       "new": 1,
+       "text": "import { randomBytes, createHash } from 'node:crypto';"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 2,
+       "text": ""
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 3,
+       "text": "export interface PkcePair { verifier: string; challenge: string }"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 4,
+       "text": ""
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 5,
+       "text": "const b64url = (b: Buffer) =>"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 6,
+       "text": "  b.toString('base64').replace(/\\+/g, '-').replace(/\\//g, '_').replace(/=+$/, '');"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 7,
+       "text": ""
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 8,
+       "text": "/** Generate an RFC 7636 verifier/challenge pair (S256). */"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 9,
+       "text": "export function createPkcePair(): PkcePair {"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 10,
+       "text": "  const verifier = b64url(randomBytes(48));"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 11,
+       "text": "  const challenge = b64url(createHash('sha256').update(verifier).digest());"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 12,
+       "text": "  return { verifier, challenge };"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 13,
+       "text": "}"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 14,
+       "text": ""
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 15,
+       "text": "export function verifyChallenge(verifier: string, challenge: string): boolean {"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 16,
+       "text": "  return b64url(createHash('sha256').update(verifier).digest()) === challenge;"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 17,
+       "text": "}"
+      }
+     ]
+    }
+   ],
+   "truncated": false,
+   "analysis": {
+    "category": "Auth core",
+    "summary": "Adds PKCE verifier/challenge helpers using S256 as per RFC 7636. Small, pure and self-contained.",
+    "kind": "code",
+    "risk": "low",
+    "risk_reason": "Security primitive; comparison is not constant-time.",
+    "key_changes": [
+     "createPkcePair()",
+     "verifyChallenge() uses ===",
+     "48 random bytes for the verifier"
+    ]
+   }
+  },
+  {
+   "path": "crates/uv-options-metadata/src/lib.rs",
+   "old_path": null,
+   "status": "modified",
+   "additions": 7,
+   "deletions": 3,
+   "binary": false,
+   "hunks": [
+    {
+     "header": "@@ -0,0 +1,17 @@",
+     "old_start": 0,
+     "old_lines": 0,
+     "new_start": 1,
+     "new_lines": 17,
+     "lines": [
+      {
+       "kind": "add",
+       "old": null,
+       "new": 1,
+       "text": "import { randomBytes, createHash } from 'node:crypto';"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 2,
+       "text": ""
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 3,
+       "text": "export interface PkcePair { verifier: string; challenge: string }"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 4,
+       "text": ""
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 5,
+       "text": "const b64url = (b: Buffer) =>"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 6,
+       "text": "  b.toString('base64').replace(/\\+/g, '-').replace(/\\//g, '_').replace(/=+$/, '');"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 7,
+       "text": ""
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 8,
+       "text": "/** Generate an RFC 7636 verifier/challenge pair (S256). */"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 9,
+       "text": "export function createPkcePair(): PkcePair {"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 10,
+       "text": "  const verifier = b64url(randomBytes(48));"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 11,
+       "text": "  const challenge = b64url(createHash('sha256').update(verifier).digest());"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 12,
+       "text": "  return { verifier, challenge };"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 13,
+       "text": "}"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 14,
+       "text": ""
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 15,
+       "text": "export function verifyChallenge(verifier: string, challenge: string): boolean {"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 16,
+       "text": "  return b64url(createHash('sha256').update(verifier).digest()) === challenge;"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 17,
+       "text": "}"
+      }
+     ]
+    }
+   ],
+   "truncated": false,
+   "analysis": {
+    "category": "Auth core",
+    "summary": "Adds PKCE verifier/challenge helpers using S256 as per RFC 7636. Small, pure and self-contained.",
+    "kind": "code",
+    "risk": "low",
+    "risk_reason": "Security primitive; comparison is not constant-time.",
+    "key_changes": [
+     "createPkcePair()",
+     "verifyChallenge() uses ===",
+     "48 random bytes for the verifier"
+    ]
+   }
+  },
+  {
+   "path": "crates/uv-pubgrub/src/lib.rs",
+   "old_path": null,
+   "status": "modified",
+   "additions": 8,
+   "deletions": 0,
+   "binary": false,
+   "hunks": [
+    {
+     "header": "@@ -0,0 +1,17 @@",
+     "old_start": 0,
+     "old_lines": 0,
+     "new_start": 1,
+     "new_lines": 17,
+     "lines": [
+      {
+       "kind": "add",
+       "old": null,
+       "new": 1,
+       "text": "import { randomBytes, createHash } from 'node:crypto';"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 2,
+       "text": ""
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 3,
+       "text": "export interface PkcePair { verifier: string; challenge: string }"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 4,
+       "text": ""
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 5,
+       "text": "const b64url = (b: Buffer) =>"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 6,
+       "text": "  b.toString('base64').replace(/\\+/g, '-').replace(/\\//g, '_').replace(/=+$/, '');"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 7,
+       "text": ""
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 8,
+       "text": "/** Generate an RFC 7636 verifier/challenge pair (S256). */"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 9,
+       "text": "export function createPkcePair(): PkcePair {"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 10,
+       "text": "  const verifier = b64url(randomBytes(48));"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 11,
+       "text": "  const challenge = b64url(createHash('sha256').update(verifier).digest());"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 12,
+       "text": "  return { verifier, challenge };"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 13,
+       "text": "}"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 14,
+       "text": ""
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 15,
+       "text": "export function verifyChallenge(verifier: string, challenge: string): boolean {"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 16,
+       "text": "  return b64url(createHash('sha256').update(verifier).digest()) === challenge;"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 17,
+       "text": "}"
+      }
+     ]
+    }
+   ],
+   "truncated": false,
+   "analysis": {
+    "category": "Auth core",
+    "summary": "Adds PKCE verifier/challenge helpers using S256 as per RFC 7636. Small, pure and self-contained.",
+    "kind": "code",
+    "risk": "medium",
+    "risk_reason": "Security primitive; comparison is not constant-time.",
+    "key_changes": [
+     "createPkcePair()",
+     "verifyChallenge() uses ===",
+     "48 random bytes for the verifier"
+    ]
+   }
+  },
+  {
+   "path": "crates/uv-publish/src/lib.rs",
+   "old_path": null,
+   "status": "modified",
+   "additions": 9,
+   "deletions": 1,
+   "binary": false,
+   "hunks": [
+    {
+     "header": "@@ -0,0 +1,17 @@",
+     "old_start": 0,
+     "old_lines": 0,
+     "new_start": 1,
+     "new_lines": 17,
+     "lines": [
+      {
+       "kind": "add",
+       "old": null,
+       "new": 1,
+       "text": "import { randomBytes, createHash } from 'node:crypto';"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 2,
+       "text": ""
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 3,
+       "text": "export interface PkcePair { verifier: string; challenge: string }"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 4,
+       "text": ""
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 5,
+       "text": "const b64url = (b: Buffer) =>"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 6,
+       "text": "  b.toString('base64').replace(/\\+/g, '-').replace(/\\//g, '_').replace(/=+$/, '');"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 7,
+       "text": ""
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 8,
+       "text": "/** Generate an RFC 7636 verifier/challenge pair (S256). */"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 9,
+       "text": "export function createPkcePair(): PkcePair {"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 10,
+       "text": "  const verifier = b64url(randomBytes(48));"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 11,
+       "text": "  const challenge = b64url(createHash('sha256').update(verifier).digest());"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 12,
+       "text": "  return { verifier, challenge };"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 13,
+       "text": "}"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 14,
+       "text": ""
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 15,
+       "text": "export function verifyChallenge(verifier: string, challenge: string): boolean {"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 16,
+       "text": "  return b64url(createHash('sha256').update(verifier).digest()) === challenge;"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 17,
+       "text": "}"
+      }
+     ]
+    }
+   ],
+   "truncated": false,
+   "analysis": {
+    "category": "Auth core",
+    "summary": "Adds PKCE verifier/challenge helpers using S256 as per RFC 7636. Small, pure and self-contained.",
+    "kind": "code",
+    "risk": "low",
+    "risk_reason": "Security primitive; comparison is not constant-time.",
+    "key_changes": [
+     "createPkcePair()",
+     "verifyChallenge() uses ===",
+     "48 random bytes for the verifier"
+    ]
+   }
+  },
+  {
+   "path": "crates/uv-dispatch/src/lib.rs",
+   "old_path": null,
+   "status": "modified",
+   "additions": 10,
+   "deletions": 2,
+   "binary": false,
+   "hunks": [
+    {
+     "header": "@@ -0,0 +1,17 @@",
+     "old_start": 0,
+     "old_lines": 0,
+     "new_start": 1,
+     "new_lines": 17,
+     "lines": [
+      {
+       "kind": "add",
+       "old": null,
+       "new": 1,
+       "text": "import { randomBytes, createHash } from 'node:crypto';"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 2,
+       "text": ""
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 3,
+       "text": "export interface PkcePair { verifier: string; challenge: string }"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 4,
+       "text": ""
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 5,
+       "text": "const b64url = (b: Buffer) =>"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 6,
+       "text": "  b.toString('base64').replace(/\\+/g, '-').replace(/\\//g, '_').replace(/=+$/, '');"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 7,
+       "text": ""
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 8,
+       "text": "/** Generate an RFC 7636 verifier/challenge pair (S256). */"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 9,
+       "text": "export function createPkcePair(): PkcePair {"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 10,
+       "text": "  const verifier = b64url(randomBytes(48));"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 11,
+       "text": "  const challenge = b64url(createHash('sha256').update(verifier).digest());"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 12,
+       "text": "  return { verifier, challenge };"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 13,
+       "text": "}"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 14,
+       "text": ""
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 15,
+       "text": "export function verifyChallenge(verifier: string, challenge: string): boolean {"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 16,
+       "text": "  return b64url(createHash('sha256').update(verifier).digest()) === challenge;"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 17,
+       "text": "}"
+      }
+     ]
+    }
+   ],
+   "truncated": false,
+   "analysis": {
+    "category": "Auth core",
+    "summary": "Adds PKCE verifier/challenge helpers using S256 as per RFC 7636. Small, pure and self-contained.",
+    "kind": "code",
+    "risk": "high",
+    "risk_reason": "Security primitive; comparison is not constant-time.",
+    "key_changes": [
+     "createPkcePair()",
+     "verifyChallenge() uses ===",
+     "48 random bytes for the verifier"
+    ]
+   }
+  },
+  {
+   "path": "crates/uv-bench/src/lib.rs",
+   "old_path": null,
+   "status": "modified",
+   "additions": 11,
+   "deletions": 3,
+   "binary": false,
+   "hunks": [
+    {
+     "header": "@@ -0,0 +1,17 @@",
+     "old_start": 0,
+     "old_lines": 0,
+     "new_start": 1,
+     "new_lines": 17,
+     "lines": [
+      {
+       "kind": "add",
+       "old": null,
+       "new": 1,
+       "text": "import { randomBytes, createHash } from 'node:crypto';"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 2,
+       "text": ""
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 3,
+       "text": "export interface PkcePair { verifier: string; challenge: string }"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 4,
+       "text": ""
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 5,
+       "text": "const b64url = (b: Buffer) =>"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 6,
+       "text": "  b.toString('base64').replace(/\\+/g, '-').replace(/\\//g, '_').replace(/=+$/, '');"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 7,
+       "text": ""
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 8,
+       "text": "/** Generate an RFC 7636 verifier/challenge pair (S256). */"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 9,
+       "text": "export function createPkcePair(): PkcePair {"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 10,
+       "text": "  const verifier = b64url(randomBytes(48));"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 11,
+       "text": "  const challenge = b64url(createHash('sha256').update(verifier).digest());"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 12,
+       "text": "  return { verifier, challenge };"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 13,
+       "text": "}"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 14,
+       "text": ""
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 15,
+       "text": "export function verifyChallenge(verifier: string, challenge: string): boolean {"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 16,
+       "text": "  return b64url(createHash('sha256').update(verifier).digest()) === challenge;"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 17,
+       "text": "}"
+      }
+     ]
+    }
+   ],
+   "truncated": false,
+   "analysis": {
+    "category": "Auth core",
+    "summary": "Adds PKCE verifier/challenge helpers using S256 as per RFC 7636. Small, pure and self-contained.",
+    "kind": "code",
+    "risk": "low",
+    "risk_reason": "Security primitive; comparison is not constant-time.",
+    "key_changes": [
+     "createPkcePair()",
+     "verifyChallenge() uses ===",
+     "48 random bytes for the verifier"
+    ]
+   }
+  },
+  {
+   "path": "crates/uv-keyring/src/lib.rs",
+   "old_path": null,
+   "status": "modified",
+   "additions": 3,
+   "deletions": 0,
+   "binary": false,
+   "hunks": [
+    {
+     "header": "@@ -0,0 +1,17 @@",
+     "old_start": 0,
+     "old_lines": 0,
+     "new_start": 1,
+     "new_lines": 17,
+     "lines": [
+      {
+       "kind": "add",
+       "old": null,
+       "new": 1,
+       "text": "import { randomBytes, createHash } from 'node:crypto';"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 2,
+       "text": ""
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 3,
+       "text": "export interface PkcePair { verifier: string; challenge: string }"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 4,
+       "text": ""
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 5,
+       "text": "const b64url = (b: Buffer) =>"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 6,
+       "text": "  b.toString('base64').replace(/\\+/g, '-').replace(/\\//g, '_').replace(/=+$/, '');"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 7,
+       "text": ""
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 8,
+       "text": "/** Generate an RFC 7636 verifier/challenge pair (S256). */"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 9,
+       "text": "export function createPkcePair(): PkcePair {"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 10,
+       "text": "  const verifier = b64url(randomBytes(48));"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 11,
+       "text": "  const challenge = b64url(createHash('sha256').update(verifier).digest());"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 12,
+       "text": "  return { verifier, challenge };"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 13,
+       "text": "}"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 14,
+       "text": ""
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 15,
+       "text": "export function verifyChallenge(verifier: string, challenge: string): boolean {"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 16,
+       "text": "  return b64url(createHash('sha256').update(verifier).digest()) === challenge;"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 17,
+       "text": "}"
+      }
+     ]
+    }
+   ],
+   "truncated": false,
+   "analysis": {
+    "category": "Auth core",
+    "summary": "Adds PKCE verifier/challenge helpers using S256 as per RFC 7636. Small, pure and self-contained.",
+    "kind": "code",
+    "risk": "low",
+    "risk_reason": "Security primitive; comparison is not constant-time.",
+    "key_changes": [
+     "createPkcePair()",
+     "verifyChallenge() uses ===",
+     "48 random bytes for the verifier"
+    ]
+   }
+  },
+  {
+   "path": "crates/uv-extract/src/lib.rs",
+   "old_path": null,
+   "status": "modified",
+   "additions": 4,
+   "deletions": 1,
+   "binary": false,
+   "hunks": [
+    {
+     "header": "@@ -0,0 +1,17 @@",
+     "old_start": 0,
+     "old_lines": 0,
+     "new_start": 1,
+     "new_lines": 17,
+     "lines": [
+      {
+       "kind": "add",
+       "old": null,
+       "new": 1,
+       "text": "import { randomBytes, createHash } from 'node:crypto';"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 2,
+       "text": ""
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 3,
+       "text": "export interface PkcePair { verifier: string; challenge: string }"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 4,
+       "text": ""
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 5,
+       "text": "const b64url = (b: Buffer) =>"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 6,
+       "text": "  b.toString('base64').replace(/\\+/g, '-').replace(/\\//g, '_').replace(/=+$/, '');"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 7,
+       "text": ""
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 8,
+       "text": "/** Generate an RFC 7636 verifier/challenge pair (S256). */"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 9,
+       "text": "export function createPkcePair(): PkcePair {"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 10,
+       "text": "  const verifier = b64url(randomBytes(48));"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 11,
+       "text": "  const challenge = b64url(createHash('sha256').update(verifier).digest());"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 12,
+       "text": "  return { verifier, challenge };"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 13,
+       "text": "}"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 14,
+       "text": ""
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 15,
+       "text": "export function verifyChallenge(verifier: string, challenge: string): boolean {"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 16,
+       "text": "  return b64url(createHash('sha256').update(verifier).digest()) === challenge;"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 17,
+       "text": "}"
+      }
+     ]
+    }
+   ],
+   "truncated": false,
+   "analysis": {
+    "category": "Auth core",
+    "summary": "Adds PKCE verifier/challenge helpers using S256 as per RFC 7636. Small, pure and self-contained.",
+    "kind": "code",
+    "risk": "medium",
+    "risk_reason": "Security primitive; comparison is not constant-time.",
+    "key_changes": [
+     "createPkcePair()",
+     "verifyChallenge() uses ===",
+     "48 random bytes for the verifier"
+    ]
+   }
+  },
+  {
+   "path": "crates/uv-pypi-types/src/lib.rs",
+   "old_path": null,
+   "status": "modified",
+   "additions": 5,
+   "deletions": 2,
+   "binary": false,
+   "hunks": [
+    {
+     "header": "@@ -0,0 +1,17 @@",
+     "old_start": 0,
+     "old_lines": 0,
+     "new_start": 1,
+     "new_lines": 17,
+     "lines": [
+      {
+       "kind": "add",
+       "old": null,
+       "new": 1,
+       "text": "import { randomBytes, createHash } from 'node:crypto';"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 2,
+       "text": ""
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 3,
+       "text": "export interface PkcePair { verifier: string; challenge: string }"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 4,
+       "text": ""
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 5,
+       "text": "const b64url = (b: Buffer) =>"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 6,
+       "text": "  b.toString('base64').replace(/\\+/g, '-').replace(/\\//g, '_').replace(/=+$/, '');"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 7,
+       "text": ""
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 8,
+       "text": "/** Generate an RFC 7636 verifier/challenge pair (S256). */"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 9,
+       "text": "export function createPkcePair(): PkcePair {"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 10,
+       "text": "  const verifier = b64url(randomBytes(48));"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 11,
+       "text": "  const challenge = b64url(createHash('sha256').update(verifier).digest());"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 12,
+       "text": "  return { verifier, challenge };"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 13,
+       "text": "}"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 14,
+       "text": ""
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 15,
+       "text": "export function verifyChallenge(verifier: string, challenge: string): boolean {"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 16,
+       "text": "  return b64url(createHash('sha256').update(verifier).digest()) === challenge;"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 17,
+       "text": "}"
+      }
+     ]
+    }
+   ],
+   "truncated": false,
+   "analysis": {
+    "category": "Auth core",
+    "summary": "Adds PKCE verifier/challenge helpers using S256 as per RFC 7636. Small, pure and self-contained.",
+    "kind": "code",
+    "risk": "low",
+    "risk_reason": "Security primitive; comparison is not constant-time.",
+    "key_changes": [
+     "createPkcePair()",
+     "verifyChallenge() uses ===",
+     "48 random bytes for the verifier"
+    ]
+   }
+  },
+  {
+   "path": "crates/uv-dev/src/lib.rs",
+   "old_path": null,
+   "status": "modified",
+   "additions": 6,
+   "deletions": 3,
+   "binary": false,
+   "hunks": [
+    {
+     "header": "@@ -0,0 +1,17 @@",
+     "old_start": 0,
+     "old_lines": 0,
+     "new_start": 1,
+     "new_lines": 17,
+     "lines": [
+      {
+       "kind": "add",
+       "old": null,
+       "new": 1,
+       "text": "import { randomBytes, createHash } from 'node:crypto';"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 2,
+       "text": ""
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 3,
+       "text": "export interface PkcePair { verifier: string; challenge: string }"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 4,
+       "text": ""
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 5,
+       "text": "const b64url = (b: Buffer) =>"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 6,
+       "text": "  b.toString('base64').replace(/\\+/g, '-').replace(/\\//g, '_').replace(/=+$/, '');"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 7,
+       "text": ""
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 8,
+       "text": "/** Generate an RFC 7636 verifier/challenge pair (S256). */"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 9,
+       "text": "export function createPkcePair(): PkcePair {"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 10,
+       "text": "  const verifier = b64url(randomBytes(48));"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 11,
+       "text": "  const challenge = b64url(createHash('sha256').update(verifier).digest());"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 12,
+       "text": "  return { verifier, challenge };"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 13,
+       "text": "}"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 14,
+       "text": ""
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 15,
+       "text": "export function verifyChallenge(verifier: string, challenge: string): boolean {"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 16,
+       "text": "  return b64url(createHash('sha256').update(verifier).digest()) === challenge;"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 17,
+       "text": "}"
+      }
+     ]
+    }
+   ],
+   "truncated": false,
+   "analysis": {
+    "category": "Auth core",
+    "summary": "Adds PKCE verifier/challenge helpers using S256 as per RFC 7636. Small, pure and self-contained.",
+    "kind": "code",
+    "risk": "high",
+    "risk_reason": "Security primitive; comparison is not constant-time.",
+    "key_changes": [
+     "createPkcePair()",
+     "verifyChallenge() uses ===",
+     "48 random bytes for the verifier"
+    ]
+   }
+  }
+ ],
+ "graph": {
+  "overview": "Many crates touch lib.rs.",
+  "groups": [
+   {
+    "id": "g1",
+    "title": "Crate roots",
+    "summary": "lib.rs in many crates.",
+    "files": [
+     "crates/uv-pep508/src/lib.rs",
+     "crates/uv-cli/src/lib.rs",
+     "crates/uv-pep440/src/lib.rs",
+     "crates/uv-resolver/src/lib.rs",
+     "crates/uv-client/src/lib.rs",
+     "crates/uv-distribution/src/lib.rs",
+     "crates/uv-install-wheel/src/lib.rs",
+     "crates/uv-cache/src/lib.rs",
+     "crates/uv-build/src/lib.rs",
+     "crates/uv-git/src/lib.rs",
+     "crates/uv-fs/src/lib.rs",
+     "crates/uv-types/src/lib.rs",
+     "crates/uv-auth/src/lib.rs",
+     "crates/uv-settings/src/lib.rs",
+     "crates/uv-python/src/lib.rs",
+     "crates/uv-platform/src/lib.rs",
+     "crates/uv-normalize/src/lib.rs",
+     "crates/uv-requirements/src/lib.rs",
+     "crates/uv-scripts/src/lib.rs",
+     "crates/uv-state/src/lib.rs",
+     "crates/uv-tool/src/lib.rs",
+     "crates/uv-trampoline/src/lib.rs",
+     "crates/uv-virtualenv/src/lib.rs",
+     "crates/uv-warnings/src/lib.rs",
+     "crates/uv-workspace/src/lib.rs",
+     "crates/uv-version-ranges/src/lib.rs",
+     "crates/uv-shell/src/lib.rs",
+     "crates/uv-static/src/lib.rs",
+     "crates/uv-small-str/src/lib.rs",
+     "crates/uv-redacted/src/lib.rs",
+     "crates/uv-once-map/src/lib.rs",
+     "crates/uv-options-metadata/src/lib.rs",
+     "crates/uv-pubgrub/src/lib.rs",
+     "crates/uv-publish/src/lib.rs",
+     "crates/uv-dispatch/src/lib.rs",
+     "crates/uv-bench/src/lib.rs",
+     "crates/uv-keyring/src/lib.rs",
+     "crates/uv-extract/src/lib.rs",
+     "crates/uv-pypi-types/src/lib.rs",
+     "crates/uv-dev/src/lib.rs"
+    ],
+    "risk": "medium"
+   }
+  ],
+  "relationships": [],
+  "review_order": [
+   "g1"
+  ]
+ },
+ "stats": {
+  "ai_calls": 28,
+  "cost_usd": 0.42,
+  "elapsed_ms": 31000
+ },
+ "watch": {
+  "head_sha": "f60718293a4b5c6d7e8f90123456789012345678",
+  "latest_head_sha": "f60718293a4b5c6d7e8f90123456789012345678",
+  "new_commits": [],
+  "checked_at": "2026-11-29T10:00:00Z"
+ },
+ "patterns": [],
+ "description_check": null,
+ "since_review": null,
+ "reviews": {
+  "claude": {
+   "status": "done",
+   "error": null,
+   "model": "opus",
+   "duration_ms": 60481,
+   "cost_usd": 0.2539,
+   "tokens": null,
+   "result": {
+    "verdict": "request_changes",
+    "summary": "The OAuth/PKCE design is sound and well tested at unit level, but **I would not merge as-is**.\n\n- Tokens are stored unencrypted (critical).\n- Concurrent refresh handling can log users out.\n- `return_to` is an open redirect.\n\nThe rest are small polish items.",
+    "findings": []
+   },
+   "run": 1
+  },
+  "codex": {
+   "status": "done",
+   "error": null,
+   "model": null,
+   "duration_ms": 41233,
+   "cost_usd": null,
+   "tokens": 18420,
+   "result": {
+    "verdict": "comment",
+    "summary": "Mostly sound. The refresh path needs a guard against concurrent rotation, and `return_to` should be validated at the source.\n\nNo blocking issues in the PKCE helper.",
+    "findings": []
+   },
+   "run": 1
+  }
+ },
+ "review_agents": [
+  {
+   "id": "claude",
+   "label": "Claude Opus",
+   "available": true,
+   "reason": null
+  },
+  {
+   "id": "codex",
+   "label": "Codex",
+   "available": true,
+   "reason": null
+  }
+ ]
+}

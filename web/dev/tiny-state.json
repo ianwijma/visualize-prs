@@ -1,0 +1,287 @@
+{
+ "stage": "ready",
+ "generation": 1,
+ "progress": {
+  "done": 26,
+  "total": 26,
+  "message": "Done"
+ },
+ "error": null,
+ "pr": {
+  "provider": "github",
+  "url": "https://github.com/acme/web-platform/pull/812",
+  "number": 812,
+  "title": "Docs: deploy to prod",
+  "body": "## Summary\nAdds OAuth2 PKCE login, replaces the legacy auth.\n\n## Changes\n- PKCE helpers + Redis token store\n- `/api/login`, `/api/callback`, `/api/logout`, `/api/refresh`\n- React `SessionProvider`\n- e2e tests using a mock IdP\n\n## Testing\n`npm test && npm run e2e`\n\nCloses #812",
+  "author": "alice",
+  "state": "OPEN",
+  "draft": false,
+  "base": "main",
+  "head": "feature/oauth-pkce",
+  "labels": [
+   "security",
+   "auth",
+   "needs-review"
+  ],
+  "reviewers": [
+   "carol",
+   "dave"
+  ],
+  "assignees": [
+   "alice"
+  ],
+  "created_at": "2026-11-24T09:00:00Z",
+  "updated_at": "2026-11-28T11:05:00Z",
+  "additions": 2,
+  "deletions": 1,
+  "commits": 1,
+  "commits_list": [],
+  "comments": [
+   {
+    "author": "carol",
+    "body": "Do we really want 14 day sessions? Security team prefers 7.",
+    "path": null,
+    "line": null,
+    "created_at": "2026-11-25T12:00:00Z"
+   },
+   {
+    "author": "alice",
+    "body": "Good point, will make it configurable (see `sessionTtlDays`).",
+    "path": null,
+    "line": null,
+    "created_at": "2026-11-25T13:30:00Z"
+   },
+   {
+    "author": "carol",
+    "body": "Should this be encrypted?",
+    "path": "src/auth/token-store.ts",
+    "line": 10,
+    "created_at": "2026-11-26T09:10:00Z"
+   },
+   {
+    "author": "bob",
+    "body": "`new URL(req.url)` throws on relative URLs in some runtimes.",
+    "path": "src/api/login.ts",
+    "line": 6,
+    "created_at": "2026-11-27T18:00:00Z"
+   },
+   {
+    "author": "codspeed-hq[bot]",
+    "body": "## CodSpeed Performance Report\nMerging this PR will not alter performance.",
+    "path": null,
+    "line": null,
+    "created_at": "2026-11-20T10:00:00Z"
+   },
+   {
+    "author": "github-actions",
+    "body": "Coverage: 81%",
+    "path": null,
+    "line": null,
+    "created_at": "2026-11-21T10:00:00Z"
+   },
+   {
+    "author": "renovate[bot]",
+    "body": "Rebased",
+    "path": null,
+    "line": null,
+    "created_at": "2026-11-22T10:00:00Z"
+   },
+   {
+    "author": "merge-bot",
+    "body": "queued",
+    "path": null,
+    "line": null,
+    "created_at": "2026-11-23T10:00:00Z"
+   },
+   {
+    "author": "frank",
+    "body": "LGTM overall, one question on the cookie flags.",
+    "path": null,
+    "line": null,
+    "created_at": "2026-11-24T10:00:00Z"
+   },
+   {
+    "author": "grace",
+    "body": "Can we split the UI change out?",
+    "path": null,
+    "line": null,
+    "created_at": "2026-11-25T10:00:00Z"
+   },
+   {
+    "author": "heidi",
+    "body": "+1",
+    "path": null,
+    "line": null,
+    "created_at": "2026-11-26T10:00:00Z"
+   }
+  ],
+  "threads": []
+ },
+ "files": [
+  {
+   "path": "docs/deploy.md",
+   "old_path": null,
+   "status": "modified",
+   "additions": 2,
+   "deletions": 1,
+   "binary": false,
+   "hunks": [
+    {
+     "header": "@@ -10,4 +10,4 @@",
+     "old_start": 10,
+     "old_lines": 4,
+     "new_start": 10,
+     "new_lines": 4,
+     "lines": [
+      {
+       "kind": "ctx",
+       "old": 10,
+       "new": 10,
+       "text": "```bash"
+      },
+      {
+       "kind": "ctx",
+       "old": 11,
+       "new": 11,
+       "text": "npm ci"
+      },
+      {
+       "kind": "del",
+       "old": 12,
+       "new": null,
+       "text": "npm run deploy"
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 12,
+       "text": "npm run build"
+      },
+      {
+       "kind": "ctx",
+       "old": 13,
+       "new": 13,
+       "text": "npm run deploy -- --prod"
+      }
+     ]
+    },
+    {
+     "header": "@@ -18,2 +18,3 @@",
+     "old_start": 18,
+     "old_lines": 2,
+     "new_start": 18,
+     "new_lines": 3,
+     "lines": [
+      {
+       "kind": "ctx",
+       "old": 18,
+       "new": 18,
+       "text": ""
+      },
+      {
+       "kind": "ctx",
+       "old": 19,
+       "new": 19,
+       "text": "- Keep secrets out of the repo."
+      },
+      {
+       "kind": "add",
+       "old": null,
+       "new": 20,
+       "text": "- Rotate keys monthly."
+      }
+     ]
+    }
+   ],
+   "analysis": {
+    "summary": "Deploy now passes `--prod`, so the release goes to production instead of staging.",
+    "risk": "medium",
+    "risk_reason": "Changes which environment the documented command targets.",
+    "key_changes": [
+     "`npm run deploy` gets `--prod`",
+     "New note about asking in #ops"
+    ],
+    "kind": "docs"
+   }
+  }
+ ],
+ "graph": {
+  "overview": "A tiny docs change: the deploy command now targets production.",
+  "groups": [
+   {
+    "id": "g1",
+    "title": "Deploy docs",
+    "summary": "Updates the deploy guide.",
+    "files": [
+     "docs/deploy.md"
+    ],
+    "risk": "medium"
+   }
+  ],
+  "relationships": [],
+  "review_order": [
+   "g1"
+  ]
+ },
+ "stats": {
+  "ai_calls": 28,
+  "cost_usd": 0.42,
+  "elapsed_ms": 31000
+ },
+ "watch": {
+  "head_sha": "f60718293a4b5c6d7e8f90123456789012345678",
+  "latest_head_sha": "f60718293a4b5c6d7e8f90123456789012345678",
+  "new_commits": [],
+  "checked_at": "2026-11-29T10:00:00Z"
+ },
+ "patterns": [],
+ "description_check": null,
+ "since_review": null,
+ "reviews": {
+  "claude": {
+   "status": "done",
+   "error": null,
+   "model": "opus",
+   "duration_ms": 60481,
+   "cost_usd": 0.2539,
+   "tokens": null,
+   "result": {
+    "verdict": "request_changes",
+    "summary": "The OAuth/PKCE design is sound and well tested at unit level, but **I would not merge as-is**.\n\n- Tokens are stored unencrypted (critical).\n- Concurrent refresh handling can log users out.\n- `return_to` is an open redirect.\n\nThe rest are small polish items.",
+    "findings": []
+   },
+   "run": 1
+  },
+  "codex": {
+   "status": "done",
+   "error": null,
+   "model": null,
+   "duration_ms": 41233,
+   "cost_usd": null,
+   "tokens": 18420,
+   "result": {
+    "verdict": "comment",
+    "summary": "Mostly sound. The refresh path needs a guard against concurrent rotation, and `return_to` should be validated at the source.\n\nNo blocking issues in the PKCE helper.",
+    "findings": []
+   },
+   "run": 1
+  }
+ },
+ "review_agents": [
+  {
+   "id": "claude",
+   "label": "Claude Opus",
+   "available": true,
+   "reason": null
+  },
+  {
+   "id": "codex",
+   "label": "Codex",
+   "available": true,
+   "reason": null
+  }
+ ],
+ "_head": {
+  "docs/deploy.md": "# Deploy guide\n\nIntro paragraph with a [link](https://example.com).\n\n## Steps\n\n1. Build the project\n2. Push the image\n\n```bash\nnpm ci\nnpm run build\nnpm run deploy -- --prod\necho done\n```\n\n## Notes\n\n- Keep secrets out of the repo.\n- Rotate keys monthly.\n- Ask in #ops when unsure.\n"
+ }
+}
