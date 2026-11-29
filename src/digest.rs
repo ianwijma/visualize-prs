@@ -13,6 +13,11 @@ pub fn approx_tokens(s: &str) -> usize {
 }
 
 /// Token target: 6k up to 50 files, 15k from 200 files, linear in between.
+/// "1 file" / "2 files"
+fn count(n: usize, word: &str) -> String {
+    format!("{n} {word}{}", if n == 1 { "" } else { "s" })
+}
+
 fn token_budget(n_files: usize) -> usize {
     match n_files {
         0..=50 => 6_000,
@@ -145,7 +150,7 @@ impl<'a> Ctx<'a> {
         }
         match self.threads.get(f.path.as_str()) {
             Some(1) => v.push("[1 thread]".into()),
-            Some(n) => v.push(format!("[{n} threads]")),
+            Some(n) => v.push(format!("[{} threads]", n)),
             None => {}
         }
         v.join(" ")
@@ -263,7 +268,7 @@ fn render_md(st: &State, level: u8, since_only: bool) -> String {
     let repo = repo_slug(&pr.url);
     let _ = writeln!(
         o,
-        "{}#{} \u{b7} by {} \u{b7} {} \u{2190} {} \u{b7} {}{} \u{b7} +{} \u{2212}{} \u{b7} {} files \u{b7} {} commits \u{b7} head `{}`",
+        "{}#{} \u{b7} by {} \u{b7} {} \u{2190} {} \u{b7} {}{} \u{b7} +{} \u{2212}{} \u{b7} {} \u{b7} {} \u{b7} head `{}`",
         repo,
         pr.number,
         pr.author,
@@ -273,8 +278,8 @@ fn render_md(st: &State, level: u8, since_only: bool) -> String {
         if pr.draft { " (draft)" } else { "" },
         pr.additions,
         pr.deletions,
-        st.files.len(),
-        pr.commits,
+        count(st.files.len(), "file"),
+        count(pr.commits as usize, "commit"),
         pr.head_sha
     );
     let _ = writeln!(o, "{}", pr.url);
@@ -322,16 +327,16 @@ fn render_md(st: &State, level: u8, since_only: bool) -> String {
     }
     let noise_only: Vec<&str> = st.files.iter().filter(|f| is_all_noise(f) && !ctx.pat.contains_key(f.path.as_str())).map(|f| f.path.as_str()).collect();
     if !noise_only.is_empty() {
-        let _ = writeln!(o, "- Skip: {} file(s) are only moved/whitespace/rename noise.", noise_only.len());
+        let _ = writeln!(o, "- Skip: {} only moved/whitespace/rename noise.", count(noise_only.len(), "file"));
     }
     for p in &st.patterns {
         let outl = if p.outliers.is_empty() { "none".to_string() } else { p.outliers.iter().take(8).map(|x| format!("`{x}`")).collect::<Vec<_>>().join(", ") };
         let sub = p.substitution.as_ref().map(|s| format!(" `{s}`")).unwrap_or_default();
         let _ = writeln!(
             o,
-            "- Pattern {} ({} files){}: {}. Read the exemplar `{}` only; outliers worth reading: {}.",
+            "- Pattern {} ({}){}: {}. Read the exemplar `{}` only; outliers worth reading: {}.",
             p.id,
-            p.files.len(),
+            count(p.files.len(), "file"),
             sub,
             clip(&p.label, 140),
             p.exemplar,
@@ -340,16 +345,16 @@ fn render_md(st: &State, level: u8, since_only: bool) -> String {
     }
     let untested = st.files.iter().filter(|f| f.untested).count();
     if untested > 0 {
-        let _ = writeln!(o, "- {untested} code file(s) change without tests (marked `[untested]`).");
+        let _ = writeln!(o, "- {} change without tests (marked `[untested]`).", count(untested, "code file"));
     }
     if let Some(sr) = &st.since_review {
         let _ = writeln!(
             o,
-            "- Since your last review (at `{}`, {}): {} new commit(s), {} changed file(s){}.",
+            "- Since your last review (at `{}`, {}): {}, {}{}.",
             sr.commit.chars().take(10).collect::<String>(),
             sr.reviewed_at,
-            sr.commits.len(),
-            sr.files.len(),
+            count(sr.commits.len(), "new commit"),
+            count(sr.files.len(), "changed file"),
             if sr.files.len() <= 12 { format!(": {}", paths_compact(&sr.files.iter().map(String::as_str).collect::<Vec<_>>(), false)) } else { " (see digest.json)".into() }
         );
     }
@@ -359,7 +364,7 @@ fn render_md(st: &State, level: u8, since_only: bool) -> String {
     for (gi, (title, summary, paths)) in lay.iter().enumerate() {
         let fs: Vec<&FileDiff> = paths.iter().filter_map(|p| ctx.files.get(p).copied()).collect();
         let (a, d) = fs.iter().fold((0u32, 0u32), |(a, d), f| (a + f.additions, d + f.deletions));
-        let _ = writeln!(o, "\n### {}. {} ({} files, +{a} \u{2212}{d})", gi + 1, title, fs.len());
+        let _ = writeln!(o, "\n### {}. {} ({}, +{a} \u{2212}{d})", gi + 1, title, count(fs.len(), "file"));
         if !summary.trim().is_empty() {
             let _ = writeln!(o, "{}", clip(summary, if level == 0 { 400 } else { 200 }));
         }
@@ -399,19 +404,19 @@ fn render_md(st: &State, level: u8, since_only: bool) -> String {
         }
         if !cold.is_empty() {
             let names: Vec<&str> = cold.iter().map(|f| f.path.as_str()).collect();
-            let _ = writeln!(o, "- {} low-risk file(s) folded: {}", cold.len(), paths_compact(&names, level >= 3));
+            let _ = writeln!(o, "- {} folded: {}", count(cold.len(), "low-risk file"), paths_compact(&names, level >= 3));
         }
         for ((i, subst_only), ps) in members {
             let p = &st.patterns[i];
             let sub = p.substitution.as_ref().map(|s| format!(" `{s}`")).unwrap_or_default();
             let what = if subst_only { " (substitution only)" } else { "" };
-            let _ = writeln!(o, "- pattern {}{what}{} \u{b7} {} more file(s) identical to `{}`: {}", p.id, sub, ps.len(), p.exemplar, paths_compact(&ps, level >= 1));
+            let _ = writeln!(o, "- pattern {}{what}{} \u{b7} {} identical to `{}`: {}", p.id, sub, count(ps.len(), "more file"), p.exemplar, paths_compact(&ps, level >= 1));
         }
         if !noise.is_empty() {
-            let _ = writeln!(o, "- {} noise-only file(s) (moved/whitespace/rename, skip): {}", noise.len(), paths_compact(&noise, level >= 1));
+            let _ = writeln!(o, "- {} (moved/whitespace/rename, skip): {}", count(noise.len(), "noise-only file"), paths_compact(&noise, level >= 1));
         }
         if !skipped_since.is_empty() {
-            let _ = writeln!(o, "- {} file(s) unchanged since your last review: {}", skipped_since.len(), paths_compact(&skipped_since, true));
+            let _ = writeln!(o, "- {} unchanged since your last review: {}", count(skipped_since.len(), "file"), paths_compact(&skipped_since, true));
         }
     }
 
@@ -501,10 +506,10 @@ fn review_md(st: &State, level: u8) -> String {
             (ReviewStatus::Done, Some(res)) => {
                 let _ = writeln!(
                     o,
-                    "- {label}{}: **{}**, {} finding(s). {}",
+                    "- {label}{}: **{}**, {}. {}",
                     r.model.as_ref().map(|m| format!(" ({m})")).unwrap_or_default(),
                     res.verdict,
-                    res.findings.len(),
+                    count(res.findings.len(), "finding"),
                     clip(&res.summary, if level == 0 { 600 } else { 300 })
                 );
                 findings.extend(res.findings.iter());
@@ -740,7 +745,7 @@ pub fn file_diff(st: &State, f: &FileDiff, collapse: bool) -> String {
                 continue;
             }
             if run > 0 {
-                let _ = writeln!(o, "      [{run} noise line(s) collapsed]");
+                let _ = writeln!(o, "      [{} collapsed]", count(run, "noise line"));
                 run = 0;
             }
             let text = match l.text.strip_suffix('\r') {
@@ -760,7 +765,7 @@ pub fn file_diff(st: &State, f: &FileDiff, collapse: bool) -> String {
             }
         }
         if run > 0 {
-            let _ = writeln!(o, "      [{run} noise line(s) collapsed]");
+            let _ = writeln!(o, "      [{} collapsed]", count(run, "noise line"));
         }
     }
     o
@@ -1104,7 +1109,7 @@ mod tests {
         assert!(md.contains("changes: did a; did b"));
         assert!(md.contains("[untested] [1 thread]"));
         // the all-noise file is folded, not listed as a normal line
-        assert!(md.contains("1 noise-only file(s)"));
+        assert!(md.contains("1 noise-only file"));
         assert!(!md.contains("- `src/moved.rs` +5"));
         assert!(md.contains("## Unresolved review threads (1)"));
         assert!(md.contains("`src/a.rs:2` @bob: why?"));
@@ -1172,7 +1177,7 @@ mod tests {
         st.files[0].hunks[0].lines[1].noise = true;
         st.files[0].hunks[0].lines[2].noise = true;
         let c = file_diff(&st, &st.files[0].clone(), true);
-        assert!(c.contains("[2 noise line(s) collapsed]"), "{c}");
+        assert!(c.contains("[2 noise lines collapsed]"), "{c}");
         assert!(c.contains("# thread at line 2 (unresolved) @bob: why?"));
         assert!(c.contains("# risk: high because reasons"));
     }
@@ -1304,8 +1309,8 @@ mod tests {
         assert!(md.contains("[pattern p1 exemplar]") && md.contains("[noise 100% substitution]"), "{md}");
         // the member is folded as a substitution-only pattern member, not as moved/whitespace/rename noise
         assert!(md.contains("pattern p1 (substitution only)"), "{md}");
-        assert!(md.contains("1 noise-only file(s)"), "only src/moved.rs is real noise: {md}");
-        assert!(!md.contains("`src/mem.rs`: ") || !md.contains("noise-only file(s) (moved/whitespace/rename, skip): `src/mem.rs`"));
+        assert!(md.contains("1 noise-only file"), "only src/moved.rs is real noise: {md}");
+        assert!(!md.contains("`src/mem.rs`: ") || !md.contains("noise-only file (moved/whitespace/rename, skip): `src/mem.rs`"));
         // json agrees on roles
         let v = json(&pattern_fixture());
         assert!(v["files"].as_array().unwrap().iter().any(|f| f["path"] == "src/ex.rs" && f["pattern"]["role"] == "exemplar"));

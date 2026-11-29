@@ -1,13 +1,13 @@
 /* Diff view and rendered-markdown view. */
 import { curPr, ensureCommit, getFile } from './api.js';
-import { $, PURIFY, md, mdi, noRemoteImages } from './dom.js';
+import { $, PURIFY, md, mdi, noRemoteImages, relinkHtml } from './dom.js';
 import { allChanges, closeDiff, dvFiles, flashLine, stepCommit, stepFile, toggleReviewed } from './nav.js';
 import { explainHunk, focusFEdit, refsHtml } from './notes.js';
 import { commitStat, fileMark, riskTag, sevBadge, statHtml } from './panels.js';
 import { findingHtml } from './review.js';
-import { S, allCommits, bump, commitFiles, disp, fRisk, model, notesNow, openFindings, sinceSet, sumOpen, ui, uiv, unresolved } from './state.js';
+import { S, allCommits, linkCtx, bump, commitFiles, disp, fRisk, model, notesNow, openFindings, sinceSet, sumOpen, ui, uiv, unresolved } from './state.js';
 import { setHoverHunk } from './ui.js';
-import { RB, ago, blockLines, dt, esc, escLine, hashStr, ic, ixMap, lineText, num, stripMd, stripTicks } from './util.js';
+import { RB, ago, blockLines, dt, esc, escLine, hashStr, ic, slugify, ixMap, lineText, num, stripMd, stripTicks, plural } from './util.js';
 
 export const NOISE_LBL = { whitespace: 'whitespace-only change', moved: 'moved code', rename: 'rename' };
 // "rename · Foo \u2192 Bar \u00d71" -> "rename Foo\u2192Bar"; moved hunks already say "moved to/from ..."
@@ -143,6 +143,7 @@ export function headFile(f) {
 }
 // the full head file, block by block (marked's lexer); blocks whose source lines contain an added line get an accent bar
 export function headBlocks(content, f) {
+  const lc = linkCtx(f.path);
   const added = new Set();
   (f.hunks || []).forEach((h) => (h.lines || []).forEach((l) => { if (l.kind === 'add' && l.new) added.add(l.new); }));
   const src = String(content).replace(/\r\n?/g, '\n');
@@ -153,7 +154,7 @@ export function headBlocks(content, f) {
     if (tok.type !== 'space') {
       let html;
       try { const arr = [tok]; arr.links = toks.links; html = marked.parser(arr, { gfm: true }); } catch (e) { html = '<p>' + esc(raw) + '</p>'; }
-      const frag = DOMPurify.sanitize(html, PURIFY); noRemoteImages(frag);
+      const frag = DOMPurify.sanitize(relinkHtml(html, lc), PURIFY); noRemoteImages(frag, lc);
       const d = document.createElement('div'); d.appendChild(frag);
       let chg = false; for (let i = line; i <= end; i++) if (added.has(i)) { chg = true; break; }
       out += `<div class="blk${chg ? ' chg' : ''}">${d.innerHTML}</div>`;
@@ -164,9 +165,15 @@ export function headBlocks(content, f) {
 // the rendered head file is re-parsed and re-sanitized only when the file content or its added-lines set changes
 export function headBlocksMemo(hf, f) {
   const added = []; (f.hunks || []).forEach((h) => (h.lines || []).forEach((l) => { if (l.kind === 'add' && l.new) added.push(l.new); }));
-  const sig = hf.data.content.length + ':' + hashStr(hf.data.content) + ':' + added.length + ':' + hashStr(added.join(','));
+  const sig = f.path + ':' + hf.data.content.length + ':' + hashStr(hf.data.content) + ':' + added.length + ':' + hashStr(added.join(','));
   if (!hf.blocks || hf.blocks.sig !== sig) hf.blocks = { sig, html: headBlocks(hf.data.content, f) };
   return hf.blocks.html;
+}
+export function scrollAnchor(anchor) {
+  if (!anchor) return;
+  const want = slugify(anchor);
+  const h = [...document.querySelectorAll('#diffview .dv-rendered h1,#diffview .dv-rendered h2,#diffview .dv-rendered h3,#diffview .dv-rendered h4,#diffview .dv-rendered h5,#diffview .dv-rendered h6')].find((x) => slugify(x.textContent) === want);
+  if (h) h.scrollIntoView({ block: 'start' });
 }
 export function renderedMd(f) {
   const parts = []; let prevEnd = null;
@@ -227,8 +234,8 @@ export function renderDiff() {
       const hf = !isCommit && f.status !== 'deleted' ? headFile(f) : null;
       if (hf && hf.data) {
         let bl = ''; try { bl = headBlocksMemo(hf, f); } catch (e) { bl = ''; }
-        main = bl ? `<div class="partial info">Full file at the PR head${hf.data.truncated ? ' (truncated by the server)' : ''}. The bar marks blocks with changed lines.</div><div class="dv-rendered md">${bl}</div>` : `<div class="dv-rendered md">${md(renderedMd(f))}</div>`;
-      } else main = `${f.status !== 'added' ? `<div class="partial">${hf && hf.loading ? 'Loading the full file\u2026 meanwhile' : 'Partial view:'} rebuilt from the changed hunks only (unchanged parts of the file are not available).</div>` : ''}<div class="dv-rendered md">${md(renderedMd(f))}</div>`;
+        main = bl ? `<div class="partial info">Full file at the PR head${hf.data.truncated ? ' (truncated by the server)' : ''}. The bar marks blocks with changed lines.</div><div class="dv-rendered md">${bl}</div>` : `<div class="dv-rendered md">${md(renderedMd(f), linkCtx(f.path))}</div>`;
+      } else main = `${f.status !== 'added' ? `<div class="partial">${hf && hf.loading ? 'Loading the full file\u2026 meanwhile' : 'Partial view:'} rebuilt from the changed hunks only (unchanged parts of the file are not available).</div>` : ''}<div class="dv-rendered md">${md(renderedMd(f), linkCtx(f.path))}</div>`;
     }
     else if (!(f.hunks || []).length) main = '<div class="dv-notice">No textual changes (rename, mode change or empty file).</div>';
     else {
@@ -236,7 +243,7 @@ export function renderDiff() {
         (dv.orphanT.length ? `<div class="orphant"><h3>Review threads not anchored to a visible line</h3>${dv.orphanT.map(threadHtml).join('')}</div>` : '') +
         (dv.outdated.length ? `<details class="fold outdt" data-fold="out:${esc(f.path)}" ${ui.folds.has('out:' + f.path) ? 'open' : ''}><summary>${dv.outdated.length} outdated thread${dv.outdated.length > 1 ? 's' : ''}</summary><div class="in">${dv.outdated.map(threadHtml).join('')}</div></details>` : '') +
         `<table class="diff"><tbody>${dv.html}</tbody></table>` +
-        (dv.truncated ? `<div style="margin-top:12px"><button class="btn" data-act="showAllDiff">Show remaining ${dv.truncated} lines</button></div>` : '') +
+        (dv.truncated ? `<div style="margin-top:12px"><button class="btn" data-act="showAllDiff">Show remaining ${plural(dv.truncated, 'line')}</button></div>` : '') +
         (f.truncated ? '<div class="partial" style="margin-top:10px">This diff was truncated by the server.</div>' : '');
     }
     body = (sumBox ? '' : fl.chips.length ? `<div class="dv-flags">${fl.chips.join('')}</div>` : '') + sumBox + fl.more + commitBox + main;

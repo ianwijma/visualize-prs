@@ -856,12 +856,15 @@ pub fn review_input(pr: &Pr, graph: &Graph, files: &[FileDiff], budget: usize, c
 
 /// Assumed output of an Opus review (findings plus thinking), in tokens, for the cost estimate. Calibrated on two real
 /// reviews: 550k chars -> $1.27 and 206k chars -> $0.94 (both within ~10% of the formula below).
-const EST_OUTPUT_TOKENS: f64 = 25_000.0;
+/// Output allowance: a fixed base plus a share that grows with the prompt (more files -> more findings), capped.
+const EST_OUTPUT_BASE_TOKENS: f64 = 8_000.0;
+const EST_OUTPUT_MAX_TOKENS: f64 = 25_000.0;
 
 /// Rough Claude review cost from the prompt size: input tokens ~ chars / 3.5, at $5 per million input tokens, plus
-/// `EST_OUTPUT_TOKENS` at $25 per million output tokens (Opus list pricing). 
+/// an output allowance (8k + chars / 40 tokens, at most 25k) at $25 per million output tokens (Opus list pricing). The UI shows +-30%.
 pub fn estimate_claude_cost(input_chars: usize) -> f64 {
-    let cost = input_chars as f64 / 3.5 * 5.0 / 1e6 + EST_OUTPUT_TOKENS * 25.0 / 1e6;
+    let out = (EST_OUTPUT_BASE_TOKENS + input_chars as f64 / 40.0).min(EST_OUTPUT_MAX_TOKENS);
+    let cost = input_chars as f64 / 3.5 * 5.0 / 1e6 + out * 25.0 / 1e6;
     (cost * 100.0).round() / 100.0
 }
 
@@ -1827,10 +1830,12 @@ mod tests {
         let (c, x) = (&e["claude"], &e["codex"]);
         assert_eq!(c.input_chars, x.input_chars);
         assert!(c.input_chars as usize >= REVIEW_SYSTEM.len());
-        assert!(c.est_cost_usd.unwrap() >= 0.6 && x.est_cost_usd.is_none());
-        // 500k chars ~ 143k tokens: about $0.71 of input plus $0.63 of assumed output
+        assert!(c.est_cost_usd.unwrap() >= 0.2 && x.est_cost_usd.is_none());
+        // 500k chars ~ 143k tokens: about $0.71 of input plus the 20.5k-token output allowance ($0.51)
         let big = estimate_claude_cost(500_000);
-        assert!(big > 1.2 && big < 1.5, "{big}");
+        assert!(big > 1.1 && big < 1.35, "{big}");
+        let mid = estimate_claude_cost(31_000);
+        assert!(mid > 0.2 && mid < 0.3, "{mid}");
         assert!(estimate_claude_cost(100_000) < big);
     }
 

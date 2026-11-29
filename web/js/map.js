@@ -3,7 +3,7 @@ import { $, cv } from './dom.js';
 import { diveGroup, openDiff, selectFile, selectGroup, selectPr } from './nav.js';
 import { kchip } from './panels.js';
 import { S, colorBy, commitSet, disp, fKind, fRisk, isCollapsed, model, openFindings, searchSet, showRel, sinceSet, ui, unresolved } from './state.js';
-import { SHAPES, arcDist, esc, num, stripTicks, worstSev } from './util.js';
+import { SHAPES, arcDist, esc, num, stripTicks, worstSev, plural } from './util.js';
 
 /* ------------------------------------------------------------------ graph */
 export let cy = null, curKey = '', userMoved = false, lastLayoutAt = 0, pendingTimer = null, curFocus = null;
@@ -92,7 +92,7 @@ export function showTip(e, d) {
     h = `<div class="p">${esc(d.path)}</div>` + (f && f.analysis ? `<div class="d">${esc(stripTicks(f.analysis.summary))}</div>` : '') + (f ? `<div class="d"><span class="add">+${num(f.additions)}</span> <span class="del">-${num(f.deletions)}</span> · ${esc(f.status)}</div>` : '') + (f ? fileNotes(m, f).map((x) => `<div class="d tipnote">${esc(x)}</div>`).join('') : '');
   } else if (d.type === 'group') {
     const g = m.groupById.get(d.gid);
-    h = `<div class="p">${esc(d.full || '')}</div>` + (g ? `<div class="d">${g.files.length} files · <span class="add">+${g.add}</span> <span class="del">-${g.del}</span></div>` : '');
+    h = `<div class="p">${esc(d.full || '')}</div>` + (g ? `<div class="d">${plural(g.files.length, 'file')} · <span class="add">+${g.add}</span> <span class="del">-${g.del}</span></div>` : '');
   } else if (d.type === 'root') h = `<div class="p">${esc(S.pr ? S.pr.title : '')}</div>` + (m.unmatched ? `<div class="d tipnote">${esc(m.unmatchedText)} (description check)</div>` : '');
   else if (d.type === 'agg') h = `<div class="p">${esc(d.title)}</div>` + (d.pairs || []).map((x) => `<div class="d">${esc(x)}</div>`).join('') + (d.more ? `<div class="d">+${d.more} more</div>` : '');
   else if (d.type === 'rel') h = `<div class="p"><span class="kchip" style="--c:var(--rel-${d.kind})">${esc(d.kind)}</span></div><div class="d">${esc(disp(d.from))} → ${esc(disp(d.to))}</div><div class="d">${esc(d.reason || '')}</div>`;
@@ -315,7 +315,7 @@ export function placeLabels(want, pos) {
   const boxes = []; // obstacles: node discs and the labels placed so far (model units)
   const hit = (a, b) => a.x1 < b.x2 && b.x1 < a.x2 && a.y1 < b.y2 && b.y1 < a.y2;
   const disc = (p, r) => ({ x1: p.x - r, x2: p.x + r, y1: p.y - r, y2: p.y + r });
-  const files = [];
+  const files = [], groups = [];
   want.forEach((w, id) => {
     const d = w.data;
     if (d.source || d.type === 'badge') return;
@@ -323,10 +323,19 @@ export function placeLabels(want, pos) {
     if (d.type === 'file') files.push({ w, p, d });
     else {
       boxes.push(disc(p, (d.sz || 20) / 2));
-      if (d.type === 'group') { const wd = Math.min(170, String(d.label).length * 7.5); boxes.push({ x1: p.x - wd / 2, x2: p.x + wd / 2, y1: p.y + (d.sz || 40) / 2, y2: p.y + (d.sz || 40) / 2 + 36 }); }
+      if (d.type === 'group') groups.push({ w, p, d, disc: boxes[boxes.length - 1] });
     }
   });
   files.forEach((o) => boxes.push(disc(o.p, (o.d.sz || 20) / 2)));
+  // a group label goes below its node, else above (it must not sit on file discs or other group labels); below if neither is free
+  groups.forEach((o) => {
+    const wd = Math.min(170, String(o.d.label).length * 7.5), r = (o.d.sz || 40) / 2, h = String(o.d.label).split('\n').length * 15 + 6;
+    const below = { x1: o.p.x - wd / 2, x2: o.p.x + wd / 2, y1: o.p.y + r, y2: o.p.y + r + h };
+    const above = { x1: below.x1, x2: below.x2, y1: o.p.y - r - h, y2: o.p.y - r };
+    const free = (b) => boxes.every((x) => x === o.disc || !hit(b, x));
+    if (free(below) || !free(above)) boxes.push(below);
+    else { boxes.push(above); o.w.classes = (o.w.classes || '') + ' lbl-top'; }
+  });
   files.sort((a, b) => (b.d.prio || 0) - (a.d.prio || 0) || (b.d.sz || 0) - (a.d.sz || 0) || String(a.d.path).localeCompare(b.d.path));
   files.forEach((o) => {
     const fs = o.d.risk === 'high' ? 15 : o.d.risk === 'medium' ? 13 : 11, wd = Math.min(o.d.tw || 100, String(o.d.label).length * fs * 0.58 + 6), h = fs * 1.4, r = (o.d.sz || 20) / 2;

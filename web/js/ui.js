@@ -9,7 +9,7 @@ import { renderAsk, sortedNotes } from './notes.js';
 import { renderPanel } from './panels.js';
 import { reviewChip } from './review.js';
 import { S, allCommits, bumpUiv, colorBy, connErr, estMin, fKind, inbox, isCollapsed, legendOpen, model, notesNow, searchSet, showRel, showTimeline, theme, ui, uiv, unresolved } from './state.js';
-import { KINDS, RB, REL_KINDS, ago, esc, fmtMin, fmtN, ic, num, safeUrl } from './util.js';
+import { KINDS, RB, REL_KINDS, ago, esc, fmtMin, fmtN, ic, num, safeUrl, plural } from './util.js';
 
 export function renderHeader() {
   const el = $('header');
@@ -74,7 +74,11 @@ export function accelChips() {
   const m = model();
   let h = '';
   h += reviewChip();
-  if (m.unmatched) h += `<button class="chip warn cbtn keep" data-d="4" data-act="descCheck" title="Where the PR description and the actual change do not line up: ${esc(m.unmatchedText)}. Click for details.">${m.unmatched} mismatch${m.unmatched > 1 ? 'es' : ''}</button>`;
+  if (m.unmatched) {
+    const dn = m.dcN, bad = dn.not_found + dn.partial; // amber only when a claim in the description is not (fully) backed by the change
+    const lbl = bad ? [dn.not_found ? `${dn.not_found} claim${dn.not_found > 1 ? 's' : ''} not found` : '', dn.partial ? `${dn.partial} partial` : ''].filter(Boolean).join(' \u00b7 ') : `${dn.unmentioned} unmentioned`;
+    h += `<button class="chip ${bad ? 'warn ' : ''}cbtn keep" data-d="4" data-act="descCheck" title="Where the PR description and the actual change do not line up: ${esc(m.unmatchedText)}. Click for details.">${lbl}</button>`;
+  }
   if (m.sinceFiles) h += `<button class="chip accent cbtn keep wide ${ui.sinceMode ? 'on' : ''}" data-d="3" data-act="toggleSince" title="Toggle: only files changed since your last review (d)">Since review &middot; ${m.sinceFiles.size} file${m.sinceFiles.size === 1 ? '' : 's'}</button>`;
   const nn = notesNow().length;
   if (nn) h += `<button class="chip cbtn keep ${ui.pop === 'notes' ? 'on' : ''}" data-d="5" data-act="notesPop" title="Your private notes (m)">${nn} note${nn > 1 ? 's' : ''}</button>`;
@@ -163,7 +167,7 @@ export function renderTimelineStrip() {
       <div class="s"><code>${esc(c.short_sha)}</code><span>${esc(c.author)}</span><span>${ago(c.date)}</span>${c._new ? '<span style="color:var(--warn)">not analyzed</span>' : ''}</div></div>`;
   el.classList.toggle('compact', compact);
   el.innerHTML = `<button class="btn tl-all ${!ui.commit ? 'on' : ''}" data-act="allChanges">All changes</button>` +
-    (compact ? `<div class="tl-cur">${selC ? `<b>${l.indexOf(selC) + 1}/${l.length}</b> <code>${esc(selC.short_sha)}</code> ${esc((selC.message || '').split('\n')[0])}<small>${esc(selC.author)} · ${ago(selC.date)}</small>` : `<span class="empty">${l.length} commits — pick one to highlight the files it touched</span>`}</div><div class="tl-dots">` : '') +
+    (compact ? `<div class="tl-cur">${selC ? `<b>${l.indexOf(selC) + 1}/${l.length}</b> <code>${esc(selC.short_sha)}</code> ${esc((selC.message || '').split('\n')[0])}<small>${esc(selC.author)} · ${ago(selC.date)}</small>` : `<span class="empty">${plural(l.length, 'commit')} — pick one to highlight the files it touched</span>`}</div><div class="tl-dots">` : '') +
     (l.length ? l.map(item).join('') : '<span class="empty">No commit information.</span>') +
     (compact ? '</div>' : '') +
     `<span class="empty" style="align-self:center;flex:none"><span class="kbd">[</span> <span class="kbd">]</span> step</span>`;

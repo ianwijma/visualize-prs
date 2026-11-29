@@ -1,5 +1,5 @@
 /* DOM helpers: element lookup, sanitized markdown, toasts, clipboard. */
-import { esc, ic } from './util.js';
+import { esc, ic, resolveRel } from './util.js';
 
 /* ------------------------------------------------------------------ helpers */
 export const $ = (id) => document.getElementById(id);
@@ -23,7 +23,29 @@ if (typeof window !== 'undefined' && window.DOMPurify) {
   });
 }
 // CSP is img-src 'self' data: so remote images cannot load: show them as a link instead
-export function noRemoteImages(frag) {
+// relative links / images -> in-PR file link (#vprf:path#anchor, turned into data-act after sanitizing) or a blob permalink.
+// lc = { base, has(path), blob(path) } from state.linkCtx(); without it relative links stay inert.
+export function relinkHtml(html, lc) {
+  if (!lc) return html;
+  const t = document.createElement('template'); t.innerHTML = html;
+  t.content.querySelectorAll('a[href], img[src]').forEach((n) => {
+    const isA = n.tagName === 'A', attr = isA ? 'href' : 'src', v = n.getAttribute(attr) || '';
+    if (v.startsWith('#')) return;
+    const r = resolveRel(lc.base, v);
+    if (!r) return;
+    if (isA && r.path && lc.has(r.path)) n.setAttribute('href', '#vprf:' + encodeURIComponent(r.path) + (r.anchor ? '#' + encodeURIComponent(r.anchor) : ''));
+    else if (isA && !r.path) n.setAttribute('href', '#vprf:#' + encodeURIComponent(r.anchor));
+    else { const u = r.path ? lc.blob(r.path) : ''; if (u) n.setAttribute(attr, u); else n.removeAttribute(attr); }
+  });
+  return t.innerHTML;
+}
+const LCTX_SAFE = /^#vprf:([^#]*)(?:#(.*))?$/;
+export function noRemoteImages(frag, lc) {
+  if (lc) frag.querySelectorAll('a[href^="#"]').forEach((a) => {
+    const h = a.getAttribute('href'), m = LCTX_SAFE.exec(h);
+    const path = m ? decodeURIComponent(m[1] || '') : '', anchor = m ? decodeURIComponent(m[2] || '') : decodeURIComponent(h.slice(1));
+    a.setAttribute('href', '#'); a.setAttribute('data-act', 'mdLink'); a.setAttribute('data-path', path); a.setAttribute('data-anchor', anchor);
+  });
   frag.querySelectorAll('img').forEach((img) => {
     const alt = (img.getAttribute('alt') || '').trim(), src = img.getAttribute('src') || '';
     const label = '[image' + (alt ? ': ' + alt : '') + ']';
@@ -36,11 +58,11 @@ export function noRemoteImages(frag) {
     img.replaceWith(el);
   });
 }
-export function md(t) {
+export function md(t, lc) {
   if (!t) return '';
   try {
-    const frag = DOMPurify.sanitize(marked.parse(String(t), { gfm: true, breaks: false }), PURIFY);
-    noRemoteImages(frag);
+    const frag = DOMPurify.sanitize(relinkHtml(marked.parse(String(t), { gfm: true, breaks: false }), lc), PURIFY);
+    noRemoteImages(frag, lc);
     const d = document.createElement('div'); d.appendChild(frag);
     return d.innerHTML;
   } catch (e) { return '<p>' + esc(t) + '</p>'; }

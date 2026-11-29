@@ -2,7 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
-import { ixPair, ixMap, notesToMarkdown, sugBlockFor, fenceFor, shortNames, blockLines, fmtN, normUrl, hashStr, codeSpan } from './util.js';
+import { resolveRel, blobUrl, slugify, costRange, plural, ixPair, ixMap, notesToMarkdown, sugBlockFor, fenceFor, shortNames, blockLines, fmtN, normUrl, hashStr, codeSpan } from './util.js';
 
 const require = createRequire(import.meta.url);
 const marked = require('../vendor/marked.min.js');
@@ -102,4 +102,26 @@ test('misc helpers', () => {
   assert.equal(normUrl(' HTTPS://GitHub.com/A/B/pull/1/ '), 'https://github.com/a/b/pull/1');
   assert.equal(hashStr('abc'), hashStr('abc'));
   assert.notEqual(hashStr('abc'), hashStr('abd'));
+});
+
+test('resolveRel', () => {
+  assert.deepEqual(resolveRel('docs/a.md', 'b.md'), { path: 'docs/b.md', anchor: '' });
+  assert.deepEqual(resolveRel('docs/a.md', './sub/../c.md#Intro'), { path: 'docs/c.md', anchor: 'Intro' });
+  assert.deepEqual(resolveRel('docs/guide/a.md', '../../README.md?x=1'), { path: 'README.md', anchor: '' });
+  assert.deepEqual(resolveRel('docs/a.md', '/src/x.rs'), { path: 'src/x.rs', anchor: '' });
+  assert.deepEqual(resolveRel('README.md', 'my%20file.md'), { path: 'my file.md', anchor: '' });
+  assert.deepEqual(resolveRel('a.md', '#top'), { path: '', anchor: 'top' });
+  assert.equal(resolveRel('a.md', '../x.md'), null);
+  for (const u of ['javascript:alert(1)', 'https://x.io/a', 'mailto:a@b.c', '//evil.io/x', 'data:text/html,x', '']) assert.equal(resolveRel('a.md', u), null, u);
+});
+test('blobUrl / slugify / costRange / plural', () => {
+  assert.equal(blobUrl('https://github.com/o/r/pull/5', 'github', 'abc', 'docs/a b.md'), 'https://github.com/o/r/blob/abc/docs/a%20b.md');
+  assert.equal(blobUrl('https://bitbucket.org/ws/repo/pull-requests/5', 'bitbucket', 'abc', 'x.md'), 'https://bitbucket.org/ws/repo/src/abc/x.md');
+  assert.equal(blobUrl('nonsense', 'github', 'abc', 'x'), '');
+  assert.equal(slugify('Getting Started: the 2nd step!'), 'getting-started-the-2nd-step');
+  assert.equal(costRange(0.3), '≈$0.21–0.39');
+  assert.equal(costRange(0), '≈$0.00');
+  assert.equal(plural(1, 'commit'), '1 commit');
+  assert.equal(plural(2, 'file'), '2 files');
+  assert.equal(plural(0, 'finding'), '0 findings');
 });

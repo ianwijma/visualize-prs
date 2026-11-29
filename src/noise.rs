@@ -730,6 +730,30 @@ fn logic_additions(f: &FileDiff) -> usize {
         .count()
 }
 
+fn symbol_re() -> &'static Regex {
+    static R: OnceLock<Regex> = OnceLock::new();
+    R.get_or_init(|| Regex::new(r"\b(?:fn|func|def|function|class|struct|enum|trait|interface|type)\s+([A-Za-z_][A-Za-z0-9_]{3,})").unwrap())
+}
+
+/// Does the (added) text of the PR's test files mention this file: its path (with or without extension), its stem
+/// (3+ chars) or a function / type it adds?
+fn mentioned_in(test_text: &str, test_lower: &str, f: &FileDiff, st: &str) -> bool {
+    if test_text.is_empty() {
+        return false;
+    }
+    let path = f.path.to_ascii_lowercase();
+    let no_ext = path.rsplit_once('.').map(|(a, _)| a.to_string()).unwrap_or_else(|| path.clone());
+    if test_lower.contains(&path) || test_lower.contains(&no_ext) || (st.len() >= 3 && test_lower.contains(st)) {
+        return true;
+    }
+    f.hunks
+        .iter()
+        .flat_map(|h| &h.lines)
+        .filter(|l| l.kind == LineKind::Add && !l.noise)
+        .filter_map(|l| symbol_re().captures(&l.text))
+        .any(|c| test_text.contains(&c[1]))
+}
+
 /// `kind: code` files with real new logic and neither a `tests` relationship, a test file in the PR
 /// named after them, nor tests in the file itself. Conservative: noise-dominated files, members of a
 /// mechanical pattern (the exemplar excepted) and small edits are never flagged.
@@ -746,6 +770,16 @@ pub fn mark_untested(files: &mut [FileDiff], rels: &[Relationship], patterns: &[
     };
     let test_names: Vec<String> =
         files.iter().filter(|f| is_test(f)).map(|f| file_name(&f.path).to_ascii_lowercase()).collect();
+    // added lines of all test files in the PR: a test that mentions a file's stem, path or a symbol it adds counts as covering it
+    let test_text: String = files
+        .iter()
+        .filter(|f| is_test(f))
+        .flat_map(|f| f.hunks.iter().flat_map(|h| &h.lines))
+        .filter(|l| l.kind == LineKind::Add)
+        .map(|l| l.text.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    let test_lower = test_text.to_ascii_lowercase();
     let flags: Vec<bool> = files
         .iter()
         .map(|f| {
@@ -769,7 +803,10 @@ pub fn mark_untested(files: &mut [FileDiff], rels: &[Relationship], patterns: &[
                 return false;
             }
             let st = stem(&f.path);
-            !(st.len() >= 2 && test_names.iter().any(|n| n.contains(&st)))
+            if st.len() >= 2 && test_names.iter().any(|n| n.contains(&st)) {
+                return false;
+            }
+            !mentioned_in(&test_text, &test_lower, f, &st)
         })
         .collect();
     for (f, u) in files.iter_mut().zip(flags) {
@@ -942,6 +979,23 @@ mod tests {
                 ("src/api.rs", false) // tests relationship
             ]
         );
+    }
+
+    #[test]
+    fn untested_skipped_when_tests_mention_it() {
+        let logic = |extra: &str| format!("@@ -1 +1,9 @@\n a\n+{extra}\n{}", (0..7).map(|i| format!("+let v{i} = compute({i});\n")).collect::<String>());
+        let mut files = many(&["src/db.rs"], &logic("pub fn fetch_rows() {}"));
+        files.extend(many(&["src/cache.rs"], &logic("pub fn warm() {}")));
+        files.extend(many(&["tests/it.rs"], "@@ -0,0 +1,2 @@\n+use app::fetch_rows;\n+fn t() { fetch_rows(); }\n"));
+        analysed(&mut files, &["code", "code", "test"]);
+        mark_untested(&mut files, &[], &[]);
+        assert!(!files[0].untested, "a test calls the added function");
+        assert!(files[1].untested);
+        let mut files = many(&["src/store/cache.rs"], &logic("pub fn warm() {}"));
+        files.extend(many(&["tests/it.rs"], "@@ -0,0 +1 @@\n+let c = Cache::new(); // store/cache\n"));
+        analysed(&mut files, &["code", "test"]);
+        mark_untested(&mut files, &[], &[]);
+        assert!(!files[0].untested, "a test mentions the stem");
     }
 
     #[test]

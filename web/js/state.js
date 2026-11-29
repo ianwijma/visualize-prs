@@ -1,6 +1,6 @@
 /* Client model: server state S, UI state, derived model, per-PR stores and selectors. Imports only util/dom (no cycles back into the UI). */
 import { $ } from './dom.js';
-import { SEV, agCls, agName, basename, esc, guessKind, num, okTheme, shortNames, topDir } from './util.js';
+import { SEV, blobUrl, agCls, agName, basename, esc, guessKind, num, okTheme, shortNames, topDir } from './util.js';
 
 export const qs = new URLSearchParams(location.search);
 export let MOCK = qs.get('mock'); // dev fixtures only ('1' | 'big' | 'real' | 'progress' | 'watch' | 'idle' | 'evil' | null); probed at boot, cleared when /assets/dev is not embedded
@@ -161,7 +161,7 @@ export function model() {
       if (need && (tot + g.files.length <= 40 || (tot === 0 && g.files.length <= 60))) { expanded.add(g.id); tot += g.files.length; }
     });
   }
-  const m = { short, untestedMany, untestedN, expanded, files, byPath, groups, provisional, fileGroup, rels, relOut, relIn, order, findings, groupById: new Map(groups.map((g) => [g.id, g])), patOf, patExemplar, threads, sinceFiles, unmatched, unmatchedText };
+  const m = { dcN, short, untestedMany, untestedN, expanded, files, byPath, groups, provisional, fileGroup, rels, relOut, relIn, order, findings, groupById: new Map(groups.map((g) => [g.id, g])), patOf, patExemplar, threads, sinceFiles, unmatched, unmatchedText };
   modelCache = { sig: S._sig, m };
   return m;
 }
@@ -252,3 +252,10 @@ export const setSessionData = (v) => { sessionData = v; return v; };
 // ES imports are read-only: other modules change shared state through these
 export const bumpUiv = () => { uiv++; };
 export const nextNoteSeq = () => noteSeq++;
+
+// link context for rendered markdown: relative links resolve against `base` (the file's path, '' for PR-level text)
+export function linkCtx(base) {
+  if (!S || !S.pr) return null;
+  const pr = S.pr;
+  return { base: base || '', has: (p) => (S.files || []).some((f) => f.path === p), blob: (p) => blobUrl(pr.url, pr.provider, pr.head_sha, p) };
+}

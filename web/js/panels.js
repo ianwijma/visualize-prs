@@ -3,8 +3,8 @@ import { $, md, mdi } from './dom.js';
 import { allChanges, diveGroup, startReview, stepCommit } from './nav.js';
 import { focusFEdit } from './notes.js';
 import { findingHtml, reviewSection } from './review.js';
-import { S, allCommits, commitCache, commitFiles, disp, estMin, fKind, fRisk, isCollapsed, model, openFindings, reviewedOf, ui, uiv, unresolved } from './state.js';
-import { RB, ago, dirname, dt, esc, fmtMin, ic, isBot, num, worstSev } from './util.js';
+import { S, allCommits, commitCache, commitFiles, disp, estMin, fKind, fRisk, isCollapsed, linkCtx, model, openFindings, reviewedOf, ui, uiv, unresolved } from './state.js';
+import { RB, ago, dirname, dt, esc, fmtMin, ic, isBot, num, plural, worstSev } from './util.js';
 
 /* ------------------------------------------------------------------ rendering: panel */
 export const kchip = (k) => `<span class="kchip" style="--c:var(--rel-${esc(k)}, var(--rel-related))">${esc(k)}</span>`;
@@ -71,11 +71,11 @@ export function prPanel(m) {
     const sg = m.fileGroup.get(nextP || m.order[0]);
     if (!m.provisional && m.order.length) h += `<div class="actions startrow"><button class="btn primary big" data-act="startReview">${nextP ? (nv ? 'Continue review' : 'Start review') : 'Review again'}: ${sg.n}. ${esc(sg.title)} ${ic('arrow-right')}</button><span class="empty" style="padding:0">${nv}/${m.order.length} reviewed</span></div>`;
     h += `<h3>${m.provisional ? 'Areas (provisional)' : 'Review order'}<span class="grow"></span></h3><div class="list">` +
-      m.groups.map((gr) => { const nvg = reviewedOf(gr); return `<div class="row" ${RB} data-act="selGroup" data-id="${esc(gr.id)}"><span class="num">${gr.n}</span><div class="tx"><b>${esc(gr.title)}</b><div>${gr.files.length} files · <span class="add">+${gr.add}</span> <span class="del">&minus;${gr.del}</span> · <span class="${nvg === gr.files.length ? 'vwd' : ''}">${nvg}/${gr.files.length} reviewed</span></div></div>${gr.risk.high ? `<span class="risk high">${gr.risk.high} high</span>` : ''}</div>`; }).join('') + '</div>';
+      m.groups.map((gr) => { const nvg = reviewedOf(gr); return `<div class="row" ${RB} data-act="selGroup" data-id="${esc(gr.id)}"><span class="num">${gr.n}</span><div class="tx"><b>${esc(gr.title)}</b><div>${plural(gr.files.length, 'file')} · <span class="add">+${gr.add}</span> <span class="del">&minus;${gr.del}</span> · <span class="${nvg === gr.files.length ? 'vwd' : ''}">${nvg}/${gr.files.length} reviewed</span></div></div>${gr.risk.high ? `<span class="risk high">${gr.risk.high} high</span>` : ''}</div>`; }).join('') + '</div>';
   }
-  if (m.untestedMany) h += `<p class="empty" style="padding:0;margin:8px 0">${m.untestedMany} code files have no test changes</p>`;
+  if (m.untestedMany) h += `<p class="empty" style="padding:0;margin:8px 0">${plural(m.untestedMany, 'code file')} ${m.untestedMany === 1 ? 'has' : 'have'} no test changes</p>`;
   h += reviewSection(m);
-  if (p.body && p.body.trim()) h += `<details class="fold" ${!g ? 'open' : ''}><summary>PR description</summary><div class="in md">${md(p.body)}</div></details>`;
+  if (p.body && p.body.trim()) h += `<details class="fold" ${!g ? 'open' : ''}><summary>PR description</summary><div class="in md">${md(p.body, linkCtx(''))}</div></details>`;
   h += descCheckHtml(m);
   const gen = (p.comments || []);
   if (gen.length) {
@@ -106,7 +106,7 @@ export function descCheckHtml(m) {
   </div></details>`;
 }
 export function commentHtml(c, inTimeline) {
-  return `<div class="tle${inTimeline ? '' : ' cmtle'}"><div class="th"><b>${esc(c.author)}</b><span>${inTimeline ? 'commented ' : ''}${ago(c.created_at)}</span>${c.path ? `<button class="lnk" data-act="selFileLine" data-path="${esc(c.path)}" data-line="${esc(c.line || '')}">${esc(c.path)}${c.line ? ':' + esc(c.line) : ''}</button>` : ''}</div><div class="tb2 cmt md">${md(c.body)}</div></div>`;
+  return `<div class="tle${inTimeline ? '' : ' cmtle'}"><div class="th"><b>${esc(c.author)}</b><span>${inTimeline ? 'commented ' : ''}${ago(c.created_at)}</span>${c.path ? `<button class="lnk" data-act="selFileLine" data-path="${esc(c.path)}" data-line="${esc(c.line || '')}">${esc(c.path)}${c.line ? ':' + esc(c.line) : ''}</button>` : ''}</div><div class="tb2 cmt md">${md(c.body, linkCtx(c.path || ''))}</div></div>`;
 }
 export function timelineTab(m) {
   const p = S.pr;
@@ -130,7 +130,7 @@ export function groupPanel(m, g) {
   const nf = files.reduce((a, f) => a + openFindings(m, f.path).length, 0);
   return `<div class="pn"><div class="crumbline"><button class="lnk" data-act="selPr">${ic('arrow-left')} PR overview</button></div>
     <h2 style="margin-top:var(--sp-4)"><span class="num-c lg">${g.n}</span>${esc(g.title)}</h2>
-    <div class="sub"><span>${g.files.length} files</span><span class="stat"><span class="add">+${g.add}</span> <span class="del">&minus;${g.del}</span></span><span class="${reviewedOf(g) === g.files.length && g.files.length ? 'vwd' : ''}">${reviewedOf(g)}/${g.files.length} reviewed</span>${!m.provisional && files.some((f) => estMin(f) > 0) ? `<span title="Rough estimate of the time to review this group">${fmtMin(files.reduce((a, f) => a + estMin(f), 0))}</span>` : ''}${nf ? `${sevBadge(files.flatMap((f) => openFindings(m, f.path)))}<span>findings</span>` : ''}${m.provisional ? '<span class="chip">provisional</span>' : ''}</div>
+    <div class="sub"><span>${plural(g.files.length, 'file')}</span><span class="stat"><span class="add">+${g.add}</span> <span class="del">&minus;${g.del}</span></span><span class="${reviewedOf(g) === g.files.length && g.files.length ? 'vwd' : ''}">${reviewedOf(g)}/${g.files.length} reviewed</span>${!m.provisional && files.some((f) => estMin(f) > 0) ? `<span title="Rough estimate of the time to review this group">${fmtMin(files.reduce((a, f) => a + estMin(f), 0))}</span>` : ''}${nf ? `${sevBadge(files.flatMap((f) => openFindings(m, f.path)))}<span>findings</span>` : ''}${m.provisional ? '<span class="chip">provisional</span>' : ''}</div>
     <div class="riskbar" title="Risk distribution">${rb}</div>
     <div class="sub" style="font-size:11.5px">${['high', 'medium', 'low'].filter((r) => g.risk[r]).map((r) => `<span><span class="dot ${r}"></span> ${g.risk[r]} ${r}</span>`).join('')}${g.risk.none ? `<span>${g.risk.none} unanalyzed</span>` : ''}</div>
     ${g.summary ? `<h3>Summary<span class="grow"></span></h3><div class="md">${md(g.summary)}</div>` : m.provisional && S.stage !== 'ready' ? '<p class="pending" style="margin-top:14px">Waiting for the grouping pass…</p>' : ''}

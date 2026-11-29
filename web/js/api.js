@@ -124,7 +124,8 @@ export async function poll() {
 }
 // the pinned PR is gone from the server's session (vpr restarted): back to the landing page with a fresh session list
 export function vprRestarted() {
-  pin = null; pinTyped = false; foreign = null; pendingOpen = null;
+  const old = (S && S.pr && S.pr.url) || (/^https?:\/\//i.test(pin || '') ? pin : null);
+  pin = null; pinTyped = false; foreign = null; pendingOpen = old; // offer to re-open (and re-analyse) the PR this tab was showing
   toast('vpr restarted, the session is empty', true);
   try { const q = new URLSearchParams(location.search); q.delete('pr'); history.replaceState(null, '', q.toString() ? '?' + q : location.pathname); } catch (e) { /* ignore */ }
   setSessionData(null); setInbox(null); setInboxLoading(false);

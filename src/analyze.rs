@@ -653,11 +653,11 @@ pub fn tiny_graph(title: &str, files: &[FileDiff], hints: &[Hint]) -> Graph {
         .filter_map(|p| files.iter().find(|f| &f.path == p))
         .map(|f| match f.analysis.as_ref().map(|a| a.summary.trim()).filter(|s| !s.is_empty()) {
             Some(s) if files.len() == 1 => s.to_string(),
-            Some(s) => format!("{}: {s}", f.path),
-            None => format!("Changes {}.", f.path),
+            Some(s) => format!("- `{}`: {s}", f.path),
+            None => format!("- `{}`: changed.", f.path),
         })
         .collect::<Vec<_>>()
-        .join(" ");
+        .join("\n");
     let title = if title.trim().is_empty() { "Changes".to_string() } else { title.trim().to_string() };
     let group = Group {
         id: "g1".into(),
@@ -695,7 +695,7 @@ mod tests {
         assert_eq!(g.groups[0].files, g.groups[0].file_order);
         assert_eq!(g.review_order, p(&["g1"]));
         assert_eq!(g.relationships.len(), 1);
-        assert!(g.overview.contains("b.rs: Does B.") && g.overview.contains("Changes a.rs."), "{}", g.overview);
+        assert!(g.overview.contains("- `b.rs`: Does B.") && g.overview.contains("- `a.rs`: changed."), "{}", g.overview);
         let one = tiny_graph("", &files[..1], &[]);
         assert_eq!((one.overview.as_str(), one.groups[0].title.as_str()), ("Does B.", "Changes"));
     }

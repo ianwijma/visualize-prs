@@ -17,7 +17,7 @@ export function prItem(pr, cur, o) {
 }
 export const sessionNow = () => sessionData || (inbox && inbox.session) || [];
 export function sessionItem(s) {
-  const cur = s.active || (S && S.pr && S.pr.url === s.url || keyOf(S) === normUrl(s.url));
+  const cur = !!(S && S.pr && (S.pr.url === s.url || keyOf(S) === normUrl(s.url))); // this tab's PR only (s.active is the server-wide active slot)
   const working = ['fetching', 'categorizing', 'relating'].includes(s.stage);
   const st = working ? '<span class="chip accent"><span class="spinner xs"></span>analysing\u2026</span>' : s.stage === 'error' ? '<span class="chip danger">error</span>' : s.stage === 'ready' ? '<span class="chip ok">ready</span>' : '';
   const rs = s.review_status === 'running' ? '<span class="chip accent"><span class="spinner xs"></span>AI reviewing\u2026</span>' : s.review_status === 'done' ? '<span class="chip">AI reviewed</span>' : s.review_status === 'error' ? '<span class="chip danger">review failed</span>' : '';

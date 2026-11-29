@@ -4,7 +4,7 @@ import { $, md, mdi, toast } from './dom.js';
 import { dvFiles, flashLine, openDiff } from './nav.js';
 import { saveFEdit } from './notes.js';
 import { S, agAvail, agLabel, agMark, agStatus, bump, cardsOf, isBb, isDis, model, noteOf, notesNow, openCards, ui } from './state.js';
-import { SEV, agName, basename, esc, fmtDur, fmtN, ic, ixPair, lineRef, lineText, num, sugBlockFor } from './util.js';
+import { SEV, agName, basename, costRange, esc, fmtDur, fmtN, ic, ixPair, lineRef, lineText, num, sugBlockFor } from './util.js';
 
 export function selAgents() {
   if (!ui.rvSel) ui.rvSel = new Set(S.review_agents.filter((a) => a.available !== false).map((a) => a.id));
@@ -116,6 +116,7 @@ export function reviewChip() {
     full = 'Review \u00b7 ' + done.map(seg).join(' \u00b7 ') + (err.length ? ' \u00b7 ' + err.map(agName).join(', ') + ' failed' : '');
     cmp = 'Review \u00b7 ' + doneCmp + (err.length ? ` \u00b7 ${err.length} failed` : '');
   } else { cls = 'danger'; full = cmp = 'Review failed'; }
+  if (full.length > 36) full = cmp; // one wording in every view: per-agent only when short, else the compact text (the tooltip has the per-agent detail)
   return `<button class="chip ${cls} cbtn keep" data-act="goReview" title="${esc(tip)}">${spin}<span class="rvfull">${esc(full)}</span><span class="rvcmp">${esc(cmp)}</span></button>`;
 }
 export const VERDICT = { approve: 'Approve', comment: 'Comment', request_changes: 'Request changes' };
@@ -123,7 +124,7 @@ export const VERDICT = { approve: 'Approve', comment: 'Comment', request_changes
 export function estHtml(id) {
   const e = S.review_estimate && S.review_estimate[id];
   if (!e || typeof e !== 'object') return '';
-  if (e.est_cost_usd != null && Number.isFinite(+e.est_cost_usd)) return `<span class="agest" title="Rough estimate from the size of the diff (${fmtN(e.input_chars)} characters of input). Actual cost may differ.">\u2248$${(+e.est_cost_usd).toFixed(2)}</span>`;
+  if (e.est_cost_usd != null && Number.isFinite(+e.est_cost_usd)) return `<span class="agest" title="Rough estimate from the size of the diff (${fmtN(e.input_chars)} characters of input). Expect roughly +-30%.">${costRange(+e.est_cost_usd)}</span>`;
   return `<span class="agest" title="No per-run charge: runs against your ${esc(agName(id))} subscription.">uses your ${esc(agName(id))} plan</span>`;
 }
 export function agentRow(a, sel, ready) {

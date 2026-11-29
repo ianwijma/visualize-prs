@@ -146,3 +146,36 @@ export function ixMap(lines) {
 /* ------------------------------------------------------------------ inbox / landing */
 export const linesOf = (p) => num(p.additions) + num(p.deletions);
 export const nFiles = (p) => (p.changed_files != null ? num(p.changed_files) : p.files != null && p.files > 0 ? num(p.files) : null);
+
+// resolve a markdown link target against the file it appears in; -> {path, anchor} (repo-relative) or null (external, scheme, or escapes the repo root)
+export function resolveRel(base, href) {
+  let h = String(href || '').trim();
+  if (!h || /^[a-z][a-z0-9+.-]*:/i.test(h) || h.startsWith('//')) return null;
+  let anchor = '';
+  const hi = h.indexOf('#'); if (hi >= 0) { anchor = h.slice(hi + 1); h = h.slice(0, hi); }
+  const qi = h.indexOf('?'); if (qi >= 0) h = h.slice(0, qi);
+  try { h = decodeURIComponent(h); anchor = decodeURIComponent(anchor); } catch (e) { /* keep raw */ }
+  if (!h) return { path: '', anchor };
+  const parts = h.startsWith('/') ? [] : String(base || '').split('/').slice(0, -1);
+  for (const seg of h.split('/')) {
+    if (seg === '' || seg === '.') continue;
+    if (seg === '..') { if (!parts.length) return null; parts.pop(); } else parts.push(seg);
+  }
+  return { path: parts.join('/'), anchor };
+}
+// GitHub / Bitbucket permalink to a file at a commit; '' when the PR url is not understood
+export function blobUrl(prUrl, provider, sha, path) {
+  const m = /^(https?:\/\/[^/]+)\/([^/]+)\/([^/]+)\//i.exec(String(prUrl || ''));
+  if (!m || !sha) return '';
+  const enc = String(path).split('/').map(encodeURIComponent).join('/');
+  return provider === 'bitbucket' ? `https://bitbucket.org/${m[2]}/${m[3]}/src/${sha}/${enc}` : `${m[1]}/${m[2]}/${m[3]}/blob/${sha}/${enc}`;
+}
+// heading text -> GitHub-style anchor slug
+export function slugify(t) { return String(t).trim().toLowerCase().replace(/[^\p{L}\p{N}\s_-]/gu, '').replace(/\s/g, '-'); }
+// "≈$0.25–0.45" for a point estimate (±30%); a single figure when both ends round alike
+export function costRange(c) {
+  const lo = (c * 0.7).toFixed(2), hi = (c * 1.3).toFixed(2);
+  return lo === hi ? '≈$' + lo : `≈$${lo}–${hi}`;
+}
+// count + noun with a regular plural: plural(1,'file') -> "1 file", plural(2,'file') -> "2 files"
+export function plural(n, word, pl) { return `${n} ${+n === 1 ? word : pl || word + 's'}`; }
