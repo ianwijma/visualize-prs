@@ -4,7 +4,7 @@ import { allChanges, diveGroup, startReview, stepCommit } from './nav.js';
 import { focusFEdit } from './notes.js';
 import { findingHtml, reviewSection } from './review.js';
 import { S, allCommits, commitCache, commitFiles, disp, estMin, fKind, fRisk, isCollapsed, linkCtx, model, openFindings, reviewedOf, ui, uiv, unresolved } from './state.js';
-import { RB, ago, dirname, dt, esc, fmtMin, ic, isBot, num, plural, worstSev } from './util.js';
+import { RB, ago, dirname, dt, esc, fmtMin, ic, isBot, num, plural, statUnknown, worstSev } from './util.js';
 
 /* ------------------------------------------------------------------ rendering: panel */
 export const kchip = (k) => `<span class="kchip" style="--c:var(--rel-${esc(k)}, var(--rel-related))">${esc(k)}</span>`;
@@ -37,7 +37,7 @@ export function commitStat(sha, p) {
 }
 export const fileMark = (p) => (ui.reviewed.has(p) ? `<span class="vchk" title="Reviewed">${ic('check')}</span> ` : ui.seen.has(p) ? `<span class="seen" title="Opened, not marked reviewed">${ic('circle-dot')}</span> ` : '');
 export const sevBadge = (fl, cls) => { const ws = worstSev(fl); return fl.length ? `<span class="badge sv sev-${ws}${cls ? ' ' + cls : ''}" title="${fl.length} AI finding${fl.length > 1 ? 's' : ''} (worst: ${ws})">${fl.length}</span>` : ''; };
-export const statHtml = (s, cls) => (s ? `<span class="stat${cls ? ' ' + cls : ''}"><span class="add">+${num(s.additions)}</span> <span class="del">&minus;${num(s.deletions)}</span></span>` : '');
+export const statHtml = (s, cls) => (s && statUnknown(s) ? `<span class="stat${cls ? ' ' + cls : ''}" title="Line counts unknown: the host left this file out of its diff">\u00b1?</span>` : s ? `<span class="stat${cls ? ' ' + cls : ''}"><span class="add">+${num(s.additions)}</span> <span class="del">&minus;${num(s.deletions)}</span></span>` : '');
 export function fileRow(m, f, sha) {
   const d = dirname(f.path);
   return `<div class="row" ${RB} data-act="selFile" data-path="${esc(f.path)}" title="${esc(f.path)}"><span class="dot ${esc(fRisk(f))}"></span><span class="nm">${fileMark(f.path)}${esc(disp(f.path))}${d ? ` <small>${esc(d)}</small>` : ''}</span>${sevBadge(openFindings(m, f.path))}${statHtml(sha ? commitStat(sha, f.path) : f)}</div>`;
@@ -147,7 +147,7 @@ export function filePanel(m, f) {
   const cs = ui.commit ? commitFiles(allCommits().find((c) => c.sha === ui.commit)) : null;
   return `<div class="pn"><div class="crumbline"><button class="lnk" data-act="selPr">${ic('arrow-left')} PR</button>${g ? `${ic('chevron-right', 'sep')}<button class="lnk" data-act="selGroup" data-id="${esc(g.id)}">${g.n}. ${esc(g.title)}</button>` : ''}</div>
     <div class="path">${f.old_path ? `<span class="old">${esc(f.old_path)}</span>` : ''}${esc(f.path)}</div>
-    <div class="sub"><span class="chip ${f.status === 'added' ? 'ok' : f.status === 'deleted' ? 'danger' : f.status === 'renamed' ? 'accent' : ''}">${esc(f.status)}</span><span class="stat"><span class="add">+${num(f.additions)}</span> <span class="del">&minus;${num(f.deletions)}</span></span><span>${esc(fKind(f))}</span>${a && a.category ? `<span class="chip">${esc(a.category)}</span>` : ''}${f.binary ? '<span class="chip">binary</span>' : ''}</div>
+    <div class="sub"><span class="chip ${f.status === 'added' ? 'ok' : f.status === 'deleted' ? 'danger' : f.status === 'renamed' ? 'accent' : ''}">${esc(f.status)}</span>${statHtml(f)}<span>${esc(fKind(f))}</span>${a && a.category ? `<span class="chip">${esc(a.category)}</span>` : ''}${f.binary ? '<span class="chip">binary</span>' : ''}</div>
     <div class="actions"><button class="btn primary" data-act="viewDiff" data-path="${esc(f.path)}">View diff <span class="kbd">Enter</span></button>${cs && cs.includes(f.path) ? `<button class="btn" data-act="viewCommitDiff" data-path="${esc(f.path)}">This commit's change</button>` : ''}</div>
     <h3>Summary<span class="grow"></span>${riskTag(a && a.risk)}</h3>
     ${a ? `<div class="md"><p>${mdi(a.summary)}</p></div>` : S.stage === 'ready' ? '<p class="pending">Not analyzed (AI failed).</p>' : `<div class="skel"></div><div class="skel" style="width:75%"></div><p class="pending">Not analyzed yet.</p>`}

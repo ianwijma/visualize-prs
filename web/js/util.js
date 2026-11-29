@@ -160,6 +160,8 @@ export function ixMap(lines) {
   return out;
 }
 /* ------------------------------------------------------------------ inbox / landing */
+// a file the host left out of its diff: 0/0 counts mean unknown, not zero
+export const statUnknown = (f) => !!(f && f.truncated && !num(f.additions) && !num(f.deletions));
 export const linesOf = (p) => num(p.additions) + num(p.deletions);
 export const nFiles = (p) => (p.changed_files != null ? num(p.changed_files) : p.files != null && p.files > 0 ? num(p.files) : null);
 
@@ -191,9 +193,9 @@ export function blobUrl(prUrl, provider, sha, path, headRepo) {
 }
 // heading text -> GitHub-style anchor slug
 export function slugify(t) { return String(t).trim().toLowerCase().replace(/[^\p{L}\p{N}\s_-]/gu, '').replace(/\s/g, '-'); }
-// "≈$0.25–0.45" for a point estimate (±30%); a single figure when both ends round alike
+// "≈$0.25–0.45" for a point estimate (-40% / +30%); a single figure when both ends round alike
 export function costRange(c) {
-  const lo = (c * 0.7).toFixed(2), hi = (c * 1.3).toFixed(2);
+  const lo = (c * 0.6).toFixed(2), hi = (c * 1.3).toFixed(2);
   return lo === hi ? '≈$' + lo : `≈$${lo}–${hi}`;
 }
 // count + noun with a regular plural: plural(1,'file') -> "1 file", plural(2,'file') -> "2 files"

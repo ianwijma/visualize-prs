@@ -125,7 +125,7 @@ export async function poll() {
 // the pinned PR is gone from the server's session (vpr restarted): back to the landing page with a fresh session list
 export function vprRestarted() {
   const old = (S && S.pr && S.pr.url) || (/^https?:\/\//i.test(pin || '') ? pin : null);
-  pin = null; pinTyped = false; foreign = null; pendingOpen = old; // offer to re-open (and re-analyse) the PR this tab was showing
+  pin = null; pinTyped = false; foreign = null; pendingOpen = old; pendingWhy = 'restart'; // offer to re-open (and re-analyse) the PR this tab was showing
   toast('vpr restarted, the session is empty', true);
   try { const q = new URLSearchParams(location.search); q.delete('pr'); history.replaceState(null, '', q.toString() ? '?' + q : location.pathname); } catch (e) { /* ignore */ }
   setSessionData(null); setInbox(null); setInboxLoading(false);
@@ -233,13 +233,13 @@ export function onState(st) {
   refresh();
 }
 // ?pr= may come from another website: only switch PR (and spend AI calls) for one already in this session, else ask first
-export let pendingOpen = null, devNotice = '';
+export let pendingOpen = null, pendingWhy = '', devNotice = '';
 export async function autoOpen(want) {
   if (!/^https?:\/\//i.test(want)) return;
   const ses = await getSession();
   const norm = (u) => String(u || '').replace(/\/+$/, '').toLowerCase();
   if (ses && ses.some((x) => norm(x.url) === norm(want))) { openPr(want); return; }
-  pendingOpen = want; refresh();
+  pendingOpen = want; pendingWhy = ''; refresh();
 }
 export function prLabel(u) {
   const g = /github\.com\/([^/]+\/[^/]+)\/pull\/(\d+)/.exec(u) || /bitbucket\.org\/([^/]+\/[^/]+)\/pull-requests\/(\d+)/.exec(u);
@@ -296,7 +296,9 @@ export async function openPr(url, force) {
   bootDeep = false; pin = slot.key ? String(slot.key) : url; pinTyped = !slot.key; pinGen = slot.generation == null ? null : slot.generation; foreign = null; resub(); // this tab now follows the PR it just opened
   captureReviewed();
   if (force) prStore(url).explain.clear(); // hunks may have changed: old explanations no longer apply
+  const keepSince = !!force && ui.sinceMode && !!(S && S.pr && S.pr.url === url && S.since_review); // a re-analysis of the same PR keeps 'since review' on
   resetUi(); resetGraph(); closeDiffDom();
+  if (keepSince) ui.sinceMode = true;
   setS({ stage: 'fetching', generation: (S ? S.generation : 0) + 0.5, progress: { done: 0, total: 0, message: 'Starting…' }, error: null, pr: null, files: [], graph: null, review: { status: 'idle' }, _sig: 'x' + Date.now() });
   const p = new URLSearchParams(location.search); p.set('pr', url);
   try { history.replaceState(null, '', '?' + p.toString()); } catch (e) { /* ignore */ }

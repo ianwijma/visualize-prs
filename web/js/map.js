@@ -3,7 +3,7 @@ import { $, cv } from './dom.js';
 import { diveGroup, openDiff, selectFile, selectGroup, selectPr } from './nav.js';
 import { kchip } from './panels.js';
 import { S, colorBy, commitSet, disp, fKind, fRisk, isCollapsed, model, openFindings, searchSet, showRel, sinceSet, ui, unresolved } from './state.js';
-import { SHAPES, arcDist, esc, num, stripTicks, worstSev, plural } from './util.js';
+import { SHAPES, arcDist, esc, num, stripTicks, statUnknown, worstSev, plural } from './util.js';
 
 /* ------------------------------------------------------------------ graph */
 export let cy = null, curKey = '', userMoved = false, lastLayoutAt = 0, pendingTimer = null, curFocus = null;
@@ -89,7 +89,7 @@ export function showTip(e, d) {
   let h = '';
   if (d.type === 'file' || d.type === 'ghost') {
     const f = m.byPath.get(d.path);
-    h = `<div class="p">${esc(d.path)}</div>` + (f && f.analysis ? `<div class="d">${esc(stripTicks(f.analysis.summary))}</div>` : '') + (f ? `<div class="d"><span class="add">+${num(f.additions)}</span> <span class="del">-${num(f.deletions)}</span> · ${esc(f.status)}</div>` : '') + (f ? fileNotes(m, f).map((x) => `<div class="d tipnote">${esc(x)}</div>`).join('') : '');
+    h = `<div class="p">${esc(d.path)}</div>` + (f && f.analysis ? `<div class="d">${esc(stripTicks(f.analysis.summary))}</div>` : '') + (f ? `<div class="d">${statUnknown(f) ? '<span>\u00b1?</span>' : `<span class="add">+${num(f.additions)}</span> <span class="del">-${num(f.deletions)}</span>`} · ${esc(f.status)}</div>` : '') + (f ? fileNotes(m, f).map((x) => `<div class="d tipnote">${esc(x)}</div>`).join('') : '');
   } else if (d.type === 'group') {
     const g = m.groupById.get(d.gid);
     h = `<div class="p">${esc(d.full || '')}</div>` + (g ? `<div class="d">${plural(g.files.length, 'file')} · <span class="add">+${g.add}</span> <span class="del">-${g.del}</span></div>` : '');
@@ -329,11 +329,15 @@ export function placeLabels(want, pos) {
   files.forEach((o) => boxes.push(disc(o.p, (o.d.sz || 20) / 2)));
   // a group label goes below its node, else above (it must not sit on file discs or other group labels); below if neither is free
   groups.forEach((o) => {
-    const wd = Math.min(170, String(o.d.label).length * 7.5), r = (o.d.sz || 40) / 2, h = String(o.d.label).split('\n').length * 15 + 6;
+    // model-unit label size at the zoom the view will have: font and wrap width are counter-scaled (scaleLabels), titles wrap at 170px
+    const zz = cy && cy.nodes().length ? Math.min(1.15, cy.zoom()) : 0.8, fs = Math.max(13, 12 / zz), tw = 170 / Math.min(1, zz), cpl = Math.max(6, Math.floor(tw / (fs * 0.6)));
+    const lines = String(o.d.label).split('\n').reduce((a, l) => a + Math.max(1, Math.ceil(l.length / cpl)), 0);
+    const longest = String(o.d.label).split('\n').reduce((a, l) => Math.max(a, l.length), 1), wd = (longest > cpl ? tw : longest * fs * 0.6) + 10, r = (o.d.sz || 40) / 2, h = 7 + lines * fs * 1.3 + 4;
     const below = { x1: o.p.x - wd / 2, x2: o.p.x + wd / 2, y1: o.p.y + r, y2: o.p.y + r + h };
     const above = { x1: below.x1, x2: below.x2, y1: o.p.y - r - h, y2: o.p.y - r };
     const free = (b) => boxes.every((x) => x === o.disc || !hit(b, x));
-    if (free(below) || !free(above)) boxes.push(below);
+    const nhit = (b) => boxes.filter((x) => x !== o.disc && hit(b, x)).length;
+    if (free(below) || (!free(above) && nhit(below) <= nhit(above))) boxes.push(below);
     else { boxes.push(above); o.w.classes = (o.w.classes || '') + ' lbl-top'; }
   });
   files.sort((a, b) => (b.d.prio || 0) - (a.d.prio || 0) || (b.d.sz || 0) - (a.d.sz || 0) || String(a.d.path).localeCompare(b.d.path));

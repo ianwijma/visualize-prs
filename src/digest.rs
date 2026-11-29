@@ -478,8 +478,8 @@ fn render_md(st: &State, level: u8, since_only: bool) -> String {
     }
     let _ = writeln!(
         o,
-        "\n---\nvpr digest \u{b7} {} AI calls \u{b7} ${:.2} \u{b7} {:.0}s{}",
-        st.stats.ai_calls,
+        "\n---\nvpr digest \u{b7} {} \u{b7} ${:.2} \u{b7} {:.0}s{}",
+        count(st.stats.ai_calls as usize, "AI call"),
         st.stats.cost_usd,
         st.stats.elapsed_ms as f64 / 1000.0,
         if level > 0 { format!(" \u{b7} compacted (level {level}); every file with its summary is in digest.json") } else { String::new() }
@@ -569,9 +569,9 @@ fn warnings(st: &State) -> Vec<String> {
     }
     if let Some(rc) = st.review_context.as_ref().filter(|rc| rc.failed > 0) {
         w.push(format!(
-            "reviewer file context incomplete: {} of {} head file(s) could not be fetched ({}); reviewers saw the diff without those files",
+            "reviewer file context incomplete: {} of {} could not be fetched ({}); reviewers saw the diff without those files",
             rc.failed,
-            rc.failed + rc.fetched,
+            count(rc.failed + rc.fetched, "head file"),
             clip(&rc.reason, 160)
         ));
     }
@@ -586,7 +586,7 @@ fn warnings(st: &State) -> Vec<String> {
     }
     for (note, paths) in noted {
         let shown: Vec<String> = paths.iter().take(3).map(|p| format!("`{p}`")).collect();
-        w.push(format!("{} file(s) {note}: {}{}", paths.len(), shown.join(", "), if paths.len() > 3 { ", ..." } else { "" }));
+        w.push(format!("{} {note}: {}{}", count(paths.len(), "file"), shown.join(", "), if paths.len() > 3 { ", ..." } else { "" }));
     }
     w.truncate(10);
     w
@@ -1398,7 +1398,7 @@ mod tests {
         st.files = vec![lock];
         let w = warnings(&st);
         assert!(w[0].contains("38 of 40") && w[0].contains("Bitbucket returned 404"), "{w:?}");
-        assert!(w[1].contains("1 file(s) excluded from Bitbucket's diff") && w[1].contains("yarn.lock"), "{w:?}");
+        assert!(w[1].contains("1 file excluded from Bitbucket's diff") && w[1].contains("yarn.lock"), "{w:?}");
         assert!(json(&st)["warnings"].as_array().unwrap().len() == 2);
         assert!(markdown(&st, false).contains("38 of 40"));
         st.review_context = Some(ReviewContext { fetched: 5, failed: 0, reason: String::new() });

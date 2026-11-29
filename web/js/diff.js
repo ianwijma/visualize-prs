@@ -21,7 +21,7 @@ export function threadHtml(t) {
   const key = 'T' + t._i, open = ui.openThreads.has(key);
   const cs = t.comments || [], c0 = cs[0] || {};
   const snip = stripMd(c0.body);
-  return `<div class="callout thread ${t.resolved ? 'resolved' : ''} ${t.outdated ? 'outdated' : ''}"><button class="thead" data-act="toggleThread" data-key="${key}">${ic(open ? 'chevron-down' : 'chevron-right')}${ic('message')}<b>${esc(c0.author || 'thread')}</b><span class="tsnip">${esc(snip.slice(0, 110))}</span>${cs.length > 1 ? `<span class="chip">${cs.length}</span>` : ''}${t.resolved ? '<span class="chip ok">resolved</span>' : '<span class="chip accent">open</span>'}${t.outdated ? '<span class="chip">outdated</span>' : ''}</button>${open ? `<div class="tbody">${cs.map((c) => `<div class="tc"><div class="th"><b>${esc(c.author)}</b><span>${ago(c.created_at)}</span></div><div class="md">${md(c.body)}</div></div>`).join('')}</div>` : ''}</div>`;
+  return `<div class="callout thread ${t.resolved ? 'resolved' : ''} ${t.outdated ? 'outdated' : ''}"><button class="thead" data-act="toggleThread" data-key="${key}">${ic(open ? 'chevron-down' : 'chevron-right')}${ic('message')}<b>${esc(c0.author || 'thread')}</b><span class="tsnip">${esc(snip.slice(0, 110))}</span>${cs.length > 1 ? `<span class="chip">${cs.length}</span>` : ''}${t.resolved ? '<span class="chip ok">resolved</span>' : '<span class="chip accent">open</span>'}${t.outdated ? '<span class="chip">outdated</span>' : ''}</button>${open ? `<div class="tbody">${cs.map((c) => `<div class="tc"><div class="th"><b>${esc(c.author)}</b><span>${ago(c.created_at)}</span></div><div class="md">${md(c.body, linkCtx(t.path))}</div></div>`).join('')}</div>` : ''}</div>`;
 }
 export function noteBox(n) {
   return `<tr class="note"><td colspan="4"><div class="callout note"><div class="ch">${ic('note')}<span class="ctag">Note &middot; private</span><span class="grow"></span><button class="btn sm ghost" data-act="editNote" data-id="${n.id}">Edit</button><button class="btn sm ghost icon" data-act="delNote" data-id="${n.id}" title="Delete" aria-label="Delete note">${ic('x')}</button></div><div class="md">${md(n.text)}</div></div></td></tr>`;
@@ -186,6 +186,7 @@ export function renderedMd(f) {
   return parts.join('\n').replace(/\n{4,}/g, '\n\n\n');
 }
 
+const isMd0 = (p) => /\.(md|mdx|markdown)$/i.test(p || '');
 export function renderDiff() {
   const el = $('diffview');
   if (!ui.diff || !S.pr) { el.hidden = true; el._k = ''; return; }
@@ -237,6 +238,7 @@ export function renderDiff() {
         main = bl ? `<div class="partial info">Full file at the PR head${hf.data.truncated ? ' (truncated by the server)' : ''}. The bar marks blocks with changed lines.</div><div class="dv-rendered md">${bl}</div>` : `<div class="dv-rendered md">${md(renderedMd(f), linkCtx(f.path))}</div>`;
       } else main = `${f.status !== 'added' ? `<div class="partial">${hf && hf.loading ? 'Loading the full file\u2026 meanwhile' : 'Partial view:'} rebuilt from the changed hunks only (unchanged parts of the file are not available).</div>` : ''}<div class="dv-rendered md">${md(renderedMd(f), linkCtx(f.path))}</div>`;
     }
+    else if (f.truncated && f.note && !(f.hunks || []).length) main = `<div class="dv-notice">No diff for this file: ${esc(f.note)}.</div>`;
     else if (!(f.hunks || []).length) main = '<div class="dv-notice">No textual changes (rename, mode change or empty file).</div>';
     else {
       main = (dv.orphan.length ? `<div class="orphanf"><h3>File-level findings</h3>${dv.orphan.map((x) => findingHtml(x, 'diff')).join('')}</div>` : '') +
@@ -260,7 +262,7 @@ export function renderDiff() {
     <button class="btn mapbtn${tinyPr ? ' sm' : ''}" data-act="closeDiff" title="Back to the map (Esc)">${ic('arrow-left')} ${tinyPr ? 'Map' : 'Back to map'} <span class="kbd">Esc</span></button>
     <div class="ttl"><div class="crumb"><a ${RB} data-act="closeDiff">PR #${esc(S.pr.number)}</a>${isCommit ? ` / commit <code>${esc(c ? c.short_sha : d.commit.slice(0, 7))}</code>${c ? ' — ' + esc((c.message || '').split('\n')[0]) : ''}` : g ? ` / ${g.n}. ${esc(g.title)}` : ''}${paths.length ? ` &middot; file ${idx + 1} of ${paths.length}` : ''}</div>
       <div class="fp">${fp && fp.old_path ? `<span style="color:var(--text-faint)">${esc(fp.old_path)} ${ic('arrow-right')} </span>` : ''}${esc(d.path || '')}</div></div>
-    ${fp ? `<span class="chip ${fp.status === 'added' ? 'ok' : fp.status === 'deleted' ? 'danger' : fp.status === 'renamed' ? 'accent' : ''}">${esc(fp.status)}</span><span class="stat"><span class="add">+${num(fp.additions)}</span> <span class="del">&minus;${num(fp.deletions)}</span></span>` : ''}
+    ${fp ? `<span class="chip ${fp.status === 'added' ? 'ok' : fp.status === 'deleted' ? 'danger' : fp.status === 'renamed' ? 'accent' : ''}">${esc(fp.status)}</span>${statHtml(fp)}` : ''}
     ${isMdFile ? `<button class="btn ${d.rendered ? 'on' : ''}" data-act="toggleRendered">Rendered</button>` : ''}
     ${isCommit ? `<button class="btn sm" data-act="stepCommit" data-d="-1" ${ci <= 0 ? 'disabled' : ''}>${ic('arrow-left')} Commit <span class="kbd">[</span></button><button class="btn sm" data-act="stepCommit" data-d="1" ${ci >= cl.length - 1 ? 'disabled' : ''}>Commit ${ic('arrow-right')} <span class="kbd">]</span></button><button class="btn" data-act="allChanges">All changes</button>`
       : inCommit ? `<button class="btn" data-act="viewCommitDiff" data-path="${esc(d.path)}">This commit's change</button>` : ''}
@@ -273,6 +275,10 @@ export function renderDiff() {
   if (dm) dm.scrollTop = same ? st.main : 0;
   if (dn) { dn.scrollTop = st.nav; const cur = dn.querySelector('.row.cur'); if (cur && !same) cur.scrollIntoView({ block: 'nearest' }); }
   if (d.line && !same) setTimeout(() => flashLine(d.line), 30);
+  if (d.anchor) {
+    const hfNow = d.rendered && isMd0(d.path) && !isCommit && f && f.status !== 'deleted' ? headFile(f) : null;
+    if (!hfNow || !hfNow.loading) { const a = d.anchor; d.anchor = null; scrollAnchor(a); }
+  }
   focusFEdit();
   if (ui.noteEdit) { const ta = el.querySelector('.note-ta'); if (ta) { ta.focus(); const n = ta.value.length; ta.setSelectionRange(n, n); } }
 }

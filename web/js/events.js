@@ -9,7 +9,6 @@ import { goReview, jumpStep, runReview, selAgents, toggleDismiss } from './revie
 import { S, agStatus, bump, curPath, inbox, isCollapsed, legendOpen, model, noteOf, notesNow, setColorBy, setInbox, setLegendOpen, setShowRel, setShowTimeline, setSumOpen, setTheme, showRel, showTimeline, sinceList, sumOpen, theme, ui } from './state.js';
 import { applyTheme, askPermission, hoverHunk, refresh, setHoverHunk, updateToolbar } from './ui.js';
 import { fmtDur } from './util.js';
-import { scrollAnchor } from './diff.js';
 
 /* ------------------------------------------------------------------ events */
 document.addEventListener('click', (e) => {
@@ -30,7 +29,7 @@ document.addEventListener('click', (e) => {
     case 'mdLink': {
       const tgt = d.path && model().byPath.has(d.path) ? d.path : null;
       if (tgt && (!ui.diff || ui.diff.path !== tgt || ui.diff.commit)) { openDiff(tgt); ui.diff.rendered = /\.(md|mdx|markdown)$/i.test(tgt); bump(); }
-      if (d.anchor) setTimeout(() => scrollAnchor(d.anchor), 80);
+      if (d.anchor && ui.diff) { ui.diff.anchor = d.anchor; bump(); } // applied by renderDiff once the (head) file has rendered
       break;
     }
     case 'selPr': selectPr(); break;

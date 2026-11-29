@@ -124,7 +124,7 @@ export const VERDICT = { approve: 'Approve', comment: 'Comment', request_changes
 export function estHtml(id) {
   const e = S.review_estimate && S.review_estimate[id];
   if (!e || typeof e !== 'object') return '';
-  if (e.est_cost_usd != null && Number.isFinite(+e.est_cost_usd)) return `<span class="agest" title="Rough estimate from the size of the diff (${fmtN(e.input_chars)} characters of input). Expect roughly +-30%.">${costRange(+e.est_cost_usd)}</span>`;
+  if (e.est_cost_usd != null && Number.isFinite(+e.est_cost_usd)) return `<span class="agest" title="Rough estimate from the size of the diff (${fmtN(e.input_chars)} characters of input). Expect roughly -40% / +30%.">${costRange(+e.est_cost_usd)}</span>`;
   return `<span class="agest" title="No per-run charge: runs against your ${esc(agName(id))} subscription.">uses your ${esc(agName(id))} plan</span>`;
 }
 export function agentRow(a, sel, ready) {

@@ -856,15 +856,12 @@ pub fn review_input(pr: &Pr, graph: &Graph, files: &[FileDiff], budget: usize, c
 
 /// Assumed output of an Opus review (findings plus thinking), in tokens, for the cost estimate. Calibrated on two real
 /// reviews: 550k chars -> $1.27 and 206k chars -> $0.94 (both within ~10% of the formula below).
-/// Output allowance: a fixed base plus a share that grows with the prompt (more files -> more findings), capped.
-const EST_OUTPUT_BASE_TOKENS: f64 = 8_000.0;
-const EST_OUTPUT_MAX_TOKENS: f64 = 25_000.0;
-
-/// Rough Claude review cost from the prompt size: input tokens ~ chars / 3.5, at $5 per million input tokens, plus
-/// an output allowance (8k + chars / 40 tokens, at most 25k) at $25 per million output tokens (Opus list pricing). The UI shows +-30%.
+/// Rough Claude review cost from the prompt size. A saturating curve fitted to observed runs (about 12k chars ->
+/// $0.12, 31k -> $0.30, 206k -> $0.94, 550k -> $1.27): small prompts are cheap, big ones flatten out because the
+/// output (and what the agent chooses to read) is capped. The UI shows -40% / +30%.
 pub fn estimate_claude_cost(input_chars: usize) -> f64 {
-    let out = (EST_OUTPUT_BASE_TOKENS + input_chars as f64 / 40.0).min(EST_OUTPUT_MAX_TOKENS);
-    let cost = input_chars as f64 / 3.5 * 5.0 / 1e6 + out * 25.0 / 1e6;
+    let c = input_chars as f64;
+    let cost = 0.95 * (1.0 - (-c / 90_000.0).exp()) + c * 0.5e-6;
     (cost * 100.0).round() / 100.0
 }
 
@@ -1830,12 +1827,12 @@ mod tests {
         let (c, x) = (&e["claude"], &e["codex"]);
         assert_eq!(c.input_chars, x.input_chars);
         assert!(c.input_chars as usize >= REVIEW_SYSTEM.len());
-        assert!(c.est_cost_usd.unwrap() >= 0.2 && x.est_cost_usd.is_none());
-        // 500k chars ~ 143k tokens: about $0.71 of input plus the 20.5k-token output allowance ($0.51)
+        assert!(c.est_cost_usd.unwrap() >= 0.03 && x.est_cost_usd.is_none());
+        // fitted to observed runs: 550k -> $1.27, 31k -> $0.30, a small 3-file PR (~12k) -> $0.11
         let big = estimate_claude_cost(500_000);
-        assert!(big > 1.1 && big < 1.35, "{big}");
+        assert!(big > 1.1 && big < 1.3, "{big}");
         let mid = estimate_claude_cost(31_000);
-        assert!(mid > 0.2 && mid < 0.3, "{mid}");
+        assert!(mid > 0.25 && mid < 0.35, "{mid}");
         assert!(estimate_claude_cost(100_000) < big);
     }
 

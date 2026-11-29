@@ -1,5 +1,5 @@
 /* Header, banner, timeline strip, toolbar, legend, crumbs, refresh(). */
-import { devNotice, foreign, pendingOpen, pin, prLabel } from './api.js';
+import { devNotice, foreign, pendingOpen, pendingWhy, pin, prLabel } from './api.js';
 import { renderDiff } from './diff.js';
 import { $, md } from './dom.js';
 import { renderInbox } from './inbox.js';
@@ -32,7 +32,7 @@ export function renderHeader() {
     const item = (h, drop, cls) => `<span class="mi${cls ? ' ' + cls : ''}"${drop ? ` data-d="${drop}"` : ''}>${SEP}${h}</span>`;
     meta = `<span>${esc(p.author)}</span>` +
       item(`<span class="br mono" title="${esc(p.base)} \u2190 ${esc(p.head)}">${esc(p.base)} ${ic('arrow-left')} ${esc(p.head)}</span>`, 0) +
-      item(`<span class="stat"><span class="add">+${fmtN(p.additions || 0)}</span> <span class="del">&minus;${fmtN(p.deletions || 0)}</span></span>`, 2) +
+      (nF || p.additions || p.deletions ? item(`<span class="stat"><span class="add">+${fmtN(p.additions || 0)}</span> <span class="del">&minus;${fmtN(p.deletions || 0)}</span></span>`, 2) : '') +
       item(`<span>${nF} file${nF === 1 ? '' : 's'}</span>`, 2) +
       item(`<span>${esc(nc)} commit${nc === 1 ? '' : 's'}</span>`, 1) +
       (nF ? item(`<span class="keep${ui.reviewed.size ? ' vwd' : ''}" title="Files you marked reviewed (press v, or the Reviewed button). Merely opening a file does not count.">${ui.reviewed.size}/${nF} reviewed</span>`, 0, 'keep') : '') + accelChips();
@@ -41,7 +41,7 @@ export function renderHeader() {
   const pct = prog.total ? Math.round((100 * prog.done) / prog.total) : 0;
   let right = '';
   if (running) right += `<div class="progmsg"><span class="spinner"></span><b title="${esc(prog.message || '')}">${esc(prog.message || S.stage)}</b></div>`;
-  else if (S.stats && S.stage === 'ready') right += `<div class="stats" title="AI usage for this PR">${esc(num(S.stats.ai_calls))} AI calls · $${num(S.stats.cost_usd).toFixed(2)} · ${(num(S.stats.elapsed_ms) / 1000).toFixed(0)}s</div>`;
+  else if (S.stats && S.stage === 'ready') right += `<div class="stats" title="AI usage for this PR">${plural(num(S.stats.ai_calls), 'AI call')} · $${num(S.stats.cost_usd).toFixed(2)} · ${(num(S.stats.elapsed_ms) / 1000).toFixed(0)}s</div>`;
   if (connErr) right += `<span class="chip danger" title="${esc(connErr)}">server unreachable</span>`;
   right += `<button class="btn ${showTimeline ? 'on' : ''}" data-act="toggleTimeline" title="Commit timeline">Commits${nCommits ? ` <span class="chip ${newN ? 'warn' : ''}">${nCommits}</span>` : ''}</button>`;
   right += `<button class="btn" data-act="openInbox" title="PR inbox and this session's PRs">Inbox</button>`;
@@ -115,13 +115,13 @@ export function renderBanner() {
   const el = $('banner');
   const w = S.watch, nw = (w && w.new_commits) || [];
   const watchVisible = nw.length && ui.watchDismissed !== w.latest_head_sha;
-  const key = [S.stage, S.error, ui.errDismissed, watchVisible, nw.length, w && w.latest_head_sha, pendingOpen, devNotice, foreign && foreign.url, pin].join('|');
+  const key = [S.stage, S.error, ui.errDismissed, watchVisible, nw.length, w && w.latest_head_sha, pendingOpen, pendingWhy, devNotice, foreign && foreign.url, pin].join('|');
   if (el._k === key) return;
   el._k = key;
   let h = '';
   if (devNotice) h += `<div class="banner warn"><div class="grow"><b>Mock mode unavailable</b><small style="color:var(--text)">${esc(devNotice)}</small></div><button class="btn ghost" data-act="dismissDev">Dismiss</button></div>`;
   if (foreign) h += `<div class="banner watch"><div class="grow">Another window opened ${esc(prLabel(foreign.url))}<small>This window shows ${esc(pin ? prLabel(pin) : 'another PR')}. Switch to follow the other one, or stay here.</small></div><button class="btn primary" data-act="foreignSwitch">Switch</button><button class="btn" data-act="foreignStay">Stay</button></div>`;
-  if (pendingOpen) h += `<div class="banner watch"><div class="grow">Open ${esc(prLabel(pendingOpen))} and analyse it?<small>Requested by the page address. This starts AI calls on your account, so vpr asks first.</small></div><button class="btn primary" data-act="confirmOpen">Analyse</button><button class="btn ghost" data-act="dismissOpen">Dismiss</button></div>`;
+  if (pendingOpen) h += `<div class="banner watch"><div class="grow">Open ${esc(prLabel(pendingOpen))} and analyse it?<small>${pendingWhy === 'restart' ? 'vpr was restarted.' : 'Requested by the page address.'} This starts AI calls on your account, so vpr asks first.</small></div><button class="btn primary" data-act="confirmOpen">Analyse</button><button class="btn ghost" data-act="dismissOpen">Dismiss</button></div>`;
   if (S.stage === 'error') h += `<div class="banner error"><div class="grow"><b>Something went wrong</b><small style="color:var(--text);white-space:pre-wrap">${esc(S.error || 'Unknown error')}</small></div>${S.pr ? `<button class="btn" data-act="reanalyze">Retry</button>` : ''}<button class="btn" data-act="openInbox">Open another PR</button></div>`;
   if (S.stage !== 'error' && S.error && ui.errDismissed !== S.error) h += `<div class="banner warn"><div class="grow"><b>Warning</b><small style="color:var(--text);white-space:pre-wrap">${esc(S.error)}</small></div><button class="btn ghost" data-act="dismissErr">Dismiss</button></div>`;
   if (watchVisible) h += `<div class="banner watch"><div class="grow">${nw.length} new commit${nw.length > 1 ? 's' : ''} pushed to this PR<small>${esc(nw.map((c) => c.short_sha + ' ' + (c.message || '').split('\n')[0]).join(' · '))}</small></div><button class="btn" data-act="showNew">View</button><button class="btn primary" data-act="reanalyze">Re-analyze</button><button class="btn ghost" data-act="dismissWatch">Dismiss</button></div>`;

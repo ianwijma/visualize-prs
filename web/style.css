@@ -378,7 +378,7 @@ code.subst { font: var(--fs-11) var(--mono); background: var(--bg-elev2); border
 /* ---- diff view ---- */
 #diffview { position: absolute; inset: 0; background: var(--bg); z-index: 30; display: flex; flex-direction: column; }
 .dv-head { flex: none; display: flex; align-items: center; gap: var(--sp-5); padding: var(--sp-4) var(--sp-6); background: var(--bg-elev); border-bottom: 1px solid var(--border); flex-wrap: wrap; }
-.dv-head .ttl { min-width: 0; flex: 1; }
+.dv-head .ttl { min-width: min(100%, 240px); flex: 1 1 240px; }
 .dv-head .crumb { font-size: var(--fs-12); color: var(--text-dim); } .dv-head .crumb a { cursor: pointer; }
 .dv-head .fp { font: var(--fw-600) var(--fs-14) var(--mono); word-break: break-all; }
 .dv-body { flex: 1; min-height: 0; display: flex; }

@@ -119,7 +119,7 @@ test('blobUrl / slugify / costRange / plural', () => {
   assert.equal(blobUrl('https://bitbucket.org/ws/repo/pull-requests/5', 'bitbucket', 'abc', 'x.md'), 'https://bitbucket.org/ws/repo/src/abc/x.md');
   assert.equal(blobUrl('nonsense', 'github', 'abc', 'x'), '');
   assert.equal(slugify('Getting Started: the 2nd step!'), 'getting-started-the-2nd-step');
-  assert.equal(costRange(0.3), '≈$0.21–0.39');
+  assert.equal(costRange(0.3), '≈$0.18–0.39');
   assert.equal(costRange(0), '≈$0.00');
   assert.equal(plural(1, 'commit'), '1 commit');
   assert.equal(plural(2, 'file'), '2 files');

@@ -108,7 +108,10 @@ pub fn guess_kind(path: &str) -> &'static str {
 
 /// Cheap, AI-free analysis for files that do not deserve a model call.
 pub fn deterministic_analysis(f: &FileDiff) -> Option<Analysis> {
+    // a file the host left out of its diff has unknown counts: say nothing rather than "+0/-0"
+    let unknown = f.truncated && f.additions == 0 && f.deletions == 0;
     let stat = format!("+{}/-{}", f.additions, f.deletions);
+    let sz = if unknown { String::new() } else { format!(" ({stat} lines)") };
     let mk = |category: &str, summary: String, kind: &str| Analysis {
         category: category.into(),
         summary,
@@ -118,22 +121,22 @@ pub fn deterministic_analysis(f: &FileDiff) -> Option<Analysis> {
         key_changes: vec![],
     };
     if f.binary || is_binary_path(&f.path) {
-        return Some(mk("Assets", format!("Binary file {} ({}).", f.status.as_str(), stat), "asset"));
+        return Some(mk("Assets", format!("Binary file {}{}.", f.status.as_str(), if unknown { String::new() } else { format!(" ({stat})") }), "asset"));
     }
     if is_lockfile(&f.path) {
         return Some(mk(
             "Dependencies",
-            format!("Lockfile {} ({stat} lines). Machine-generated; review the matching manifest change instead.", f.status.as_str()),
+            format!("Lockfile {}{sz}. Machine-generated; review the matching manifest change instead.", f.status.as_str()),
             "generated",
         ));
     }
     if is_generated_path(&f.path) || has_generated_marker(f) {
-        return Some(mk("Generated", format!("Generated or build-output file {} ({stat} lines).", f.status.as_str()), "generated"));
+        return Some(mk("Generated", format!("Generated or build-output file {}{sz}.", f.status.as_str()), "generated"));
     }
     if f.truncated {
         return Some(mk(
             "Large files",
-            format!("Diff too large to be provided by the host ({stat} lines); not analysed."),
+            format!("Diff too large to be provided by the host{sz}; not analysed."),
             guess_kind(&f.path),
         ));
     }

@@ -136,9 +136,10 @@ pub async fn fetch(r: &PrRef, head_repo: &str, head_sha: &str, files: &[FileDiff
     })
     .await;
     eprintln!(
-        "vpr: [context] fetched {}/{} file(s) at head{}",
+        "vpr: [context] fetched {} of {} head file{}{}",
         report.fetched,
         report.fetched + report.failed,
+        if report.fetched + report.failed == 1 { "" } else { "s" },
         if report.failed > 0 { format!(" ({} failed: {})", report.failed, report.reason) } else { String::new() }
     );
     (FileContext { files: got }, report)

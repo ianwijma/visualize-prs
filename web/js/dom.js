@@ -35,7 +35,7 @@ export function relinkHtml(html, lc) {
     if (!r) return;
     if (isA && r.path && lc.has(r.path)) n.setAttribute('href', '#vprf:' + encodeURIComponent(r.path) + (r.anchor ? '#' + encodeURIComponent(r.anchor) : ''));
     else if (isA && !r.path) n.setAttribute('href', '#vprf:#' + encodeURIComponent(r.anchor));
-    else { const u = r.path ? lc.blob(r.path) : ''; if (u) n.setAttribute(attr, u); else n.removeAttribute(attr); }
+    else { const u = r.path ? lc.blob(r.path) + (isA && r.anchor ? '#' + encodeURIComponent(r.anchor) : '') : ''; if (u) n.setAttribute(attr, u); else n.removeAttribute(attr); }
   });
   return t.innerHTML;
 }

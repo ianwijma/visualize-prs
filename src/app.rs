@@ -5,6 +5,10 @@ use crate::context::{self, FileContext};
 use crate::model::*;
 use crate::url::{self, PrRef};
 use crate::{ai, analyze, noise, provider};
+
+fn plural(n: usize, word: &str) -> String {
+    format!("{n} {word}{}", if n == 1 { "" } else { "s" })
+}
 use anyhow::{anyhow, bail, Result};
 use futures_util::FutureExt as _;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -485,9 +489,9 @@ impl Shared {
                 Stage::Ready => {
                     let s = &st.stats;
                     format!(
-                        "{} files, {} AI calls, ${:.3}, {:.1}s{}",
-                        st.files.len(),
-                        s.ai_calls,
+                        "{}, {}, ${:.3}, {:.1}s{}",
+                        plural(st.files.len(), "file"),
+                        plural(s.ai_calls as usize, "AI call"),
                         s.cost_usd,
                         slot.finished_ms.unwrap_or(0) as f64 / 1000.0,
                         st.error.as_ref().map(|e| format!(" (warning: {e})")).unwrap_or_default()
@@ -780,11 +784,12 @@ impl Shared {
                 haiku_reported = true;
                 eprintln!("vpr: [timing] haiku done after {:.1}s ({ai_total} files via AI)", t_start.elapsed().as_secs_f64());
                 if crashed > 0 {
-                    warnings.push(format!("{crashed} Haiku task(s) crashed"));
+                    warnings.push(format!("{} crashed", plural(crashed, "Haiku task")));
                 }
                 if failed > 0 {
                     warnings.push(format!(
-                        "Haiku analysis failed for {failed} file(s){}",
+                        "Haiku analysis failed for {}{}",
+                        plural(failed, "file"),
                         first_err.clone().map(|e| format!(": {e}")).unwrap_or_default()
                     ));
                 }

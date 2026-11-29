@@ -697,11 +697,22 @@ fn stem(path: &str) -> String {
     }
     .to_ascii_lowercase();
     if matches!(s.as_str(), "index" | "mod" | "main" | "lib" | "__init__") {
-        if let Some(parent) = path.rsplit('/').nth(1) {
-            return parent.to_ascii_lowercase();
-        }
+        // the directory names the module; "src" (or another layout directory) names nothing
+        let dir = path.rsplit('/').skip(1).find(|d| !matches!(d.to_ascii_lowercase().as_str(), "src" | "lib" | "source" | "sources" | "app" | "pkg"));
+        return dir.map(|d| d.to_ascii_lowercase()).unwrap_or_default();
     }
     s
+}
+
+/// `needle` occurs in `hay` delimited by non-identifier characters on both sides ("tree" is not in "BTreeMap").
+fn has_word(hay: &str, needle: &str) -> bool {
+    if needle.is_empty() {
+        return false;
+    }
+    let id = |c: char| c.is_alphanumeric() || c == '_';
+    hay.match_indices(needle).any(|(i, m)| {
+        !hay[..i].chars().next_back().is_some_and(id) && !hay[i + m.len()..].chars().next().is_some_and(id)
+    })
 }
 
 fn test_marker_re() -> &'static Regex {
@@ -743,7 +754,7 @@ fn mentioned_in(test_text: &str, test_lower: &str, f: &FileDiff, st: &str) -> bo
     }
     let path = f.path.to_ascii_lowercase();
     let no_ext = path.rsplit_once('.').map(|(a, _)| a.to_string()).unwrap_or_else(|| path.clone());
-    if test_lower.contains(&path) || test_lower.contains(&no_ext) || (st.len() >= 3 && test_lower.contains(st)) {
+    if has_word(test_lower, &path) || has_word(test_lower, &no_ext) || (st.len() >= 3 && st != "src" && has_word(test_lower, st)) {
         return true;
     }
     f.hunks
@@ -751,7 +762,7 @@ fn mentioned_in(test_text: &str, test_lower: &str, f: &FileDiff, st: &str) -> bo
         .flat_map(|h| &h.lines)
         .filter(|l| l.kind == LineKind::Add && !l.noise)
         .filter_map(|l| symbol_re().captures(&l.text))
-        .any(|c| test_text.contains(&c[1]))
+        .any(|c| has_word(test_text, &c[1]))
 }
 
 /// `kind: code` files with real new logic and neither a `tests` relationship, a test file in the PR
@@ -958,6 +969,16 @@ mod tests {
         for (f, k) in files.iter_mut().zip(kinds) {
             f.analysis = Some(Analysis { kind: (*k).into(), ..Default::default() });
         }
+    }
+
+    #[test]
+    fn mentions_match_identifiers_not_substrings() {
+        assert!(has_word("use crate::tree;", "tree"));
+        assert!(!has_word("let m: btreemap<u8, u8>;", "tree"));
+        assert!(!has_word("anything", ""));
+        assert_eq!(stem("src/lib.rs"), "");
+        assert_eq!(stem("crates/foo/src/main.rs"), "foo");
+        assert_eq!(stem("pkg/widgets/index.ts"), "widgets");
     }
 
     #[test]
