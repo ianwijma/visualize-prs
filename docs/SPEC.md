@@ -1,0 +1,187 @@
+# vpr — Visualize PR (MVP spec)
+
+`vpr <PR URL>` fetches a GitHub or Bitbucket Cloud pull request with local tools, analyses it with
+Claude through the user's own `claude` CLI login, and opens a local web page that shows the PR as a
+mind map: PR → groups → files, with relationship edges between files. Clicking a node shows its AI
+summary; diving into a node shows the actual diff.
+
+No persistent storage. Every run starts from scratch, everything lives in memory for the lifetime of
+the process. No caches, no migrations.
+
+## CLI
+
+```
+vpr [url] [--port N] [--no-open] [--opus] [--concurrency N] [--haiku-model M] [--sonnet-model M] [--opus-model M]
+```
+
+- `url`: `https://github.com/<owner>/<repo>/pull/<n>` or `https://bitbucket.org/<ws>/<repo>/pull-requests/<n>`
+  (trailing path segments like `/files` and query strings are ignored).
+- Starts the HTTP server on `127.0.0.1` **immediately** (default port 0 = random free port; print the URL),
+  opens the browser (`xdg-open` / `open` / `start`) unless `--no-open`, and runs fetching + AI in the
+  background. The page shows live progress, and the graph appears/updates as stages finish.
+- `--opus`: start the Opus review automatically once the graph is ready (otherwise it is a button in the UI).
+- With no `url`, the page opens on the PR inbox (see below) and nothing is analysed until the user picks a PR.
+- Ctrl-C quits. Models default to the aliases `haiku`, `sonnet`, `opus`.
+
+## Fetching (local tools)
+
+- **GitHub**: `gh` CLI only.
+  - `gh pr view <n> -R owner/repo --json number,title,body,author,state,isDraft,baseRefName,headRefName,labels,reviewRequests,reviews,assignees,additions,deletions,changedFiles,createdAt,updatedAt,url,commits,files,comments`
+  - `gh pr diff <n> -R owner/repo` → unified diff (parse it; this is the source of hunks).
+    If it fails because the diff is too large, fall back to `gh api repos/o/r/pulls/n/files --paginate` and use each file's `patch`.
+- **Bitbucket Cloud**: REST API 2.0 via `curl` (or a Rust HTTP client).
+  Auth from env: `BITBUCKET_TOKEN` (Bearer) or `BITBUCKET_USERNAME` + `BITBUCKET_APP_PASSWORD` (basic).
+  Endpoints: `/2.0/repositories/{ws}/{repo}/pullrequests/{id}`, `.../diff` (unified diff), `.../diffstat`, `.../comments`.
+  Map into the same `Pr` model.
+- Errors (gh missing, not authed, 404) must surface clearly in the terminal and in the UI.
+
+## AI pipeline (via `claude` CLI)
+
+Every call is a subprocess:
+```
+claude -p --model <m> --output-format json --no-session-persistence --tools "" \
+  --strict-mcp-config --setting-sources "" --system-prompt "<task prompt>" --json-schema '<schema>'
+```
+with the user content passed on **stdin** (not argv, diffs are large). Parse stdout JSON, read
+`.structured_output` (fallback: parse `.result` as JSON), check `.is_error`. Record `total_cost_usd`
+and `duration_ms` into stats. Run calls with bounded concurrency (default 8) using tokio.
+These flags keep each call small (~1.5k tokens of overhead) and fast (~1.5s for Haiku). Verified working.
+
+1. **Haiku, per file** (batched: ~1 file per call, or several tiny files per call; truncate a file's
+   diff to ~12k chars and say it was truncated). Returns per file:
+   `{ path, category, summary (1–3 sentences: what changed and why it matters), kind: code|test|docs|config|asset|generated|other, risk: low|medium|high, risk_reason, key_changes: [string] (≤5) }`.
+   The `category` is a short free-text area label (e.g. "Auth", "CI", "API handlers").
+   Files that are binary, lockfiles, or generated get a cheap deterministic summary without an AI call.
+2. **Sonnet, once** (input: PR title/body + every file's path, stats, Haiku output, plus deterministic
+   hints like import/link references found by regex in added lines). Returns:
+   `{ overview (markdown, 1–3 paragraphs), groups: [{ id, title, summary, files: [path] }] (3–12 groups, every file in exactly one group; group by purpose, merge/rename Haiku categories),
+      relationships: [{ from, to, kind: imports|calls|tests|configures|documents|renames|related, reason }],
+      review_order: [group id] }`.
+   For very large PRs (>150 files) send only path + Haiku summary per file.
+3. **Opus review, on demand** (button in UI → `POST /api/review`, or `--opus`): input = the same data the
+   user sees (PR metadata, overview, groups, file summaries, and the diffs, truncated to a budget of
+   ~400k chars total, prioritising high-risk files). Returns
+   `{ verdict: approve|comment|request_changes, summary (markdown), findings: [{ path, line (new-side line or null), severity: critical|major|minor|nit, title, body }] }`.
+   Findings attach to file nodes in the graph (badge) and show inline in the diff view.
+
+Deterministic fallback: if a stage fails, the UI still works — files grouped by top-level directory,
+no summaries, error message shown.
+
+## HTTP API (server in Rust, axum)
+
+All state is in memory (`Arc<RwLock<AppState>>`). The frontend is embedded in the binary
+(`include_str!` / `include_bytes!` of `web/` files), no external CDN needed at runtime.
+
+- `GET /` → `web/index.html`; `GET /assets/*` → other embedded web files.
+- `GET /api/state` → the full `State` JSON below (frontend polls every 1s until `stage == "ready"` and no
+  review is running; an SSE endpoint `GET /api/events` that emits `state` on change is a nice-to-have).
+- `POST /api/review` → starts the Opus review (idempotent while running). Returns 202.
+- `POST /api/open` body `{ "url": "..." }` → switch to another PR: cancel/ignore in-flight work for the old PR
+  (bump a generation counter; results from stale generations are dropped), reset state, start the pipeline
+  from scratch for the new URL. Returns 202. The page URL should reflect the PR (`/?pr=<url>`) so it's shareable
+  within the session.
+- `GET /api/inbox` → `{ "authored": [InboxPr], "review_requested": [InboxPr], "errors": [string] }` where
+  `InboxPr = { provider, url, repo, number, title, author, draft, updated_at, additions?, deletions? }`.
+  GitHub: `gh search prs --author=@me --state=open --json ...` and `gh search prs --review-requested=@me --state=open --json ...`
+  (limit 50 each). Bitbucket (only if credentials are set): `GET /2.0/user` then
+  `GET /2.0/workspaces/{ws}/pullrequests/{uuid}` for `BITBUCKET_WORKSPACE`, splitting authored vs. reviewer;
+  best-effort, failures go into `errors`. Fetched on request, kept in memory only.
+
+### Opus review = private suggestions
+
+The Opus review is **never posted to the PR**. vpr has no write access path at all in the MVP. Findings are
+suggestions for the user to read before writing their own comments: each finding has a "Copy as comment"
+button (copies markdown with `path:line` reference) and a "dismiss" toggle (in-memory, client-side). The UI
+labels the review clearly as "Private — not posted".
+
+### State JSON contract (shared by backend and frontend — do not deviate)
+
+```jsonc
+{
+  "stage": "idle" | "fetching" | "categorizing" | "relating" | "ready" | "error",
+  "generation": 1,           // increments on every /api/open
+  "progress": { "done": 12, "total": 43, "message": "Categorizing files with Haiku (12/43)" },
+  "error": null | "string",
+  "pr": null | {
+    "provider": "github" | "bitbucket",
+    "url": "...", "number": 5, "title": "...", "body": "markdown",
+    "author": "login", "state": "OPEN", "draft": false,
+    "base": "main", "head": "feature/x",
+    "labels": ["..."], "reviewers": ["..."], "assignees": ["..."],
+    "created_at": "...", "updated_at": "...",
+    "additions": 2425, "deletions": 259, "commits": 100,
+    "comments": [{ "author": "...", "body": "...", "path": null | "file", "line": null | 12, "created_at": "..." }]
+  },
+  "files": [{
+    "path": "src/a.rs", "old_path": null | "src/old.rs",
+    "status": "added" | "modified" | "deleted" | "renamed",
+    "additions": 10, "deletions": 2, "binary": false,
+    "hunks": [{ "header": "@@ -1,4 +1,6 @@ fn x", "old_start": 1, "old_lines": 4, "new_start": 1, "new_lines": 6,
+                "lines": [{ "kind": "context" | "add" | "del", "old": 1 | null, "new": 1 | null, "text": "..." }] }],
+    "truncated": false,
+    "analysis": null | { "category": "...", "summary": "...", "kind": "code", "risk": "low", "risk_reason": "...", "key_changes": ["..."] }
+  }],
+  "graph": null | {
+    "overview": "markdown",
+    "groups": [{ "id": "g1", "title": "...", "summary": "...", "files": ["src/a.rs"] }],
+    "relationships": [{ "from": "src/a.rs", "to": "src/b.rs", "kind": "imports", "reason": "..." }],
+    "review_order": ["g1", "g2"]
+  },
+  "review": { "status": "idle" | "running" | "done" | "error", "error": null,
+              "result": null | { "verdict": "...", "summary": "markdown", "findings": [{ "path": "...", "line": 12, "severity": "major", "title": "...", "body": "..." }] } },
+  "stats": { "ai_calls": 44, "cost_usd": 0.31, "elapsed_ms": 23000 }
+}
+```
+
+`files` appear (with hunks, `analysis: null`) as soon as fetching finishes; `analysis` fills in as Haiku
+calls return; `graph` appears after Sonnet. Before Sonnet finishes, the frontend shows a provisional
+graph grouped by `analysis.category` (or top-level directory).
+
+## Frontend (`web/`, plain HTML/CSS/JS, no build step)
+
+Graph library: **Cytoscape.js** vendored into `web/vendor/` (minified file committed to the repo)
+plus a layout extension if needed (e.g. `cytoscape-fcose` + deps, or the built-in `cose`/`breadthfirst`
+/`concentric`). Markdown rendering: vendored `marked` (sanitize: escape HTML or use DOMPurify vendored).
+
+**PR inbox**: a left drawer / switcher (button in the header, also the landing view when no PR is loaded)
+listing "Needs my review" and "Opened by me", each item showing repo, #number, title, author, draft flag,
+updated time. Clicking one calls `POST /api/open` and the page re-renders from scratch with progress. A
+"Open URL…" input lets the user paste any PR URL.
+
+Layout: header bar (PR title, #number, provider, author, base←head, state/draft, +/−, file count,
+labels, reviewers, link to PR, stats/progress), main area = graph canvas, right side panel = details.
+
+- **Mind map**: root node = PR; first ring = groups (sized by lines changed, numbered by review order);
+  leaves = files (colored by risk or kind — toggle; shape/icon by kind; label = filename, full path on hover).
+  Relationship edges between files: dashed, colored by kind, labeled on hover; toggle to show/hide.
+  Group → file edges are the tree edges. Pan/zoom, fit button, search box that highlights matching files.
+- **Click a node** → side panel summary:
+  - PR node: title, metadata, rendered description, AI overview, review order, existing comments, Opus review button/result.
+  - Group node: summary, file list with risk badges and +/−, "Dive in".
+  - File node: AI summary, key changes, risk + reason, relationships (clickable), Opus findings, "View diff".
+- **Dive in** (double-click a node or the button): a group focuses the graph on that group (collapse
+  others, breadcrumb to go back); a file opens a full diff view (overlay or panel expansion) with
+  syntax-neutral, readable unified diff: line numbers old/new, add/del coloring, hunk headers,
+  Opus findings shown inline at their line. Prev/next file navigation in review order. Keyboard: Esc closes,
+  j/k or ←/→ next/prev file.
+- Markdown files: offer a "rendered" toggle in the diff view showing the new version rendered (from
+  context+added lines of hunks; if the file is fully added this is the full document). Images: show
+  "binary file" placeholder (MVP).
+- Progress: while not ready, show a progress bar/message in the header; graph renders provisional data.
+- Theme: dark by default, respects `prefers-color-scheme`; must look polished (spacing, typography,
+  readable at 1280px and 1920px wide).
+
+## Code layout
+
+```
+Cargo.toml            # binary name: vpr
+src/main.rs           # clap CLI, tokio runtime, start server + pipeline
+src/model.rs          # serde types matching the State JSON contract
+src/url.rs            # parse PR URLs (unit tests)
+src/diff.rs           # unified diff parser (unit tests)
+src/provider/github.rs, src/provider/bitbucket.rs
+src/ai.rs             # claude CLI runner + the three stages + prompts + schemas
+src/server.rs         # axum routes, embedded assets
+web/index.html, web/app.js, web/style.css, web/vendor/*
+README.md
+```
