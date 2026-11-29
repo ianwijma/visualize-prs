@@ -232,7 +232,7 @@ src/diff.rs           # unified diff parser (unit tests)
 src/provider/github.rs, src/provider/bitbucket.rs
 src/ai.rs             # claude CLI runner + the three stages + prompts + schemas
 src/server.rs         # axum routes, embedded assets
-web/index.html, web/app.js, web/style.css, web/vendor/*
+web/index.html, web/js/*.js (ES modules, entry main.js), web/style.css, web/vendor/*
 README.md
 ```
 
