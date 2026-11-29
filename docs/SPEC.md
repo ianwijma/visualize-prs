@@ -208,3 +208,60 @@ README.md
   plus a browser Notification (request permission on first user interaction; fall back to banner + title badge
   `(2) vpr`). "Re-analyze" calls `POST /api/open` with the same URL (everything recomputed from scratch, no storage).
   New commits are also listed in the commit timeline marked "new — not analyzed yet".
+
+## Review accelerators (v0.2)
+
+Design rule: **nothing gets in the reviewer's way.** Every feature is either invisible (better ordering),
+a small badge/chip that only appears when there is something to say, a collapsed section, or behind a
+keyboard shortcut. No new default-open panels, no modals, no default-on noise. All state stays in memory.
+
+1. **Description vs. change check** (Sonnet, one extra call, runs in parallel with the relationships call
+   once Haiku is done, so it never delays the graph). Input: title, body, commit message subjects,
+   per-file summaries + key_changes. Output → `state.description_check`:
+   `null | { claims: [{ text, status: "implemented"|"partial"|"not_found", evidence: [path] }], unmentioned: [{ summary, paths: [path] }] }`.
+   UI: a small badge on the PR node and header ("2 unmatched") only when something is partial/not_found/unmentioned;
+   a collapsed "Description check" `<details>` in the PR panel.
+2. **Noise collapsing** (deterministic, Rust, no AI). Each hunk gets `noise: null | { kind: "whitespace"|"moved"|"rename", detail: string }`:
+   whitespace = every del/add pair equal after stripping whitespace; moved = runs of ≥3 deleted lines whose
+   normalized text appears as added lines elsewhere in the PR (detail: "moved to path:line" / "moved from path:line");
+   rename = paired lines that differ only by the same token substitution (detail: "foo → bar ×37").
+   File gets `noise_ratio` (0..1 of changed lines that are noise). Files with noise_ratio==1 are dimmed on the map and
+   sorted last in their group. Diff view collapses noisy hunks into one row (click to expand).
+3. **Since your last review** (GitHub: `gh api repos/o/r/pulls/n/reviews` → the authenticated user's (`gh api user`)
+   latest review `commit_id`; if it differs from head, compare `commit_id...head` with
+   `gh api repos/o/r/compare/A...B` and keep only files that are also in the PR). Bitbucket: skip in MVP
+   (`since_review: null`). → `state.since_review: null | { commit: sha, reviewed_at, commits: [short_sha], files: [path] }`.
+   UI: a header chip "Since your review · 3 commits · 5 files", only when present; clicking it (or `d`) toggles a
+   mode that dims files not in `files` and limits j/k to them. Also: within one process, "Re-analyze" after
+   new commits keeps the frontend's viewed marks for files whose content (hunks) is unchanged (frontend keeps a
+   map path→hash of hunks in memory across generations of the same PR URL).
+4. **Explain / Ask** — `POST /api/ask { question, scope: { kind: "pr"|"group"|"file"|"hunk", id?: string, path?: string, hunk?: number } }`
+   → `{ answer: markdown, refs: [{ path, line }] }` (synchronous, ≤60s). `hunk` scope uses Haiku with the hunk,
+   its file's analysis and the PR title; other scopes use Sonnet with the scope's diffs (budget ~150k chars) plus
+   overview and summaries. History is not kept server-side; the client may pass `history: [{q, a}]` (last 4).
+   UI: in the diff view press `e` (or click the small "Explain" link that appears on hunk-header hover) → an
+   inline explanation row under that hunk header. `?` opens a one-line ask bar at the bottom of the screen scoped to the
+   current selection (PR/group/file); answers appear in a collapsible drawer above the bar with clickable refs; Esc closes.
+5. **Review-once patterns** (deterministic fingerprint + one Haiku call per cluster for the label). Fingerprint
+   per file = set of normalized changed lines (strip whitespace; for rename noise, the token pair). Cluster files with
+   Jaccard ≥ 0.8 (≥3 files). → `state.patterns: [{ id, label, files: [path], exemplar: path, outliers: [path] }]`
+   (outliers: files in the cluster with extra changed lines not shared by the others; label describes the shared change).
+   UI: a ×N badge on the exemplar node; in the diff view of any member a chip "Same change in 14 files (1 differs)";
+   `Shift+V` marks all identical members viewed.
+6. **Reading order inside groups**: add `file_order` (array of paths) to each Sonnet group (definitions → uses →
+   tests → docs); backend validates it against the group's files (append missing). Frontend uses it for
+   ordering inside groups (replacing the risk-sort as primary key) — risk still shows via color, and the
+   "Start review" button still goes in review order.
+7. **Untested-change marker** (deterministic): a `kind: code` file with no `tests` relationship and no test file
+   in the PR whose name contains its stem → `file.untested: true`. UI: tiny glyph on the node + tooltip; line in the file panel.
+8. **Private notes + copy as review** (client-side only): click a line number in the diff to add a note (inline
+   textarea, Enter saves, Esc cancels); gutter dot marks notes; header chip "3 notes" (only when >0) opens a
+   small popover listing them with "Copy all as markdown" (path:line, quoted line, note). Opus findings get
+   "Add to notes". Nothing is posted.
+9. **Existing review threads inline**: GitHub GraphQL via `gh api graphql` (`pullRequest.reviewThreads` with
+   isResolved, isOutdated, path, line, originalLine, comments{author,body,createdAt}) → `pr.threads: [{ path, line, resolved, outdated, comments: [{author, body, created_at}] }]`.
+   UI: collapsed thread rows inline in the diff at their line (resolved ones greyed); a count badge on file nodes
+   with unresolved threads. (Bitbucket: map inline comments into threads by parent id, best-effort.)
+10. **Review time estimate** (deterministic, frontend): non-noise changed lines × kind weight (code 1.0, test 0.5,
+   docs 0.35, config 0.5, generated/asset 0) × risk (high 1.5, medium 1.2) ÷ ~40 lines/min. Shown in the group
+   panel and as "~25 min left" in the header, shrinking as files are marked viewed.
