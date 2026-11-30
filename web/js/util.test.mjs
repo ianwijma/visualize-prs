@@ -1,8 +1,9 @@
-// Smoke tests for the pure helpers. Run: node --test web/js/
+// Smoke tests for the pure helpers. Run: node --test web/js/*.test.mjs
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
-import { resolveRel, blobUrl, slugify, costRange, plural, ixPair, ixMap, notesToMarkdown, sugBlockFor, fenceFor, shortNames, blockLines, fmtN, normUrl, hashStr, codeSpan, noteRef, reviewContextNote } from './util.js';
+import { resolveRel, blobUrl, slugify, costRange, plural, ixPair, ixMap, notesToMarkdown, sugBlockFor, fenceFor, shortNames, blockLines, fmtN, normUrl, hashStr, codeSpan, noteRef, reviewContextNote, sha256Hex, noteLineUrl, noteCopyText, prBase, packProgress, unpackProgress, progressKey, hasProgress, reviewCounts, findingsLabel, kindPos, midTrunc, pathWbr, needsClamp } from './util.js';
+import { createHash } from 'node:crypto';
 
 const require = createRequire(import.meta.url);
 const marked = require('../vendor/marked.min.js');
@@ -150,4 +151,58 @@ test('review context note', () => {
   assert.equal(reviewContextNote({ fetched: 5, failed: 0, reason: '' }), '');
   const n = reviewContextNote({ fetched: 2, failed: 38, reason: 'HTTP 429' });
   assert.ok(n.includes('2 of 40') && n.includes('HTTP 429'), n);
+});
+
+test('sha256Hex matches node crypto (incl. multi-block and non-ascii input)', () => {
+  for (const t of ['', 'abc', 'src/auth/session.ts', 'x'.repeat(55), 'x'.repeat(56), 'x'.repeat(64), 'x'.repeat(200), 'dir/\u00fcber \u2713.rs']) {
+    assert.equal(sha256Hex(t), createHash('sha256').update(t).digest('hex'), t.slice(0, 20));
+  }
+});
+
+test('noteLineUrl: GitHub files anchor, old side, range, Bitbucket forms', () => {
+  const gh = { prUrl: 'https://github.com/o/r/pull/12/files?x=1', bitbucket: false };
+  const h = createHash('sha256').update('src/a.ts').digest('hex');
+  assert.equal(noteLineUrl({ path: 'src/a.ts', line: 7, side: 'n' }, gh), `https://github.com/o/r/pull/12/files#diff-${h}R7`);
+  assert.equal(noteLineUrl({ path: 'src/a.ts', line: 7, side: 'o' }, gh), `https://github.com/o/r/pull/12/files#diff-${h}L7`);
+  assert.equal(noteLineUrl({ path: 'src/a.ts', line: 7, end_line: 9, side: 'n' }, gh), `https://github.com/o/r/pull/12/files#diff-${h}R7-R9`);
+  assert.equal(noteLineUrl({ path: 'src/a.ts', line: null, side: 'n' }, gh), `https://github.com/o/r/pull/12/files#diff-${h}`);
+  const bb = { prUrl: 'https://bitbucket.org/w/r/pull-requests/3/', bitbucket: true };
+  assert.equal(noteLineUrl({ path: 'src/a b.ts', line: 7, side: 'n' }, bb), 'https://bitbucket.org/w/r/pull-requests/3/diff#Lsrc/a%20b.tsT7');
+  assert.equal(noteLineUrl({ path: 'src/a.ts', line: 7, side: 'o' }, bb), 'https://bitbucket.org/w/r/pull-requests/3/diff#Lsrc/a.tsF7');
+  assert.equal(noteLineUrl({ path: 'src/a.ts', line: null }, bb), 'https://bitbucket.org/w/r/pull-requests/3/diff#chg-src/a.ts');
+  assert.equal(prBase('https://github.com/o/r/pull/12/commits#x'), 'https://github.com/o/r/pull/12');
+  assert.equal(noteCopyText({ text: '  a\n```suggestion\nx\n```  ' }, true), 'a\n```\nx\n```');
+  assert.equal(noteCopyText({ text: 'a\n```suggestion\nx\n```' }, false), 'a\n```suggestion\nx\n```');
+});
+
+test('progress round trip keeps valid data and drops junk', () => {
+  const notes = [{ id: 3, path: 'a.ts', line: 4, side: 'n', commit: null, quote: 'q', text: 'hi', head: 'abc' }, { id: 4, path: 'b.ts', line: null, side: 'o', text: 'x', src: 'claude-1', end_line: 9 }];
+  const t = packProgress({ head: 'abc', notes, reviewed: new Set(['b', 'a']), dismissed: ['claude-2'], patDone: [] });
+  const p = unpackProgress(t);
+  assert.deepEqual(p.reviewed, ['a', 'b']);
+  assert.equal(p.notes.length, 2);
+  assert.equal(p.notes[1].src, 'claude-1'); assert.equal(p.notes[1].end_line, 9); assert.equal(p.notes[1].side, 'o');
+  assert.equal(p.head, 'abc'); assert.ok(hasProgress(p));
+  assert.equal(unpackProgress('not json'), null);
+  assert.equal(unpackProgress('{"v":2}'), null);
+  const q = unpackProgress(JSON.stringify({ v: 1, notes: [{ id: 'x', path: 1 }, null, { id: 1, path: 'p', text: 't' }], reviewed: [1, 'z'] }));
+  assert.equal(q.notes.length, 1); assert.deepEqual(q.reviewed, ['z']); assert.ok(!hasProgress(unpackProgress(packProgress({}))));
+  assert.equal(progressKey('https://GitHub.com/O/R/pull/1/'), 'vpr-progress:https://github.com/o/r/pull/1');
+});
+
+test('counts: one definition, threads separate, per-kind positions', () => {
+  const c = reviewCounts([{ severity: 'major' }, { severity: 'minor' }, { severity: 'minor' }]);
+  assert.equal(c.n, 3); assert.equal(c.text, '1 major \u00b7 2 minor');
+  assert.equal(findingsLabel(c, true), '3 findings \u00b7 1 major \u00b7 2 minor'); assert.equal(findingsLabel(reviewCounts([]), true), '0 findings');
+  const items = [{ kind: 'finding' }, { kind: 'thread' }, { kind: 'finding' }, { kind: 'note' }];
+  assert.deepEqual(kindPos(items, 2), { kind: 'finding', idx: 2, total: 2 });
+  assert.deepEqual(kindPos(items, 1), { kind: 'thread', idx: 1, total: 1 });
+});
+
+test('midTrunc keeps the extension; pathWbr breaks only at slashes; clamp threshold', () => {
+  assert.equal(midTrunc('short.ts', 20), 'short.ts');
+  const t = midTrunc('useAuthenticatedSession.test.ts', 22);
+  assert.ok(t.length <= 22 && t.includes('\u2026') && t.endsWith('.test.ts') && t.startsWith('useAuth'), t);
+  assert.equal(pathWbr('a/b<c>/d'), 'a/<wbr>b&lt;c&gt;/<wbr>d');
+  assert.ok(!needsClamp('x'.repeat(100)) && needsClamp('x'.repeat(400)));
 });

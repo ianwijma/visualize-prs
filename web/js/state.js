@@ -23,14 +23,14 @@ export let legendOpen = null;   // null = default by width; session memory only
 export let sumOpen = false;     // diff-view file summary expanded? (session memory)
 export let sessionData = null;  // GET /api/session
 export const prStores = new Map(); // pr url -> {explain, ask, seen, reviewed(Map path->hunk hash)}; memory only, survives switching PRs
-export function prStore(url) { if (!prStores.has(url)) prStores.set(url, { explain: new Map(), ask: [], seen: new Set(), dismissed: new Set(), reviewed: null }); return prStores.get(url); }
+export function prStore(url) { if (!prStores.has(url)) prStores.set(url, { explain: new Map(), ask: [], seen: new Set(), dismissed: new Set(), patDone: new Set(), reviewed: null, persisted: false }); return prStores.get(url); }
 
 export function resetUi() {
   Object.assign(ui, {
     sel: { type: 'pr' }, tab: 'overview', focus: null, diff: null, search: '', commit: null,
     collapseDefault: null, override: new Map(), dismissed: new Set(), pending: new Map(), rvT0: new Map(), rvSel: null, rvFilter: 'all', fEdit: null,
-    drawer: false, panelTop: true, diffLimit: 3000, watchDismissed: null, searchIdx: 0, reviewed: new Set(), seen: new Set(), restored: false, boundUrl: null, jump: null, // reviewed/seen: in memory only, by design (no storage)
-    sinceMode: false, explain: new Map(), noiseOpen: new Set(), openThreads: new Set(), folds: new Set(), noteEdit: null, pop: null, patOpen: false,
+    drawer: false, panelTop: true, diffLimit: 3000, watchDismissed: null, searchIdx: 0, reviewed: new Set(), seen: new Set(), restored: false, boundUrl: null, jump: null, // reviewed/seen: persisted per PR by persist.js (localStorage, optional)
+    sinceMode: false, explain: new Map(), noiseOpen: new Set(), openThreads: new Set(), peek: new Set(), fileThr: new Set(), listFold: new Set(), clampOpen: new Set(), folds: new Set(), noteEdit: null, pop: null, patOpen: false, curHunk: null, resetArm: false, patDone: new Set(),
     ask: { open: false, items: [], drawer: true },
   });
   const s = $('search'); if (s) s.value = '';
@@ -147,7 +147,7 @@ export function model() {
   const dc = S.description_check;
   const dcN = { unmentioned: dc ? (dc.unmentioned || []).length : 0, not_found: dc ? (dc.claims || []).filter((c) => c.status === 'not_found').length : 0, partial: dc ? (dc.claims || []).filter((c) => c.status === 'partial').length : 0 };
   const unmatched = dcN.unmentioned + dcN.not_found + dcN.partial;
-  const unmatchedText = [dcN.unmentioned ? `${dcN.unmentioned} unmentioned change${dcN.unmentioned > 1 ? 's' : ''}` : '', dcN.not_found ? `${dcN.not_found} claim${dcN.not_found > 1 ? 's' : ''} not found` : '', dcN.partial ? `${dcN.partial} partial` : ''].filter(Boolean).join(' \u00b7 ');
+  const unmatchedText = [dcN.unmentioned ? `${dcN.unmentioned} not in description` : '', dcN.not_found ? `${dcN.not_found} claim${dcN.not_found > 1 ? 's' : ''} not found` : '', dcN.partial ? `${dcN.partial} partial` : ''].filter(Boolean).join(' \u00b7 ');
   const short = shortNames(files.map((f) => f.path));
   const codeF = files.filter((f) => fKind(f) === 'code'), untestedN = codeF.filter((f) => f.untested).length;
   const untestedMany = codeF.length > 0 && untestedN / codeF.length > 0.4 ? untestedN : 0;
@@ -180,7 +180,7 @@ export function estMin(f) {
   const r = fRisk(f);
   return (lines * (KIND_W[fKind(f)] ?? 0.5) * (r === 'high' ? 1.5 : r === 'medium' ? 1.2 : 1)) / 40;
 }
-export const noteStore = new Map(); // pr url -> [{id, path, line, side, commit, quote, text}] (memory only, survives re-analyze)
+export const noteStore = new Map(); // pr url -> [{id, path, line, side, commit, quote, text, head}] (memory; persist.js mirrors it to localStorage)
 export const notesNow = () => { const u = S && S.pr ? S.pr.url : ''; if (!noteStore.has(u)) noteStore.set(u, []); return noteStore.get(u); };
 export let noteSeq = 1;
 export const worstRisk = (g) => (g.risk.high ? 'high' : g.risk.medium ? 'medium' : g.risk.low ? 'low' : 'none');
@@ -252,6 +252,13 @@ export const setSessionData = (v) => { sessionData = v; return v; };
 // ES imports are read-only: other modules change shared state through these
 export const bumpUiv = () => { uiv++; };
 export const nextNoteSeq = () => noteSeq++;
+export const seedNoteSeq = (n) => { if (n >= noteSeq) noteSeq = n + 1; };
+// a new private note; `head` = the PR head commit it was written against (anchors may move when the PR gets new commits)
+export const mkNote = (o) => ({ id: nextNoteSeq(), commit: null, quote: '', ...o, head: (S && S.pr && S.pr.head_sha) || null });
+// map / list view of the stage: remembered; default Map from 1100px wide, List below
+export const VIEW_KEY = 'vpr-view';
+export const viewMode = () => { let v = null; try { v = localStorage.getItem(VIEW_KEY); } catch (e) { /* no storage */ } return v === 'map' || v === 'list' ? v : window.innerWidth >= 1100 ? 'map' : 'list'; };
+export const setViewMode = (v) => { try { localStorage.setItem(VIEW_KEY, v); } catch (e) { /* no storage */ } return v; };
 
 // link context for rendered markdown: relative links resolve against `base` (the file's path, '' for PR-level text)
 export function linkCtx(base) {

@@ -7,7 +7,7 @@ use crate::url::PrRef;
 use anyhow::{anyhow, Context, Result};
 use serde_json::Value;
 
-const VIEW_FIELDS: &str = "number,title,body,author,state,isDraft,baseRefName,headRefName,labels,reviewRequests,reviews,assignees,additions,deletions,changedFiles,createdAt,updatedAt,url,commits,files,comments,headRefOid,baseRefOid,headRepository,headRepositoryOwner";
+const VIEW_FIELDS: &str = "number,title,body,author,state,isDraft,baseRefName,headRefName,labels,reviewRequests,reviews,assignees,additions,deletions,changedFiles,createdAt,updatedAt,url,commits,files,comments,headRefOid,baseRefOid,headRepository,headRepositoryOwner,statusCheckRollup";
 
 fn parts(r: &PrRef) -> (String, String, String) {
     match r {
@@ -125,6 +125,40 @@ pub fn map_pr_view(v: &Value, r: &PrRef) -> Pr {
         head_repo: head_repo(v),
         threads: Vec::new(),
     }
+}
+
+/// Map `statusCheckRollup` (check runs and legacy status contexts) into [`Ci`]; `None` when the field is absent.
+pub fn map_ci(v: &Value) -> Option<Ci> {
+    let items = v["statusCheckRollup"].as_array()?;
+    let checks: Vec<CiCheck> = items
+        .iter()
+        .filter_map(|c| {
+            let (name, state, url) = if c["__typename"].as_str() == Some("StatusContext") || c["context"].is_string() {
+                let state = match c["state"].as_str().unwrap_or("") {
+                    "SUCCESS" => "passing",
+                    "FAILURE" | "ERROR" => "failing",
+                    _ => "running", // PENDING, EXPECTED
+                };
+                (s(c, &["context"]), state, c["targetUrl"].as_str().filter(|u| !u.is_empty()).map(String::from))
+            } else {
+                let wf = s(c, &["workflowName"]);
+                let n = s(c, &["name"]);
+                let name = if wf.is_empty() || wf == n { n } else { format!("{wf} / {n}") };
+                let state = if c["status"].as_str() != Some("COMPLETED") {
+                    "running"
+                } else {
+                    match c["conclusion"].as_str().unwrap_or("") {
+                        "SUCCESS" => "passing",
+                        "NEUTRAL" | "SKIPPED" => "skipped",
+                        _ => "failing", // FAILURE, TIMED_OUT, CANCELLED, ACTION_REQUIRED, STARTUP_FAILURE, STALE
+                    }
+                };
+                (name, state, c["detailsUrl"].as_str().filter(|u| !u.is_empty()).map(String::from))
+            };
+            (!name.is_empty()).then(|| CiCheck { name, state: state.into(), url: url.filter(|u| u.starts_with("https://") || u.starts_with("http://")) })
+        })
+        .collect();
+    Some(super::build_ci(checks, &crate::app::now_iso()))
 }
 
 /// `owner/repo` of the head repository (a fork, or the PR's own repository); empty when unknown (deleted fork).
@@ -340,7 +374,9 @@ pub async fn fetch(r: &PrRef) -> Result<Fetched> {
     );
 
     let view = view.map_err(|e| anyhow!("{}", with_gh_hint(&format!("{e}"))))?;
-    let mut pr = map_pr_view(&parse_json(&view, "pr view")?, r);
+    let view_json = parse_json(&view, "pr view")?;
+    let ci = map_ci(&view_json);
+    let mut pr = map_pr_view(&view_json, r);
 
     if let Ok(list) = commits {
         let cl: Vec<Commit> = list.iter().map(map_api_commit).collect();
@@ -368,7 +404,7 @@ pub async fn fetch(r: &PrRef) -> Result<Fetched> {
             files_from_api(&list)
         }
     };
-    Ok(Fetched { pr, files, warnings: Vec::new() })
+    Ok(Fetched { pr, files, warnings: Vec::new(), ci })
 }
 
 pub async fn fetch_commit(r: &PrRef, sha: &str) -> Result<CommitDetail> {
@@ -383,13 +419,83 @@ pub async fn fetch_commit(r: &PrRef, sha: &str) -> Result<CommitDetail> {
 pub async fn check_head(r: &PrRef, known_head: &str) -> Result<HeadCheck> {
     let (owner, repo, n) = parts(r);
     let slug = format!("{owner}/{repo}");
-    let out = run("gh", args!["pr", "view", &n, "-R", &slug, "--json", "headRefOid"], None).await?;
-    let head = s(&parse_json(&out, "head")?, &["headRefOid"]);
+    let out = run("gh", args!["pr", "view", &n, "-R", &slug, "--json", "headRefOid,statusCheckRollup"], None).await?;
+    let v = parse_json(&out, "head")?;
+    let head = s(&v, &["headRefOid"]);
+    let ci = map_ci(&v);
     if head.is_empty() || head == known_head {
-        return Ok(HeadCheck { head_sha: head, commits: Vec::new() });
+        return Ok(HeadCheck { head_sha: head, commits: Vec::new(), ci });
     }
     let list = api_list(format!("repos/{owner}/{repo}/pulls/{n}/commits")).await?;
-    Ok(HeadCheck { head_sha: head, commits: list.iter().map(map_api_commit).collect() })
+    Ok(HeadCheck { head_sha: head, commits: list.iter().map(map_api_commit).collect(), ci })
+}
+
+const EXTRAS_QUERY: &str = "query($owner:String!,$repo:String!,$n:Int!,$base:String!,$head:String!){repository(owner:$owner,name:$repo){defaultBranchRef{name} \
+pullRequest(number:$n){closingIssuesReferences(first:10){nodes{number title url state repository{nameWithOwner}}}} \
+parents: pullRequests(headRefName:$base,first:5,orderBy:{field:UPDATED_AT,direction:DESC}){nodes{number title url state}} \
+children: pullRequests(baseRefName:$head,states:[OPEN],first:20,orderBy:{field:CREATED_AT,direction:ASC}){nodes{number title url state}}}}";
+
+fn stack_pr(n: &Value) -> Option<StackPr> {
+    Some(StackPr { number: n["number"].as_u64()?, title: s(n, &["title"]), url: s(n, &["url"]), state: s(n, &["state"]).to_ascii_uppercase() })
+}
+
+/// Map the `EXTRAS_QUERY` answer: linked issues, and the stack neighbours (the parent only when the base is not the default branch).
+pub fn map_extras(v: &Value, base: &str, head: &str) -> super::Extras {
+    let repo = &v["data"]["repository"];
+    let default = s(repo, &["defaultBranchRef", "name"]);
+    let linked_issues = repo["pullRequest"]["closingIssuesReferences"]["nodes"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .filter_map(|i| {
+                    Some(IssueRef {
+                        repo: s(i, &["repository", "nameWithOwner"]),
+                        number: i["number"].as_u64()?,
+                        title: s(i, &["title"]),
+                        url: s(i, &["url"]),
+                        state: s(i, &["state"]).to_ascii_uppercase(),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let nodes = |k: &str| -> Vec<StackPr> { repo[k]["nodes"].as_array().map(|a| a.iter().filter_map(stack_pr).collect()).unwrap_or_default() };
+    let parent = if !default.is_empty() && base != default {
+        let mut p = nodes("parents");
+        // an open parent wins; else the most recently updated one
+        let i = p.iter().position(|x| x.state == "OPEN").unwrap_or(0);
+        (!p.is_empty()).then(|| p.swap_remove(i))
+    } else {
+        None
+    };
+    let children = if head.is_empty() { Vec::new() } else { nodes("children") };
+    let stack = (!default.is_empty()).then_some(Stack { parent, children });
+    super::Extras { ci: None, stack, linked_issues }
+}
+
+pub async fn extras(r: &PrRef, pr: &Pr) -> super::Extras {
+    let (owner, repo, n) = parts(r);
+    let q = format!("query={EXTRAS_QUERY}");
+    let (o, rp, nn, b, h) = (format!("owner={owner}"), format!("repo={repo}"), format!("n={n}"), format!("base={}", pr.base), format!("head={}", pr.head));
+    let out = run("gh", args!["api", "graphql", "-f", &q, "-f", &o, "-f", &rp, "-F", &nn, "-f", &b, "-f", &h], None).await;
+    match out.and_then(|t| parse_json(&t, "graphql extras")) {
+        Ok(v) => map_extras(&v, &pr.base, &pr.head),
+        Err(e) => {
+            eprintln!("vpr: stack and linked issues unavailable: {e:#}");
+            super::Extras::default()
+        }
+    }
+}
+
+/// Title and body of an issue (`repo` is `owner/repo`; the number is passed to gh as an integer argument).
+pub async fn fetch_issue(i: &IssueRef) -> Result<crate::ai::IssueDoc> {
+    let segs: Vec<&str> = i.repo.split('/').collect();
+    if segs.len() != 2 || !segs.iter().all(|x| crate::url::valid_segment(x)) {
+        anyhow::bail!("unexpected issue repository {:?}", i.repo);
+    }
+    let out = run("gh", args!["issue", "view", i.number.to_string(), "-R", &i.repo, "--json", "number,title,body,url"], None).await?;
+    let v = parse_json(&out, "issue")?;
+    Ok(crate::ai::IssueDoc { repo: i.repo.clone(), number: i.number, title: s(&v, &["title"]), url: s(&v, &["url"]), body: s(&v, &["body"]) })
 }
 
 pub fn map_search(v: &Value) -> Vec<InboxPr> {
@@ -514,6 +620,58 @@ mod tests {
 mod accel_tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn maps_status_check_rollup() {
+        let v = json!({"statusCheckRollup": [
+            {"__typename": "CheckRun", "name": "build", "workflowName": "CI", "status": "COMPLETED", "conclusion": "SUCCESS", "detailsUrl": "https://github.com/o/r/actions/runs/1"},
+            {"__typename": "CheckRun", "name": "lint", "workflowName": "lint", "status": "COMPLETED", "conclusion": "FAILURE", "detailsUrl": "https://ci.example/lint"},
+            {"__typename": "CheckRun", "name": "e2e", "workflowName": "", "status": "IN_PROGRESS", "conclusion": "", "detailsUrl": ""},
+            {"__typename": "CheckRun", "name": "docs", "status": "COMPLETED", "conclusion": "SKIPPED", "detailsUrl": "javascript:alert(1)"},
+            {"__typename": "StatusContext", "context": "deploy/preview", "state": "PENDING", "targetUrl": "https://preview.example"},
+            {"__typename": "StatusContext", "context": "legacy", "state": "SUCCESS", "targetUrl": null}
+        ]});
+        let ci = map_ci(&v).unwrap();
+        assert_eq!(ci.state, "failing", "a failing check beats running ones");
+        assert_eq!((ci.counts.passing, ci.counts.failing, ci.counts.running, ci.counts.skipped, ci.counts.total), (2, 1, 2, 1, 6));
+        let names: Vec<(&str, &str)> = ci.checks.iter().map(|c| (c.name.as_str(), c.state.as_str())).collect();
+        assert_eq!(names[0], ("lint", "failing"), "failing first");
+        assert!(names.contains(&("CI / build", "passing")) && names.contains(&("deploy/preview", "running")) && names.contains(&("e2e", "running")));
+        assert_eq!(ci.checks.iter().find(|c| c.name == "docs").unwrap().url, None, "only http(s) links are exposed");
+        assert_eq!(ci.checks.iter().find(|c| c.name == "CI / build").unwrap().url.as_deref(), Some("https://github.com/o/r/actions/runs/1"));
+        // overall state
+        let only = |c: serde_json::Value| map_ci(&json!({"statusCheckRollup": [c]})).unwrap().state;
+        assert_eq!(only(json!({"__typename": "CheckRun", "name": "a", "status": "COMPLETED", "conclusion": "SUCCESS"})), "passing");
+        assert_eq!(only(json!({"__typename": "CheckRun", "name": "a", "status": "QUEUED"})), "running");
+        assert_eq!(only(json!({"__typename": "CheckRun", "name": "a", "status": "COMPLETED", "conclusion": "CANCELLED"})), "failing");
+        assert_eq!(only(json!({"__typename": "CheckRun", "name": "a", "status": "COMPLETED", "conclusion": "NEUTRAL"})), "none");
+        assert_eq!(map_ci(&json!({"statusCheckRollup": []})).unwrap().state, "none");
+        assert!(map_ci(&json!({})).is_none(), "field absent: unknown, not none");
+        assert!(VIEW_FIELDS.contains("statusCheckRollup"));
+    }
+
+    #[test]
+    fn maps_stack_and_linked_issues() {
+        let v = json!({"data": {"repository": {
+            "defaultBranchRef": {"name": "main"},
+            "pullRequest": {"closingIssuesReferences": {"nodes": [{"number": 7, "title": "Bug", "url": "https://github.com/o/r/issues/7", "state": "OPEN", "repository": {"nameWithOwner": "o/r"}}]}},
+            "parents": {"nodes": [{"number": 3, "title": "old", "url": "u3", "state": "MERGED"}, {"number": 4, "title": "base work", "url": "u4", "state": "OPEN"}]},
+            "children": {"nodes": [{"number": 9, "title": "next", "url": "u9", "state": "OPEN"}]}
+        }}});
+        let e = map_extras(&v, "feature/base", "feature/top");
+        assert_eq!(e.linked_issues.len(), 1);
+        assert_eq!((e.linked_issues[0].repo.as_str(), e.linked_issues[0].number, e.linked_issues[0].state.as_str()), ("o/r", 7, "OPEN"));
+        let st = e.stack.unwrap();
+        assert_eq!(st.parent.unwrap().number, 4, "the open parent wins over a merged one");
+        assert_eq!(st.children.iter().map(|c| c.number).collect::<Vec<_>>(), vec![9]);
+        // base is the default branch: no parent, children still listed
+        let e = map_extras(&v, "main", "feature/top");
+        let st = e.stack.unwrap();
+        assert!(st.parent.is_none() && st.children.len() == 1);
+        // nothing known about the default branch: no stack at all
+        assert!(map_extras(&json!({"data": {"repository": {}}}), "x", "y").stack.is_none());
+        assert!(EXTRAS_QUERY.contains("closingIssuesReferences") && EXTRAS_QUERY.contains("headRefName:$base") && EXTRAS_QUERY.contains("baseRefName:$head"));
+    }
 
     #[test]
     fn gh_hint_only_for_setup_problems() {

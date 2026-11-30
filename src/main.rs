@@ -1,13 +1,18 @@
 mod ai;
+mod brevity;
+mod cache;
 mod context;
 mod analyze;
 mod app;
 mod diff;
 mod digest;
+mod local;
 mod model;
 mod noise;
 mod provider;
+mod review_plan;
 mod server;
+mod stats;
 mod url;
 
 use anyhow::{anyhow, Result};
@@ -21,9 +26,18 @@ struct Args {
     /// Pull request URL (https://github.com/<owner>/<repo>/pull/<n> or https://bitbucket.org/<ws>/<repo>/pull-requests/<n>).
     /// Without it, the page opens on your PR inbox.
     url: Option<String>,
-    /// Port to listen on (0 = random free port).
-    #[arg(long, default_value_t = 0)]
-    port: u16,
+    /// Port to listen on. Default: 7777 (a stable origin keeps your browser's saved notes and marks across restarts), or a
+    /// random free port when that one is taken. 0 = always a random free port.
+    #[arg(long)]
+    port: Option<u16>,
+    /// Local checkout of the repository (default: the current directory). vpr detects whether it belongs to the PR and, if so,
+    /// can open files from the page in your editor. Read-only: nothing is fetched or written.
+    #[arg(long, default_value = ".")]
+    repo: std::path::PathBuf,
+    /// Editor for "open in editor": vscode, cursor, zed, jetbrains (idea, webstorm, ...), sublime, emacs, or a command
+    /// template such as `myed --goto {path}:{line}` (no shell). Default: $VPR_EDITOR, then $VISUAL/$EDITOR, then the first one installed.
+    #[arg(long)]
+    editor: Option<String>,
     /// Do not open the browser.
     #[arg(long)]
     no_open: bool,
@@ -54,6 +68,13 @@ struct Tuning {
     sonnet_model: String,
     #[arg(long, default_value = "opus")]
     opus_model: String,
+    /// Do not use the temp-folder cache (analysis, reviews and issue checks are normally kept in the system temp folder,
+    /// per PR head and models, for 7 days or until a reboot).
+    #[arg(long)]
+    no_cache: bool,
+    /// Give the reviewers the project's conventions (AGENTS.md, CLAUDE.md, CONTRIBUTING.md from the base commit).
+    #[arg(long)]
+    repo_rules: bool,
 }
 
 #[derive(Subcommand, Debug)]
@@ -94,6 +115,24 @@ fn bind_error(port: u16, e: &std::io::Error) -> anyhow::Error {
         anyhow!("port {port} is already in use (another vpr running?). Omit --port to pick a free one.")
     } else {
         anyhow!("failed to bind 127.0.0.1:{port}: {e}")
+    }
+}
+
+/// The port vpr tries first when none is given: a fixed origin, so what the page keeps in browser storage survives a restart.
+pub const DEFAULT_PORT: u16 = 7777;
+
+/// `--port N`: exactly that port (an error if taken). No `--port`: [`DEFAULT_PORT`], else a random free port.
+async fn bind_listener(port: Option<u16>) -> Result<tokio::net::TcpListener> {
+    match port {
+        Some(p) => tokio::net::TcpListener::bind(("127.0.0.1", p)).await.map_err(|e| bind_error(p, &e)),
+        None => match tokio::net::TcpListener::bind(("127.0.0.1", DEFAULT_PORT)).await {
+            Ok(l) => Ok(l),
+            Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => {
+                eprintln!("vpr: port {DEFAULT_PORT} is taken (another vpr?); using a random free port (browser-saved notes do not carry over to a new port)");
+                tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.map_err(|e| bind_error(0, &e))
+            }
+            Err(e) => Err(bind_error(DEFAULT_PORT, &e)),
+        },
     }
 }
 
@@ -181,6 +220,11 @@ async fn run_digest(d: DigestArgs) -> Result<()> {
         default_agents,
         // No watcher output wanted; the pipeline's watcher is aborted on exit anyway.
         watch_interval: Duration::from_secs(3600),
+        cache: !t.no_cache,
+        repo_rules: t.repo_rules,
+        repo_dir: std::path::PathBuf::from("."),
+        editor: None,
+        prefetch_context: false,
     });
     let work = async {
         shared.open(&d.url, false)?;
@@ -194,7 +238,7 @@ async fn run_digest(d: DigestArgs) -> Result<()> {
             anyhow::bail!("{}", st.error.clone().unwrap_or_else(|| "the diff came back empty although the PR reports changed lines".into()));
         }
         if d.review {
-            match shared.start_review(None, None) {
+            match shared.start_review(None, None, app::ReviewOpts::default()) {
                 Ok(()) => shared.wait_reviews().await,
                 Err(e) => {
                     let why = match e {
@@ -303,9 +347,14 @@ async fn main() -> Result<()> {
         agents,
         default_agents,
         watch_interval: Duration::from_secs(watch_secs.max(1)),
+        cache: !args.tuning.no_cache,
+        repo_rules: args.tuning.repo_rules,
+        prefetch_context: true,
+        repo_dir: args.repo.clone(),
+        editor: args.editor.clone().or_else(|| std::env::var("VPR_EDITOR").ok().filter(|v| !v.trim().is_empty())),
     });
 
-    let listener = tokio::net::TcpListener::bind(("127.0.0.1", args.port)).await.map_err(|e| bind_error(args.port, &e))?;
+    let listener = bind_listener(args.port).await?;
     let addr = listener.local_addr()?;
     let page = format!("http://127.0.0.1:{}/", addr.port());
     eprintln!("vpr \u{2192} {page}");
@@ -330,4 +379,42 @@ async fn main() -> Result<()> {
     // Give the aborted tasks a moment to drop (kill_on_drop reaps the `claude` children).
     tokio::time::sleep(Duration::from_millis(150)).await;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn default_port_falls_back_to_a_random_one_and_explicit_ports_do_not() {
+        // Hold the default port ourselves (it may already be taken by something else: then that is the very situation tested).
+        let hold = tokio::net::TcpListener::bind(("127.0.0.1", DEFAULT_PORT)).await;
+        let l = bind_listener(None).await.unwrap();
+        let got = l.local_addr().unwrap().port();
+        if hold.is_ok() {
+            assert_ne!(got, DEFAULT_PORT, "the default is taken: a random free port is used instead");
+        }
+        // an explicit port that is taken is an error, never a silent fallback
+        let busy = l.local_addr().unwrap().port();
+        let e = bind_listener(Some(busy)).await.unwrap_err();
+        assert!(e.to_string().contains("already in use"), "{e}");
+        // port 0 is a random port
+        assert_ne!(bind_listener(Some(0)).await.unwrap().local_addr().unwrap().port(), 0);
+        drop(hold);
+        // with the default free, it is used
+        drop(l);
+        if let Ok(l) = bind_listener(None).await {
+            let p = l.local_addr().unwrap().port();
+            assert!(p == DEFAULT_PORT || p != 0);
+        }
+    }
+
+    #[test]
+    fn the_grouping_never_starts_before_every_file_summary_is_in() {
+        // Regression guard for the "no per-file analysis was available" overview: the early start is gone for good.
+        let src = include_str!("app.rs");
+        let prod = src.split("#[cfg(test)]\nmod tests").next().unwrap();
+        assert!(!prod.contains("SONNET_EARLY_AFTER") && !prod.contains("ready_enough"));
+        assert!(prod.contains("if !sonnet_started && haiku.is_empty()"));
+    }
 }

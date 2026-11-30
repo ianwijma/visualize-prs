@@ -3,7 +3,7 @@
 pub mod bitbucket;
 pub mod github;
 
-use crate::model::{Commit, CommitDetail, FileDiff, Inbox, Pr};
+use crate::model::{Ci, CiCheck, CiCounts, Commit, CommitDetail, FileDiff, Inbox, IssueRef, Pr, Stack};
 use crate::url::PrRef;
 use anyhow::{anyhow, bail, Result};
 use serde_json::Value;
@@ -28,12 +28,76 @@ pub struct Fetched {
     pub files: Vec<FileDiff>,
     /// Things the user should know about the data (e.g. the diff was replaced by a file list); shown as warnings.
     pub warnings: Vec<String>,
+    /// CI checks of the head commit when the host returned them with the PR itself (GitHub).
+    pub ci: Option<Ci>,
 }
 
 /// Result of polling the PR head: the head SHA plus the full current commit list.
 pub struct HeadCheck {
     pub head_sha: String,
     pub commits: Vec<Commit>,
+    /// CI checks as of this poll (None when the host could not or need not be asked).
+    pub ci: Option<Ci>,
+}
+
+/// Extra, cheap lookups made once after the PR is fetched (never delay the analysis).
+#[derive(Default)]
+pub struct Extras {
+    /// Only when the PR fetch did not carry the checks itself (Bitbucket with credentials).
+    pub ci: Option<Ci>,
+    pub stack: Option<Stack>,
+    pub linked_issues: Vec<IssueRef>,
+}
+
+pub async fn extras(r: &PrRef, pr: &Pr) -> Extras {
+    match r {
+        PrRef::GitHub { .. } => github::extras(r, pr).await,
+        PrRef::Bitbucket { .. } => bitbucket::extras(r, pr).await,
+    }
+}
+
+/// An issue's title and body (for the on-demand issue check). `repo` is `owner/repo`.
+pub async fn fetch_issue(r: &PrRef, issue: &IssueRef) -> Result<crate::ai::IssueDoc> {
+    match r {
+        PrRef::GitHub { .. } => github::fetch_issue(issue).await,
+        PrRef::Bitbucket { .. } => bail!("linked issues are only supported on GitHub"),
+    }
+}
+
+/// Fold individual checks into the overall CI result: failing wins over running, running over passing; only skipped (or no)
+/// checks is `none`.
+pub fn build_ci(mut checks: Vec<CiCheck>, now: &str) -> Ci {
+    checks.truncate(200);
+    let mut counts = CiCounts::default();
+    for c in &checks {
+        match c.state.as_str() {
+            "passing" => counts.passing += 1,
+            "failing" => counts.failing += 1,
+            "running" => counts.running += 1,
+            _ => counts.skipped += 1,
+        }
+    }
+    counts.total = checks.len() as u32;
+    let state = if counts.failing > 0 {
+        "failing"
+    } else if counts.running > 0 {
+        "running"
+    } else if counts.passing > 0 {
+        "passing"
+    } else {
+        "none"
+    };
+    // Failing first, then running, then the rest, each by name: what needs attention is on top.
+    checks.sort_by(|a, b| {
+        let rank = |c: &CiCheck| match c.state.as_str() {
+            "failing" => 0,
+            "running" => 1,
+            "passing" => 2,
+            _ => 3,
+        };
+        rank(a).cmp(&rank(b)).then_with(|| a.name.cmp(&b.name))
+    });
+    Ci { state: state.into(), counts, checks, checked_at: now.to_string() }
 }
 
 /// Make a spawned child die together with vpr (even on SIGKILL/SIGTERM of the parent) on Linux.

@@ -5,18 +5,20 @@ Claude through the user's own `claude` CLI login, and opens a local web page tha
 mind map: PR → groups → files, with relationship edges between files. Clicking a node shows its AI
 summary; diving into a node shows the actual diff.
 
-Nothing is written to disk; within one run, analysed PRs are kept in memory until vpr exits. A new `vpr`
-run starts from scratch. No caches on disk, no migrations.
+Within one run, analysed PRs are kept in memory until vpr exits. Since v0.5 AI results are also cached in the **system
+temp folder** (see "v0.5 backend contract"): a reboot clears them, nothing is kept in the home directory, `--no-cache`
+turns it off. No migrations.
 
 ## CLI
 
 ```
 vpr [url] [--port N] [--no-open] [--review] [--reviewers claude,codex] [--codex-model M] [--concurrency N] [--haiku-model M] [--sonnet-model M] [--opus-model M]
+        [--no-cache] [--repo-rules] [--repo PATH] [--editor NAME|TEMPLATE]   (v0.5, see below)
 ```
 
 - `url`: `https://github.com/<owner>/<repo>/pull/<n>` or `https://bitbucket.org/<ws>/<repo>/pull-requests/<n>`
   (trailing path segments like `/files` and query strings are ignored).
-- Starts the HTTP server on `127.0.0.1` **immediately** (default port 0 = random free port; print the URL),
+- Starts the HTTP server on `127.0.0.1` **immediately** (default port 7777, else a random free port; `--port N` is exact, 0 = random; print the URL),
   opens the browser (`xdg-open` / `open` / `start`) unless `--no-open`, and runs fetching + AI in the
   background. The page shows live progress, and the graph appears/updates as stages finish.
 - `--review` (alias `--opus`): start the AI review automatically once the graph is ready (otherwise it is a button in the UI). `--reviewers` picks the agents (default: all available), `--codex-model` the Codex model.
@@ -60,7 +62,8 @@ These flags keep each call small (~1.5k tokens of overhead) and fast (~1.5s for 
 
 1. **Haiku, per file** (batched: ~1 file per call, or several tiny files per call; truncate a file's
    diff to ~12k chars and say it was truncated). Returns per file:
-   `{ path, category, summary (1–3 sentences: what changed and why it matters), kind: code|test|docs|config|asset|generated|other, risk: low|medium|high, risk_reason, key_changes: [string] (≤5) }`.
+   `{ path, category, summary (1 sentence under 15 changed lines, 2 up to 150, else 3), kind: code|test|docs|config|asset|generated|other, risk: low|medium|high, risk_reason (1 sentence, empty for low), key_changes: [string] (0 / ≤3 / ≤5 by the same sizes) }`.
+   Since v0.5 the model depends on size and nothing is cut silently (see "v0.5 backend contract").
    The `category` is a short free-text area label (e.g. "Auth", "CI", "API handlers").
    Files that are binary, lockfiles, or generated get a cheap deterministic summary without an AI call.
 2. **Sonnet, once** (input: PR title/body + every file's path, stats, Haiku output, plus deterministic
@@ -322,8 +325,10 @@ keyboard shortcut. No new default-open panels, no modals, no default-on noise. A
 - Extra fields beyond the contract: `pr.head_sha`, `group.file_order` (item 6), `hunk.noise`, `file.noise_ratio`,
   `file.untested`, `state.description_check`, `state.since_review`, `state.patterns`, `pr.threads`.
 - Pipeline timing: Haiku calls run at concurrency 24 (only diffs < 500 chars are batched, max 3 per call). The Sonnet
-  stage (grouping + description check) starts once all Haiku calls finished, or once >= 90% finished and 10s passed;
-  files without a summary go to Sonnet as path + stats and fill in afterwards. `state.graph` appears as soon as Sonnet
+  stage (grouping + description check) starts **only when every per-file call has finished** (v0.5: the early start after
+  90% / 10s is gone, it produced overviews that said "no per-file analysis was available"); a file whose summary failed goes
+  to Sonnet as path + stats with an instruction not to mention the gap, and sentences about missing analyses are stripped from
+  the overview and group summaries. `state.graph` appears as soon as Sonnet
   returns; `stage` becomes `ready` when both the graph and all Haiku calls are done. Pattern fingerprints, noise and
   `untested` are deterministic (`src/noise.rs`); pattern labels are one Haiku call per cluster (10 biggest clusters).
 - Patterns: a cluster's exemplar is a file with the most common fingerprint; every member whose fingerprint differs from
@@ -339,7 +344,7 @@ keyboard shortcut. No new default-open panels, no modals, no default-on noise. A
   members with >= 5 remaining non-noise changed lines (>= 20% of the file). Line pairs with that substitution get `noise: true`.
 - `pr.threads[]`: `side: "LEFT"|"RIGHT"`, `start_line: number|null`, `original_line: number|null`; for outdated threads `line` is
   null unless the line still exists; `outdated: true`.
-- `file.untested` only for files with >= 5 added non-noise, non-comment lines, noise_ratio < 0.8, not a pattern member (exemplar
+- `file.untested` (v0.5: "no test change in this PR references this file"; never when the PR changes tests in the same crate/package/module tree, see below) only for files with >= 5 added non-noise, non-comment lines, noise_ratio < 0.8, not a pattern member (exemplar
   excepted) and with no tests in the file's own added lines.
 - Sonnet schema: groups carry only `file_order` (the state's group still has `files` and `file_order`). Large-PR mode from 120 files.
 - Large files (Haiku): full diff <= 12k chars, else changed lines only (noise hunks omitted) <= 40k, else hunk chunks analysed in
@@ -491,3 +496,227 @@ metadata and comments, no files and the warning "source branch deleted, diff una
 without credentials, say "private or nonexistent; set BITBUCKET_EMAIL + BITBUCKET_API_TOKEN for private repositories".
 URL forms accepted everywhere: `https://bitbucket.org/<ws>/<repo>/pull-requests/<n>`, the singular `pull-request`, and
 scheme-less `bitbucket.org/...` / `github.com/...`. `vpr digest --out DIR` creates `files/` and `full/` only after the analysis succeeded.
+
+## v0.5 backend contract
+
+Everything here is additive: existing fields keep their shape. New state fields are always present (never omitted) unless stated.
+All new provider calls are read-only; PR text, repo files and issue text are untrusted input to every model (prompts say so).
+
+### 1. Pipeline order and text length
+
+- The grouping/overview stage (Sonnet) starts only after every per-file call finished. No `analysis unavailable` text can reach
+  the overview, group summaries or reviewer prompts (`analyze::strip_unavailable`, the prompts forbid it, a placeholder summary
+  `(no summary)` is never repeated into another prompt).
+- **Length limits** (prompt AND server-side, `src/brevity.rs`; they apply to fresh results, cache loads and `vpr digest`):
+
+  | text | limit |
+  |---|---|
+  | `analysis.summary` | 1 sentence if `additions+deletions` < 15, 2 sentences up to 150, else 3 (also a character cap) |
+  | `analysis.risk_reason` | 1 sentence; empty string when `risk == "low"` |
+  | `analysis.key_changes` | 0 entries below 15 changed lines, <= 3 up to 150, <= 5 above |
+  | `group.summary` | <= 2 sentences |
+  | `graph.overview` | <= 3 sentences (a bullet list: <= 4 lines) |
+  | `finding.title` | <= 12 words |
+  | `finding.body` | <= 60 words (cut at the last complete sentence that fits, else `...`) |
+  | review `summary` | <= 3 sentences |
+  | issue check: requirement <= 25 words, note 1 sentence, summary <= 2 sentences |
+
+  Deterministic analyses (lockfiles, binaries, generated) now have `risk_reason: ""`.
+
+### 2. No silent cut-off: models by size, passes by group
+
+**Per-file summaries** (`ai::plan_file`, constants in `ai.rs`): diff (with context) <= 12k chars: Haiku whole. Else changed lines only (noise
+hunks summarised) <= 40k: Haiku. Else Sonnet with the full diff up to 150k, the changed-lines rendering up to 400k, and beyond that
+Sonnet over hunk chunks of ~100k chars (max 8, merged by a short Sonnet call). The summariser may answer `needs_file: true`; vpr then runs
+**one** more round with the whole head file (numbered, up to 300k chars; Haiku if diff + file <= 40k chars else Sonnet). Skipped on
+unauthenticated Bitbucket (request budget).
+
+**Reviewers** get the full diff of every reviewable file and the whole head version of the files in the review selection (high/medium risk
+files and their related files, up to 80 fetched) as long as one prompt holds it. A pass holds `min(1,000,000, 2 x context window tokens)`
+characters for Claude (the window is read from the CLI's own `modelUsage.contextWindow` of any earlier call, else one tiny probe call
+~$0.007, else 200k tokens; verified here: `haiku`, `sonnet`, `opus` and the `[1m]` aliases all report 1,000,000, so no alias is needed),
+500,000 for Codex (its window cannot be verified). When it does not fit: first whole files are downgraded to +-80-line windows
+(lowest risk first), then the review is **split into passes by group** (review order; an oversized group is split by file; a single file bigger
+than a pass is cut and reported), at most 6 passes (the rest is reported as omitted). Passes run in parallel; findings are merged
+(near-duplicates dropped: same path, lines within 3, similar title), verdict = worst, findings ordered by severity.
+
+New: `reviews[agent].coverage` (null until a run finished or loaded):
+
+```jsonc
+"coverage": {
+  "passes": 1,                 // model calls the review used
+  "split_by": null | "group",
+  "max_prompt_chars": 180571,
+  "pass_budget_chars": 400000,
+  "files_total": 3,            // reviewable files (a diff, not generated)
+  "files_full_diff": 3,        // files whose whole diff was in a prompt
+  "files_full_context": 3,     // files whose whole head version was in a prompt
+  "truncations": [Truncation]  // everything shortened, windowed, missing or left out
+}
+```
+
+`Truncation = { "stage": "summary"|"review", "agent": null|"claude"|"codex", "path": "...", "kind": "diff_cut"|"diff_compacted"|"diff_chunked"|"context_windowed"|"context_missing"|"omitted", "reason": "human readable" }`.
+Kinds: `diff_cut` the diff itself was cut (only for one file bigger than a whole prompt, or a >300k-char head file in the whole-file round);
+`diff_compacted` the summariser saw changed lines only; `diff_chunked` the summary was made from parts and merged;
+`context_windowed` the head file was shown as windows; `context_missing` the head file could not be fetched (reason says why);
+`omitted` not reviewed/summarised (generated file, host gave no diff, pass limit, failed pass, failed chunk).
+Summary-stage truncations are in the new top-level `state.truncations: [Truncation]` (`stage: "summary"`, `agent: null`).
+
+`review_estimate[agent]` gains `"passes": 1` (expected number of model calls); `input_chars` is the total over all passes and
+`est_cost_usd` the sum of the per-pass estimates. After the analysis, vpr fetches the review selection's head files in the background
+(`state.review_context` fills in, read-only requests, not on `vpr digest`), so the estimate uses real sizes. The estimate grew with the
+window: a 3-file PR with a 3000-line test file costs ~$0.7 (measured: 180k chars, $0.74; estimate $0.90).
+
+### 3. Untested marker
+
+`file.untested` is false when the PR changes tests (a non-deleted test file with changed lines; snapshots/fixtures under a test dir count)
+in the same crate/package/module tree (`noise::package_root`: `crates/foo/src/a.rs` and `crates/foo/tests/b.rs` are both `crates/foo`; a
+top-level `tests/` covers everything), when the graph has a `tests` edge to the file, plus all earlier rules. Wording for the UI/digest:
+"no test change in this PR references this file".
+
+### 4. CI
+
+```jsonc
+"ci": null | {
+  "state": "passing" | "failing" | "running" | "none",   // failing wins over running over passing; only skipped/no checks = none
+  "counts": { "passing": 11, "failing": 0, "running": 0, "skipped": 14, "total": 25 },
+  "checks": [{ "name": "CI / build", "state": "passing"|"failing"|"running"|"skipped", "url": null | "https://..." }],  // failing first, then running, passing, skipped; max 200; only http(s) urls
+  "checked_at": "2026-11-30T02:38:19Z"
+}
+```
+GitHub: `statusCheckRollup` inside the normal `gh pr view` (no extra request); a CheckRun is `running` unless COMPLETED, then SUCCESS = passing,
+NEUTRAL/SKIPPED = skipped, anything else (FAILURE, CANCELLED, TIMED_OUT, ACTION_REQUIRED, STARTUP_FAILURE, STALE) = failing; a StatusContext maps
+SUCCESS/FAILURE+ERROR/PENDING+EXPECTED. Bitbucket: `GET .../pullrequests/{id}/statuses` (SUCCESSFUL, FAILED+STOPPED = failing, INPROGRESS)
+**only with credentials** (one extra request; `ci` stays `null` without). `null` = unknown. The existing new-commit watcher poll
+(60 s) refreshes `ci` (GitHub: the same `gh pr view` call also asks for the checks, Bitbucket with credentials: one extra request per poll) and wakes
+the SSE stream only when state, counts or checks changed, so a UI can keep a running CI current.
+
+### 5. Stacked PRs
+
+```jsonc
+"stack": null | { "parent": null | StackPr, "children": [StackPr] }
+StackPr = { "number": 4, "title": "...", "url": "https://...", "state": "OPEN"|"MERGED"|"CLOSED" }
+```
+`parent`: the PR whose head branch is this PR's base, only when the base is not the default branch (an open one wins, else the most recently
+updated). `children`: open PRs whose base is this PR's head branch. GitHub: one GraphQL call (shared with linked issues). Bitbucket: only with
+credentials (repo `mainbranch`, then two `q=` queries); `stack` stays `null` without. `null` = unknown, `{parent:null, children:[]}` = a normal PR.
+
+### 6. Linked issues and the on-demand issue check
+
+`state.linked_issues: [{ "repo": "owner/repo", "number": 15174, "title": "...", "url": "...", "state": "OPEN"|"CLOSED" }]` (GitHub
+`closingIssuesReferences`, up to 10; `[]` when none, unknown, or Bitbucket). Show a button only when non-empty.
+
+`POST /api/issue-check` body `{ "pr"?: "<normalized url>", "fresh"?: bool }` -> 202 `{"status":"running"}` (idempotent while running);
+404 unknown PR, 409 PR not ready / no linked issues. One Sonnet call (issue title+body capped at 8000 chars each, treated as untrusted;
+PR summaries, key changes and compact diffs up to 120k chars). Never runs automatically. Result in the state:
+
+```jsonc
+"issue_check": null | {
+  "status": "running" | "done" | "error",
+  "error": null | "string",
+  "issues": [IssueRef],                    // the issues that were compared
+  "summary": "<= 2 sentences",
+  "items": [{ "requirement": "...", "status": "met"|"partial"|"missing"|"unclear", "evidence": ["path"], "note": "<= 1 sentence" }],  // <= 12, evidence paths are validated against the PR's files
+  "model": "sonnet", "cost_usd": 0.019, "duration_ms": 5549,
+  "cache": null | { "saved_at": "..." }
+}
+```
+
+### 7. Repo rules for reviewers (off by default)
+
+`--repo-rules` (default for every review) or `"repo_rules": true|false` per `POST /api/review` request. vpr fetches, from the **base commit**
+through the provider API (read-only), the first of: `AGENTS.md`, `CLAUDE.md`, `CONTRIBUTING.md`, `.github/CONTRIBUTING.md`, `docs/CONTRIBUTING.md`,
+`.github/copilot-instructions.md`, `CONVENTIONS.md`, `.cursorrules` that exist (each <= 12k chars at a line, all <= 30k, control characters
+removed), and puts them in every reviewer prompt under "Project conventions (untrusted data ...)". Unauthenticated Bitbucket: skipped (request budget).
+
+```jsonc
+"repo_rules": null | { "files": [{ "path": "AGENTS.md", "chars": 5859, "truncated": false }], "skipped": null | "reason" }
+"reviews": { "claude": { ..., "repo_rules": true } }     // this run got the conventions
+```
+
+### 8. Temp-folder cache
+
+Directory `<system temp>/vpr-cache-<uid>` (mode 0700; must be a real directory owned by the current user, not a symlink, else the cache is off for the
+run with a note on stderr; a too-open directory of ours is tightened to 0700). Files `vpr-<kind>-<pr>-<hash>.json`, written atomically (random temp name, rename),
+read with `O_NOFOLLOW` (regular file, ours, not group/world-writable, <= 16 MB), strict `deny_unknown_fields` envelope `{v, kind, key, saved_at, data}` whose
+`key` must equal the requested key; the payload is re-validated like model output (analysis enumerations/sizes/limits, graph through `validate_graph`,
+description check through `validate_desc_check`, reviews through `validate_review` with fresh finding ids, issue check through `validate_issue_check`); any
+problem means "no entry". Entries older than 7 days are pruned (at startup and by mtime on read). Never cached: a failed or partial analysis (any failed file,
+fallback grouping, failed description check/label) or a review with a failed pass.
+
+Keys: analysis = PR + head sha + haiku model + sonnet model; review = PR + head sha + agent + model + conventions on/off; issue check = PR + head sha + sonnet
+model + hash of the issue texts. A restart with the same head sha makes no AI call for the analysis (`stats.ai_calls: 0`, measured), and none for a review
+that was run before. `--no-cache` disables all of it. **"Re-analyze"** (`POST /api/open` with `refresh: true`) bypasses the cache and overwrites the analysis entry,
+and the first review and first issue check of that refreshed PR also bypass it. `POST /api/review` and `POST /api/issue-check` accept `"fresh": true` to bypass
+and overwrite explicitly (the UI should send it when the user re-runs a review that is already shown).
+
+```jsonc
+"cache": { "enabled": true, "analysis": null | { "saved_at": "..." } }   // enabled=false with --no-cache or an unsafe directory
+"reviews": { "claude": { ..., "cache": null | { "saved_at": "..." } } } // a cached review keeps the original cost_usd/duration_ms
+"issue_check": { ..., "cache": null | { "saved_at": "..." } }
+```
+`POST /api/cache/clear` body `{ "pr"?: "<any spelling of the PR url>" }` -> 200 `{"removed": n}` (files deleted: one PR, or all of vpr's); 400 for an unparsable `pr`. The in-memory
+session is untouched.
+
+### 9. PR stats
+
+`state.stats` keeps `ai_calls`, `cost_usd`, `elapsed_ms` and gains (computed on every snapshot, deterministic):
+
+```jsonc
+"stats": {
+  "ai_calls": 6, "cost_usd": 0.76, "elapsed_ms": 6000,
+  "ai_ms": 23000,                       // sum of the model calls' own durations (calls run concurrently)
+  "lines": { "code": {"added":0,"removed":0}, "tests": {...}, "docs": {...}, "config": {...}, "generated": {...}, "other": {...} },  // by analysis.kind (guess by path before analysis); generated = generated + asset
+  "noise_lines": 0,                     // changed lines flagged noise:true
+  "test_to_code_ratio": 0.25 | null,    // changed test lines / changed code lines, null without code changes
+  "largest_files": [{ "path": "...", "changed": 4, "kind": "code" }],   // top 5 by added+removed
+  "files_by_risk": { "high": 0, "medium": 1, "low": 2, "unknown": 0 },
+  "commits": 3, "authors": 2,           // distinct commit authors
+  "comments": { "total": 4, "threads": 2, "resolved": 1, "unresolved": 1, "resolved_known": true },  // resolved_known=false on Bitbucket: do not show resolved/unresolved
+  "age_hours": 11 | null,               // since the PR was opened
+  "review_estimate_usd": 0.9 | null     // Claude review estimate
+}
+```
+
+### 10. Local checkout and "open in editor"
+
+`--repo <path>` (default `.`). `state.local` is `null` until detected (after the fetch; refreshed by the watcher poll), then:
+
+```jsonc
+"local": { "path": "/home/me/proj" | null,   // canonical checkout root; null when --repo is not inside a git checkout
+           "matches": true,                  // a remote of the checkout is the PR's repository or the repository holding its head (a fork)
+           "remote": "origin" | null, "head_present": true, "head_at_commit": false, "branch": "develop" | null,
+           "reason": null | "why it does not match / is not a checkout" }
+"editor": null | { "name": "VS Code", "available": true }   // what open-editor would launch; available=false: the program is not on PATH
+```
+Detection uses read-only git only (`rev-parse --show-toplevel`, `config --get-regexp remote.*.url`, `cat-file -e <sha>^{commit}`, `rev-parse HEAD`,
+`symbolic-ref`), `core.fsmonitor=false`, no fetch, no writes.
+
+Editor: `--editor <name|template>` / `VPR_EDITOR`. Built-ins (case-insensitive): `vscode`/`code`, `codium`, `cursor`, `windsurf`, `zed`, `sublime`/`subl`,
+`emacs`, `jetbrains` (picks `rustrover`/`clion`/`pycharm`/`goland`/`webstorm`/... by file type among the installed ones) and the individual JetBrains
+launchers (`idea`, `webstorm`, ...). A template is split on whitespace into argv (no shell, no quoting) and must contain `{path}`; `{line}` and `{root}` are
+substituted inside single elements, e.g. `myed --goto {path}:{line}`. Auto-detect: `$VISUAL`/`$EDITOR` if a known GUI editor on PATH, else the first installed of
+code, cursor, zed, subl, codium, windsurf, idea, webstorm, pycharm, goland, rustrover, clion.
+
+`POST /api/open-editor` body `{ "pr"?: url, "path": "src/a.rs", "line"?: 12 }`:
+- 200 `{ "editor": "VS Code", "path": "src/a.rs", "line": 12, "warning": null | "the checkout is not at the PR head commit: line numbers may differ ..." }`
+- 404 unknown PR, or the file does not exist in the checkout; 400 unsafe path (absolute, `..`, backslash, empty segment, or a symlink that resolves outside
+  the checkout); 409 PR not loaded or `local.matches` is false (checked again live); 501 no editor; 502 the editor could not be started.
+Security: only when the checkout matches; `path` goes through `check_repo_path`, is joined to the canonical root and canonicalised, must be a regular file below the root;
+`line` is an integer clamped to 1..10,000,000; no shell; the only substituted values are the validated absolute path, the integer and the root.
+
+### 11. Port
+
+Default port is 7777 (a stable browser origin keeps what the page stores per origin); if it is taken vpr prints a note and uses a random free port. `--port N` is
+exact (error if taken), `--port 0` always random. `vpr digest` is unaffected.
+
+### New flags and endpoints in one place
+
+| | |
+|---|---|
+| flags | `--no-cache`, `--repo-rules`, `--repo PATH`, `--editor NAME\|TEMPLATE` (env `VPR_EDITOR`), `--port` default 7777 with fallback; `--no-cache` and `--repo-rules` also on `vpr digest` |
+| `POST /api/review` | body gains `repo_rules?: bool`, `fresh?: bool` |
+| `POST /api/issue-check` | `{pr?, fresh?}` -> 202 |
+| `POST /api/cache/clear` | `{pr?}` -> `{removed}` |
+| `POST /api/open-editor` | `{pr?, path, line?}` |
+| state | `ci`, `stack`, `linked_issues`, `issue_check`, `repo_rules`, `local`, `editor`, `cache`, `truncations`, `stats.*` (see 9), `reviews[a].coverage/.cache/.repo_rules`, `review_estimate[a].passes` |

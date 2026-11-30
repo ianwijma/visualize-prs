@@ -212,7 +212,7 @@ fn layout(st: &State) -> Vec<(String, String, Vec<&str>)> {
     for g in group_order(st) {
         let fs: Vec<&str> = group_files(g).into_iter().filter(|p| st.files.iter().any(|f| f.path == *p)).collect();
         claimed.extend(fs.iter().copied());
-        out.push((g.title.clone(), g.summary.clone(), fs));
+        out.push((g.title.clone(), crate::brevity::cap_group_summary(&g.summary), fs));
     }
     let rest: Vec<&str> = st.files.iter().map(|f| f.path.as_str()).filter(|p| !claimed.contains(p)).collect();
     if !rest.is_empty() {
@@ -234,7 +234,9 @@ fn file_line(ctx: &Ctx, f: &FileDiff, level: u8, out: &mut String) {
         (false, 1) => 110,
         (false, _) => 80,
     };
-    let sum = if hot && level == 0 { clip(sum, max) } else { first_sentence(sum, max) };
+    // The sentence limit by change size holds here as well, whatever the state holds.
+    let lim = crate::brevity::limits_for(f.additions + f.deletions);
+    let sum = if hot && level == 0 { crate::brevity::first_sentences(sum, lim.summary_sentences, max) } else { first_sentence(sum, max) };
     let _ = write!(out, "- `{}` {} \u{b7} {}", f.path, stats(f), risk_of(f));
     if !flags.is_empty() {
         let _ = write!(out, " {flags}");
@@ -245,10 +247,10 @@ fn file_line(ctx: &Ctx, f: &FileDiff, level: u8, out: &mut String) {
     out.push('\n');
     if hot && level < 3 {
         if let Some(a) = &f.analysis {
-            if !a.risk_reason.trim().is_empty() {
-                let _ = writeln!(out, "  - why {}: {}", a.risk, clip(&a.risk_reason, if level == 0 { 300 } else { 160 }));
+            if !a.risk_reason.trim().is_empty() && a.risk != "low" {
+                let _ = writeln!(out, "  - why {}: {}", a.risk, clip(&crate::brevity::first_sentences(&a.risk_reason, 1, 300), if level == 0 { 300 } else { 160 }));
             }
-            let n = if level == 0 { 5 } else { 3 };
+            let n = (if level == 0 { 5 } else { 3 }).min(lim.key_changes);
             let kc: Vec<String> = a.key_changes.iter().take(n).map(|k| clip(k, 140)).collect();
             if !kc.is_empty() {
                 let _ = writeln!(out, "  - changes: {}", kc.join("; "));
@@ -287,7 +289,7 @@ fn render_md(st: &State, level: u8, since_only: bool) -> String {
     // 2. overview + description check
     if let Some(g) = &st.graph {
         if !g.overview.trim().is_empty() {
-            let _ = writeln!(o, "\n## Overview\n{}", g.overview.trim());
+            let _ = writeln!(o, "\n## Overview\n{}", crate::brevity::cap_overview(&g.overview));
         }
     }
     if let Some(dc) = &st.description_check {
@@ -345,7 +347,7 @@ fn render_md(st: &State, level: u8, since_only: bool) -> String {
     }
     let untested = st.files.iter().filter(|f| f.untested).count();
     if untested > 0 {
-        let _ = writeln!(o, "- {} change without tests (marked `[untested]`).", count(untested, "code file"));
+        let _ = writeln!(o, "- {} with no test change in this PR referencing them (marked `[untested]`).", count(untested, "code file"));
     }
     if let Some(sr) = &st.since_review {
         let _ = writeln!(
@@ -510,7 +512,7 @@ fn review_md(st: &State, level: u8) -> String {
                     r.model.as_ref().map(|m| format!(" ({m})")).unwrap_or_default(),
                     res.verdict,
                     count(res.findings.len(), "finding"),
-                    clip(&res.summary, if level == 0 { 600 } else { 300 })
+                    clip(&crate::brevity::cap_review_summary(&res.summary), if level == 0 { 600 } else { 300 })
                 );
                 findings.extend(res.findings.iter());
             }
@@ -533,7 +535,7 @@ fn review_md(st: &State, level: u8) -> String {
         } else {
             format!("{} + {} agree", f.agent, f.agreed_by.join(", "))
         };
-        let _ = writeln!(o, "- [{}] `{}` ({}) **{}**: {}", f.severity, loc, agent, clip(&f.title, 120), clip(&f.body, if level == 0 { 500 } else { 250 }));
+        let _ = writeln!(o, "- [{}] `{}` ({}) **{}**: {}", f.severity, loc, agent, clip(&crate::brevity::cap_finding_title(&f.title), 120), clip(&crate::brevity::cap_finding_body(&f.body), if level == 0 { 500 } else { 250 }));
         if let Some(s) = &f.suggestion {
             let lines = s.replacement.lines().count();
             if lines <= 8 && level == 0 {
@@ -1034,6 +1036,7 @@ mod tests {
                 risk: risk.into(),
                 risk_reason: format!("{risk} because reasons"),
                 key_changes: vec!["did a".into(), "did b".into()],
+                needs_file: false,
             }),
             noise_ratio: 0.0,
             untested: false,
@@ -1046,7 +1049,7 @@ mod tests {
         let mut moved = file("src/moved.rs", "low", 5, 5);
         moved.noise_ratio = 1.0;
         moved.hunks[0].noise = Some(Noise { kind: "moved".into(), detail: "moved to a.rs:3".into() });
-        let mut a = file("src/a.rs", "high", 10, 2);
+        let mut a = file("src/a.rs", "high", 30, 2);
         a.untested = true;
         let mut st = State {
             stage: Stage::Ready,
@@ -1132,7 +1135,7 @@ mod tests {
         let (t, c) = (md.find("### 1. Tests").unwrap(), md.find("### 2. Core").unwrap());
         assert!(t < c);
         // file_order puts a.rs before b.rs; a.rs is high risk with reason and changes
-        let (a, b) = (md.find("`src/a.rs` +10").unwrap(), md.find("`src/b.rs` +3").unwrap());
+        let (a, b) = (md.find("`src/a.rs` +30").unwrap(), md.find("`src/b.rs` +3").unwrap());
         assert!(a < b);
         assert!(md.contains("why high: high because reasons"));
         assert!(md.contains("changes: did a; did b"));
@@ -1245,7 +1248,7 @@ mod tests {
         st.since_review = Some(SinceReview { commit: "abc".into(), reviewed_at: "t".into(), commits: vec!["x".into()], files: vec!["src/b.rs".into()] });
         let md = markdown(&st, true);
         assert!(md.contains("`src/b.rs` +3"));
-        assert!(!md.contains("- `src/a.rs` +10"));
+        assert!(!md.contains("- `src/a.rs` +30"));
         assert!(md.contains("unchanged since your last review"));
     }
 
@@ -1289,7 +1292,7 @@ mod tests {
         assert!(!o.join("files/stale.txt").exists());
         // fresh and empty dirs work; context/ is written and cleared on the next run
         let f = scratch("fresh");
-        let ctx = crate::context::FileContext { files: vec![("src/a.rs".into(), "fn a() {}\n".into())] };
+        let ctx = crate::context::FileContext { files: vec![("src/a.rs".into(), "fn a() {}\n".into())], ..Default::default() };
         write_out(&f, &fixture(), false, Some(&ctx)).unwrap();
         assert_eq!(std::fs::read_to_string(f.join("context/src/a.rs")).unwrap(), "fn a() {}\n");
         write_out(&f, &fixture(), false, None).unwrap();

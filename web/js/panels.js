@@ -4,9 +4,16 @@ import { allChanges, diveGroup, startReview, stepCommit } from './nav.js';
 import { focusFEdit } from './notes.js';
 import { findingHtml, reviewSection } from './review.js';
 import { S, allCommits, commitCache, commitFiles, disp, estMin, fKind, fRisk, isCollapsed, linkCtx, model, openFindings, reviewedOf, ui, uiv, unresolved } from './state.js';
-import { RB, ago, dirname, dt, esc, fmtMin, ic, isBot, num, plural, statUnknown, worstSev } from './util.js';
+import { hasMyProgress, progressStale, resetRowHtml } from './persist.js';
+import { RB, ago, dirname, dt, esc, fmtMin, ic, isBot, needsClamp, num, pathWbr, plural, statUnknown, worstSev } from './util.js';
 
 /* ------------------------------------------------------------------ rendering: panel */
+// long AI text is clamped to a few lines with a More / Less toggle (remembered for the session)
+export function clamp(key, html, text) {
+  if (!needsClamp(text)) return html;
+  const open = ui.clampOpen.has(key);
+  return `<div class="clampbox"><div class="clamp${open ? ' open' : ''}">${html}</div><button class="btn sm ghost lnkbtn" data-act="clampToggle" data-k="${esc(key)}" aria-expanded="${open}">${open ? 'Less' : 'More'}</button></div>`;
+}
 export const kchip = (k) => `<span class="kchip" style="--c:var(--rel-${esc(k)}, var(--rel-related))">${esc(k)}</span>`;
 export const riskTag = (r) => `<span class="risk ${esc(r || 'none')}">${esc(r || (S && S.stage === 'ready' ? 'n/a' : 'pending'))}</span>`;
 
@@ -49,7 +56,7 @@ export function prPanel(m) {
   const nComments = (p.comments || []).length;
   const tl = allCommits().length + nComments;
   let h = `<div class="pn"><h2>${esc(p.title)}</h2><div class="sub"><span>#${esc(p.number)}</span><span>by ${esc(p.author)}</span><span>${ago(p.updated_at)}</span>${(p.reviewers || []).length ? `<span title="Reviewers">reviewers: ${esc(p.reviewers.join(', '))}</span>` : ''}</div>${(p.labels || []).length ? `<div class="chips">${p.labels.map((l) => `<span class="chip label">${esc(l)}</span>`).join('')}</div>` : ''}
-    <div class="tabs"><button class="tab ${ui.tab === 'overview' ? 'on' : ''}" data-act="tab" data-tab="overview">Overview</button><button class="tab ${ui.tab === 'timeline' ? 'on' : ''}" data-act="tab" data-tab="timeline">Timeline<span class="chip">${tl}</span></button></div>`;
+    <div class="tabs" role="tablist" aria-label="Pull request details"><button class="tab ${ui.tab === 'overview' ? 'on' : ''}" role="tab" aria-selected="${ui.tab === 'overview'}" data-act="tab" data-tab="overview">Overview</button><button class="tab ${ui.tab === 'timeline' ? 'on' : ''}" role="tab" aria-selected="${ui.tab === 'timeline'}" data-act="tab" data-tab="timeline">Timeline<span class="chip">${tl}</span></button></div>`;
   if (ui.tab === 'timeline') return h + timelineTab(m) + '</div>';
   // overview
   const g = S.graph;
@@ -59,7 +66,7 @@ export function prPanel(m) {
     let fi = blocks.findIndex((b) => b.trim() && !/^\s*#/.test(b));
     if (fi < 0) fi = 0;
     const lead = blocks.slice(0, fi + 1).join('\n\n'), rest = blocks.slice(fi + 1).join('\n\n').trim();
-    h += `<div class="md">${md(lead)}</div>`;
+    h += clamp('ov', `<div class="md">${md(lead)}</div>`, lead);
     if (rest) h += `<details class="fold"><summary>Full overview</summary><div class="in md">${md(rest)}</div></details>`;
   }
   else if (S.stage === 'error') h += `<p class="pending">No AI overview available.</p>`;
@@ -73,6 +80,7 @@ export function prPanel(m) {
     h += `<h3>${m.provisional ? 'Areas (provisional)' : 'Review order'}<span class="grow"></span></h3><div class="list">` +
       m.groups.map((gr) => { const nvg = reviewedOf(gr); return `<div class="row" ${RB} data-act="selGroup" data-id="${esc(gr.id)}"><span class="num">${gr.n}</span><div class="tx"><b>${esc(gr.title)}</b><div>${plural(gr.files.length, 'file')} · <span class="add">+${gr.add}</span> <span class="del">&minus;${gr.del}</span> · <span class="${nvg === gr.files.length ? 'vwd' : ''}">${nvg}/${gr.files.length} reviewed</span></div></div>${gr.risk.high ? `<span class="risk high">${gr.risk.high} high</span>` : ''}</div>`; }).join('') + '</div>';
   }
+  if (progressStale()) h += `<div class="stalenote" role="note">Your saved notes or marks were made at an earlier commit of this PR: note anchors may have moved.</div>`;
   if (m.untestedMany) h += `<p class="empty" style="padding:0;margin:8px 0">${plural(m.untestedMany, 'code file')} ${m.untestedMany === 1 ? 'has' : 'have'} no test changes</p>`;
   h += reviewSection(m);
   if (p.body && p.body.trim()) h += `<details class="fold" ${!g ? 'open' : ''}><summary>PR description</summary><div class="in md">${md(p.body, linkCtx(''))}</div></details>`;
@@ -86,6 +94,7 @@ export function prPanel(m) {
     if (bots.length) h += `<details class="fold" data-fold="bots"${ui.folds.has('bots') ? ' open' : ''}><summary>${bots.length} bot comment${bots.length > 1 ? 's' : ''}</summary><div class="in">${bots.map((c) => commentHtml(c)).join('')}</div></details>`;
   }
   h += `<h3>Details<span class="grow"></span></h3><dl class="kvs"><dt>Branch</dt><dd class="mono">${esc(p.base)} &larr; ${esc(p.head)}</dd><dt>Reviewers</dt><dd>${esc((p.reviewers || []).join(', ') || '—')}</dd>${(p.labels || []).length ? `<dt>Labels</dt><dd>${p.labels.map((l) => `<span class="chip label">${esc(l)}</span>`).join(' ')}</dd>` : ''}<dt>Assignees</dt><dd>${esc((p.assignees || []).join(', ') || '—')}</dd><dt>Created</dt><dd>${dt(p.created_at)}</dd><dt>Updated</dt><dd>${dt(p.updated_at)}</dd></dl>`;
+  if (hasMyProgress()) h += `<div class="reana resetline">${resetRowHtml()}</div>`;
   { // re-analyze: reachable without a banner; second click confirms (no modal)
     const c = S.stats && num(S.stats.cost_usd) > 0 ? ' (~$' + num(S.stats.cost_usd).toFixed(2) + ')' : '';
     const busyNow = ['fetching', 'categorizing', 'relating'].includes(S.stage);
@@ -100,9 +109,14 @@ export function descCheckHtml(m) {
   if (!claims.length && !un.length) return '';
   const st = { implemented: ['ok', 'implemented'], partial: ['warn', 'partial'], not_found: ['danger', 'not found'] };
   const pl = (paths) => (paths || []).map((x) => (m.byPath.has(x) ? `<button class="rchip" data-act="selFile" data-path="${esc(x)}" title="${esc(x)}">${esc(disp(x))}</button>` : '')).join('');
+  const claimHtml = (c) => { const [cls, lbl] = st[c.status] || ['', c.status]; return `<div class="claim"><span class="chip ${cls}">${esc(lbl)}</span><div class="ct">${mdi(c.text)}${(c.evidence || []).length ? `<div class="ev">${pl(c.evidence)}</div>` : ''}</div></div>`; };
+  // exceptions first (not found, partial, not in the description); what matched is collapsed
+  const bad = claims.filter((c) => c.status === 'not_found').concat(claims.filter((c) => c.status === 'partial'), claims.filter((c) => !st[c.status]));
+  const ok = claims.filter((c) => c.status === 'implemented');
   return `<details class="fold" data-fold="desc" ${ui.folds.has('desc') ? 'open' : ''}><summary>Description check${m.unmatched ? ` <span class="chip warn" style="margin-left:6px">${esc(m.unmatchedText)}</span>` : ' <span class="chip ok" style="margin-left:6px">all matched</span>'}</summary><div class="in dcheck">
-    ${claims.map((c) => { const [cls, lbl] = st[c.status] || ['', c.status]; return `<div class="claim"><span class="chip ${cls}">${esc(lbl)}</span><div class="ct">${mdi(c.text)}${(c.evidence || []).length ? `<div class="ev">${pl(c.evidence)}</div>` : ''}</div></div>`; }).join('')}
-    ${un.length ? `<h4>Changed but not mentioned in the description</h4>${un.map((u) => `<div class="claim"><span class="chip">unmentioned</span><div class="ct">${mdi(u.summary)}${(u.paths || []).length ? `<div class="ev">${pl(u.paths)}</div>` : ''}</div></div>`).join('')}` : ''}
+    ${bad.map(claimHtml).join('')}
+    ${un.length ? `<h4>Changed but not in the description</h4>${un.map((u) => `<div class="claim"><span class="chip">not in description</span><div class="ct">${mdi(u.summary)}${(u.paths || []).length ? `<div class="ev">${pl(u.paths)}</div>` : ''}</div></div>`).join('')}` : ''}
+    ${ok.length ? `<details class="fold impl" data-fold="desc-impl" ${ui.folds.has('desc-impl') ? 'open' : ''}><summary>${ok.length} implemented as described</summary><div class="in">${ok.map(claimHtml).join('')}</div></details>` : ''}
   </div></details>`;
 }
 export function commentHtml(c, inTimeline) {
@@ -133,7 +147,7 @@ export function groupPanel(m, g) {
     <div class="sub"><span>${plural(g.files.length, 'file')}</span><span class="stat"><span class="add">+${g.add}</span> <span class="del">&minus;${g.del}</span></span><span class="${reviewedOf(g) === g.files.length && g.files.length ? 'vwd' : ''}">${reviewedOf(g)}/${g.files.length} reviewed</span>${!m.provisional && files.some((f) => estMin(f) > 0) ? `<span title="Rough estimate of the time to review this group">${fmtMin(files.reduce((a, f) => a + estMin(f), 0))}</span>` : ''}${nf ? `${sevBadge(files.flatMap((f) => openFindings(m, f.path)))}<span>findings</span>` : ''}${m.provisional ? '<span class="chip">provisional</span>' : ''}</div>
     <div class="riskbar" title="Risk distribution">${rb}</div>
     <div class="sub" style="font-size:11.5px">${['high', 'medium', 'low'].filter((r) => g.risk[r]).map((r) => `<span><span class="dot ${r}"></span> ${g.risk[r]} ${r}</span>`).join('')}${g.risk.none ? `<span>${g.risk.none} unanalyzed</span>` : ''}</div>
-    ${g.summary ? `<h3>Summary<span class="grow"></span></h3><div class="md">${md(g.summary)}</div>` : m.provisional && S.stage !== 'ready' ? '<p class="pending" style="margin-top:14px">Waiting for the grouping pass…</p>' : ''}
+    ${g.summary ? `<h3>Summary<span class="grow"></span></h3>${clamp('g:' + g.id, `<div class="md">${md(g.summary)}</div>`, g.summary)}` : m.provisional && S.stage !== 'ready' ? '<p class="pending" style="margin-top:14px">Waiting for the grouping pass…</p>' : ''}
     ${ui.focus === g.id ? '' : `<div class="actions"><button class="btn" data-act="diveGroup" data-id="${esc(g.id)}">Dive in <span class="kbd">dbl-click</span></button><button class="btn" data-act="toggleCollapse" data-id="${esc(g.id)}">${col ? 'Expand in map' : 'Collapse in map'}</button></div>`}
     <h3>Files<span class="grow"></span></h3><div class="list">${files.map((f) => fileRow(m, f)).join('')}</div></div>`;
 }
@@ -146,11 +160,11 @@ export function filePanel(m, f) {
   const relRow = (r, dir) => { const other = dir === 'out' ? r.to : r.from; return `<div class="relrow" ${RB} data-act="selFile" data-path="${esc(other)}"><div class="top">${kchip(r.kind)}${ic(dir === 'out' ? 'arrow-right' : 'arrow-left')}<span class="mono" title="${esc(other)}">${esc(other)}</span></div><div class="why">${mdi(r.reason || '')}</div></div>`; };
   const cs = ui.commit ? commitFiles(allCommits().find((c) => c.sha === ui.commit)) : null;
   return `<div class="pn"><div class="crumbline"><button class="lnk" data-act="selPr">${ic('arrow-left')} PR</button>${g ? `${ic('chevron-right', 'sep')}<button class="lnk" data-act="selGroup" data-id="${esc(g.id)}">${g.n}. ${esc(g.title)}</button>` : ''}</div>
-    <div class="path">${f.old_path ? `<span class="old">${esc(f.old_path)}</span>` : ''}${esc(f.path)}</div>
+    <div class="path">${f.old_path ? `<span class="old">${pathWbr(f.old_path)}</span>` : ''}${pathWbr(f.path)}</div>
     <div class="sub"><span class="chip ${f.status === 'added' ? 'ok' : f.status === 'deleted' ? 'danger' : f.status === 'renamed' ? 'accent' : ''}">${esc(f.status)}</span>${statHtml(f)}<span>${esc(fKind(f))}</span>${a && a.category ? `<span class="chip">${esc(a.category)}</span>` : ''}${f.binary ? '<span class="chip">binary</span>' : ''}</div>
     <div class="actions"><button class="btn primary" data-act="viewDiff" data-path="${esc(f.path)}">View diff <span class="kbd">Enter</span></button>${cs && cs.includes(f.path) ? `<button class="btn" data-act="viewCommitDiff" data-path="${esc(f.path)}">This commit's change</button>` : ''}</div>
     <h3>Summary<span class="grow"></span>${riskTag(a && a.risk)}</h3>
-    ${a ? `<div class="md"><p>${mdi(a.summary)}</p></div>` : S.stage === 'ready' ? '<p class="pending">Not analyzed (AI failed).</p>' : `<div class="skel"></div><div class="skel" style="width:75%"></div><p class="pending">Not analyzed yet.</p>`}
+    ${a ? clamp('f:' + f.path, `<div class="md"><p>${mdi(a.summary)}</p></div>`, a.summary) : S.stage === 'ready' ? '<p class="pending">Not analyzed (AI failed).</p>' : `<div class="skel"></div><div class="skel" style="width:75%"></div><p class="pending">Not analyzed yet.</p>`}
     ${fileFlags(m, f)}
     ${a && a.risk_reason ? `<div class="sub" style="margin-top:var(--sp-3)"><span>Risk: ${mdi(a.risk_reason)}</span></div>` : ''}
     ${a && a.key_changes && a.key_changes.length ? `<h3>Key changes<span class="grow"></span></h3><ul class="keys">${a.key_changes.map((k) => `<li>${mdi(k)}</li>`).join('')}</ul>` : ''}

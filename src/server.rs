@@ -1,6 +1,6 @@
 //! axum routes and the embedded frontend.
 
-use crate::app::{FileError, ReviewError, Shared, TargetError};
+use crate::app::{EditorError, FileError, ReviewError, ReviewOpts, Shared, TargetError};
 use axum::body::Bytes;
 use axum::extract::Query;
 use axum::extract::{Path, State};
@@ -114,6 +114,9 @@ pub fn router(app: App, port: u16) -> Router {
         .route("/api/file", get(file))
         .route("/api/review", post(review))
         .route("/api/open", post(open))
+        .route("/api/issue-check", post(issue_check))
+        .route("/api/cache/clear", post(cache_clear))
+        .route("/api/open-editor", post(open_editor))
         .route("/api/ask", post(ask))
         .route("/api/inbox", get(inbox))
         .route("/api/session", get(session))
@@ -216,16 +219,81 @@ async fn file(State(app): State<App>, Query(q): Query<FileQuery>) -> Response {
 struct ReviewReq {
     pr: Option<String>,
     agents: Option<Vec<String>>,
+    /// Give the reviewers the project's conventions files (default: `--repo-rules`).
+    repo_rules: Option<bool>,
+    /// Bypass the cache and overwrite it.
+    #[serde(default)]
+    fresh: bool,
 }
 
 /// The body is optional (`{"pr": "<normalized url>"}`); an empty or unparsable body means the active PR.
 async fn review(State(app): State<App>, body: Bytes) -> Response {
     let req: ReviewReq = serde_json::from_slice(&body).unwrap_or_default();
-    match app.start_review(req.pr.as_deref(), req.agents.as_deref()) {
+    match app.start_review(req.pr.as_deref(), req.agents.as_deref(), ReviewOpts { repo_rules: req.repo_rules, fresh: req.fresh }) {
         Ok(()) => (StatusCode::ACCEPTED, Json(json!({"status": "running"}))).into_response(),
-        Err(ReviewError::BadRequest(e)) => (StatusCode::BAD_REQUEST, Json(json!({"error": e}))).into_response(),
-        Err(ReviewError::NotFound(e)) => (StatusCode::NOT_FOUND, Json(json!({"error": e}))).into_response(),
-        Err(ReviewError::Conflict(e)) => (StatusCode::CONFLICT, Json(json!({"error": e}))).into_response(),
+        Err(e) => review_error(e),
+    }
+}
+
+fn review_error(e: ReviewError) -> Response {
+    match e {
+        ReviewError::BadRequest(e) => (StatusCode::BAD_REQUEST, Json(json!({"error": e}))).into_response(),
+        ReviewError::NotFound(e) => (StatusCode::NOT_FOUND, Json(json!({"error": e}))).into_response(),
+        ReviewError::Conflict(e) => (StatusCode::CONFLICT, Json(json!({"error": e}))).into_response(),
+    }
+}
+
+#[derive(Deserialize, Default)]
+struct IssueCheckReq {
+    pr: Option<String>,
+    #[serde(default)]
+    fresh: bool,
+}
+
+/// `POST /api/issue-check {pr, fresh?}`: compare the linked issues with the PR (one Sonnet call; on demand only).
+async fn issue_check(State(app): State<App>, body: Bytes) -> Response {
+    let req: IssueCheckReq = serde_json::from_slice(&body).unwrap_or_default();
+    match app.start_issue_check(req.pr.as_deref(), req.fresh) {
+        Ok(()) => (StatusCode::ACCEPTED, Json(json!({"status": "running"}))).into_response(),
+        Err(e) => review_error(e),
+    }
+}
+
+#[derive(Deserialize, Default)]
+struct CacheClearReq {
+    pr: Option<String>,
+}
+
+/// `POST /api/cache/clear {pr?}`: delete the temp-folder cache of one PR, or of all.
+async fn cache_clear(State(app): State<App>, body: Bytes) -> Response {
+    let req: CacheClearReq = serde_json::from_slice(&body).unwrap_or_default();
+    match app.clear_cache(req.pr.as_deref()) {
+        Ok(n) => Json(json!({"removed": n})).into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({"error": e}))).into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct OpenEditorReq {
+    pr: Option<String>,
+    path: String,
+    line: Option<u64>,
+}
+
+/// `POST /api/open-editor {pr, path, line}`: open a file of the PR in the editor, inside the matching local checkout.
+async fn open_editor(State(app): State<App>, Json(req): Json<OpenEditorReq>) -> Response {
+    match app.open_editor(req.pr.as_deref(), &req.path, req.line).await {
+        Ok(o) => Json(o).into_response(),
+        Err(e) => {
+            let (code, m) = match e {
+                EditorError::NotFound(m) => (StatusCode::NOT_FOUND, m),
+                EditorError::BadPath(m) => (StatusCode::BAD_REQUEST, m),
+                EditorError::Conflict(m) => (StatusCode::CONFLICT, m),
+                EditorError::Unavailable(m) => (StatusCode::NOT_IMPLEMENTED, m),
+                EditorError::Launch(m) => (StatusCode::BAD_GATEWAY, m),
+            };
+            (code, Json(json!({"error": m}))).into_response()
+        }
     }
 }
 
@@ -337,17 +405,7 @@ mod tests {
     #[tokio::test]
     async fn security_headers_on_every_response() {
         use tower::ServiceExt;
-        let app = crate::app::Shared::new(crate::app::Opts {
-            concurrency: 1,
-            haiku_model: "h".into(),
-            sonnet_model: "s".into(),
-            opus_model: "o".into(),
-            codex_model: None,
-            auto_review: false,
-            agents: vec![],
-            default_agents: vec![],
-            watch_interval: Duration::from_secs(60),
-        });
+        let app = crate::app::Shared::new(crate::app::Opts { default_agents: vec![], ..crate::app::Opts::for_test() });
         let router = router(app, 7893);
         for (uri, host, want) in [
             ("/api/state", "localhost:7893", 200),

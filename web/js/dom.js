@@ -77,14 +77,23 @@ export function mdi(t) {
     return d.innerHTML;
   } catch (e) { return esc(t); }
 }
+// one permanent polite live region (#live in index.html): progress milestones, answers, new commits, toasts
+let liveT = null;
+export function announce(msg) {
+  const el = typeof document !== 'undefined' && $('live');
+  if (!el || !msg) return;
+  el.textContent = '';
+  clearTimeout(liveT);
+  liveT = setTimeout(() => { el.textContent = String(msg); }, 60); // clear first so an identical message is announced again
+}
 export function toast(msg, err) {
+  announce(msg);
   const box = $('toasts');
   const last = box.lastElementChild;
   if (last && last.textContent === msg && last.classList.contains('err') === !!err) { clearTimeout(last._t); last._t = setTimeout(() => last.remove(), err ? 6000 : 2200); return; } // identical consecutive: refresh, don't stack
   const el = document.createElement('div');
   el.className = 'toast' + (err ? ' err' : '');
-  el.setAttribute('role', err ? 'alert' : 'status');
-  el.textContent = msg;
+    el.textContent = msg;
   box.appendChild(el);
   while (box.children.length > 2) box.firstElementChild.remove();
   el._t = setTimeout(() => el.remove(), err ? 6000 : 2200);

@@ -1,18 +1,20 @@
 /* Delegated click / keyboard / input handlers. */
 import { ensureCommit, foreign, openPr, pendingOpen, pin, setDevNotice, setForeign, setPendingOpen } from './api.js';
-import { $, copyText } from './dom.js';
+import { $, announce, copyText, toast } from './dom.js';
 import { loadInbox, loadSession, renderInbox } from './inbox.js';
+import { listKey, setView } from './list.js';
+import { resetProgress } from './persist.js';
 import { applyHighlight, cy, fit, setUserMoved } from './map.js';
 import { allChanges, closeDiff, diveGroup, exitFocus, markPatternReviewed, markSeen, openCommitDiff, openDiff, selectCommit, selectFile, selectGroup, selectPr, startReview, stepCommit, stepFile, toggleReviewed, toggleSince } from './nav.js';
 import { addFindingNote, closeAsk, explainHunk, findingText, notesMarkdown, openAsk, openFEdit, renderAsk, saveFEdit, saveNote, submitAsk, suggestionText } from './notes.js';
 import { goReview, jumpStep, runReview, selAgents, toggleDismiss } from './review.js';
-import { S, agStatus, bump, curPath, inbox, isCollapsed, legendOpen, model, noteOf, notesNow, setColorBy, setInbox, setLegendOpen, setShowRel, setShowTimeline, setSumOpen, setTheme, showRel, showTimeline, sinceList, sumOpen, theme, ui } from './state.js';
+import { S, agStatus, bump, viewMode, curPath, inbox, isBb, isCollapsed, legendOpen, model, noteOf, notesNow, setColorBy, setInbox, setLegendOpen, setShowRel, setShowTimeline, setSumOpen, setTheme, showRel, showTimeline, sinceList, sumOpen, theme, ui } from './state.js';
 import { applyTheme, askPermission, hoverHunk, refresh, setHoverHunk, updateToolbar } from './ui.js';
-import { fmtDur } from './util.js';
+import { fmtDur, noteCopyText, noteLineUrl } from './util.js';
 
 /* ------------------------------------------------------------------ events */
 document.addEventListener('click', (e) => {
-  const ln = e.target.closest && e.target.closest('#diffview td.ln');
+  const ln = e.target.closest && !e.target.closest('.tg') && e.target.closest('#diffview td.ln');
   if (ln && ui.diff && S && S.pr) {
     const tr = ln.parentElement;
     const side = tr.classList.contains('del') ? 'o' : 'n';
@@ -20,7 +22,7 @@ document.addEventListener('click', (e) => {
     const quote = (tr.querySelector('td.tx') || {}).textContent || '';
     if (line) { ui.noteEdit = { path: ui.diff.path, line, side, commit: ui.diff.commit || null, quote, draft: '' }; bump(); return; }
   }
-  if (ui.pop && !e.target.closest('#pop') && !e.target.closest('[data-act="notesPop"],[data-act="help"]')) { ui.pop = null; bump(); }
+  if (ui.pop && !e.target.closest('#pop') && !e.target.closest('[data-act="notesPop"],[data-act="help"],[data-act="statsPop"]')) { ui.pop = null; bump(); }
   const t = e.target.closest('[data-act]');
   if (t && t.tagName === 'A') e.preventDefault(); // PR links open inside vpr, not as navigation
   if (!t) { if (e.target.id === 'drawer-scrim') { ui.drawer = false; bump(); } return; }
@@ -39,6 +41,31 @@ document.addEventListener('click', (e) => {
     case 'foreignSwitch': { const u = foreign && foreign.url; setForeign(null); if (u) openPr(u); break; }
     case 'foreignStay': { const u = pin; setForeign(null); if (u) openPr(u); else refresh(); break; }
     case 'notesPop': ui.pop = ui.pop === 'notes' ? null : 'notes'; bump(); break;
+    case 'statsPop': ui.pop = ui.pop === 'stats' ? null : 'stats'; bump(); break;
+    case 'viewMap': setView('map'); break;
+    case 'viewList': setView('list'); break;
+    case 'listFold': { if (ui.listFold.has(d.id)) ui.listFold.delete(d.id); else ui.listFold.add(d.id); bump(); e.stopPropagation(); break; }
+    case 'copyNote': { const n = notesNow().find((x) => x.id === +d.id); if (n) copyText(noteCopyText(n, isBb())); break; }
+    case 'postNote': { // open the PR's changed files at the note's line in a new tab and copy the note so it can be pasted as a comment
+      const n = notesNow().find((x) => x.id === +d.id); if (!n || !S.pr) break;
+      const url = noteLineUrl(n, { prUrl: S.pr.url, bitbucket: isBb() });
+      const txt = noteCopyText(n, isBb());
+      const done = () => toast(`Note copied. Paste it into the comment box on ${isBb() ? 'Bitbucket' : 'GitHub'}.`);
+      if (navigator.clipboard && window.isSecureContext) navigator.clipboard.writeText(txt).then(done, () => copyText(txt)); else copyText(txt);
+      if (url) window.open(url, '_blank', 'noopener,noreferrer');
+      break;
+    }
+    case 'resetArm': ui.resetArm = true; bump(); break;
+    case 'resetNo': ui.resetArm = false; bump(); break;
+    case 'resetGo': resetProgress(); break;
+    case 'peekThread': { // a comment-thread indicator in the diff gutter: peek at the thread on this line
+      const keys = String(d.lk || '').split(',').filter(Boolean).map((k) => d.path + '|' + k);
+      if (keys.some((k) => ui.peek.has(k))) keys.forEach((k) => ui.peek.delete(k)); else keys.forEach((k) => ui.peek.add(k));
+      bump(); break;
+    }
+    case 'fileThreads': if (ui.fileThr.has(d.path)) ui.fileThr.delete(d.path); else ui.fileThr.add(d.path); bump(); break;
+    case 'threadLine': { const k = d.lk; ui.peek.add(d.path + '|' + k); bump(); setTimeout(() => { const tr = document.querySelector(`#diffview tr[data-${k[0] === 'L' ? 'old' : 'new'}="${CSS.escape(k.slice(1))}"]`); if (tr) { tr.scrollIntoView({ block: 'center' }); tr.classList.add('flash'); setTimeout(() => tr.classList.remove('flash'), 2000); } }, 30); break; }
+    case 'clampToggle': { if (ui.clampOpen.has(d.k)) ui.clampOpen.delete(d.k); else ui.clampOpen.add(d.k); bump(); break; }
     case 'copyNotes': copyText(notesMarkdown()); break;
     case 'delNote': { const l = notesNow(); const i = l.findIndex((n) => n.id === +d.id); if (i >= 0) l.splice(i, 1); if (ui.noteEdit && ui.noteEdit.id === +d.id) ui.noteEdit = null; bump(); break; }
     case 'editNote': { const n = notesNow().find((x) => x.id === +d.id); if (n) { ui.noteEdit = { id: n.id, path: n.path, line: n.line, side: n.side, commit: n.commit, quote: n.quote, draft: n.text }; bump(); } break; }
@@ -86,7 +113,7 @@ document.addEventListener('click', (e) => {
     case 'toggleRel': setShowRel(!showRel); bump(); break;
     case 'colorRisk': setColorBy('risk'); bump(); break;
     case 'colorKind': setColorBy('kind'); bump(); break;
-    case 'toggleTimeline': setShowTimeline(!showTimeline); try { localStorage.setItem('vpr-timeline', showTimeline ? '1' : '0'); } catch (er) { /* ignore */ } if (!showTimeline && ui.commit) allChanges(); else bump(); setTimeout(() => cy && cy.resize(), 30); break;
+    case 'toggleTimeline': setShowTimeline(!showTimeline); try { localStorage.setItem('vpr-timeline', showTimeline ? '1' : '0'); } catch (er) { /* ignore */ } if (!showTimeline && ui.commit) allChanges(); else bump(); setTimeout(() => cy && cy.resize(), 30); if (showTimeline) setTimeout(() => { const t = document.querySelector('#timeline .tl-item.sel, #timeline .tl-dot.sel, #timeline .tl-all'); if (t) t.focus(); }, 0); /* the strip is next in tab order */ break;
     case 'selCommit': selectCommit(d.sha); break;
     case 'stepCommit': stepCommit(+d.d); break;
     case 'allChanges': allChanges(); break;
@@ -145,6 +172,7 @@ setInterval(() => { document.querySelectorAll('[data-elapsed]').forEach((el) => 
 document.addEventListener('submit', (e) => { if (e.target.id === 'askform') { e.preventDefault(); const i = $('askinput'); const q = i.value; i.value = ''; submitAsk(q); } });
 document.addEventListener('keydown', (e) => {
   askPermission();
+  if (listKey(e)) return;
   if ((e.key === 'Enter' || e.key === ' ') && e.target.getAttribute && e.target.getAttribute('role') === 'button' && e.target.dataset.act && !e.metaKey && !e.ctrlKey) { e.preventDefault(); e.target.click(); return; }
   const tag = (e.target.tagName || '').toLowerCase();
   const typing = tag === 'input' || tag === 'textarea' || tag === 'select' || !!e.target.isContentEditable;
@@ -175,24 +203,26 @@ document.addEventListener('keydown', (e) => {
   if (typing || ui.noteEdit || e.metaKey || e.ctrlKey || e.altKey) return;
   if (!S) return;
   if (e.key === '/') { e.preventDefault(); $('search').focus(); return; }
-  if (e.key === '?') { e.preventDefault(); openAsk(); return; }
-  if (e.key === 'h') { ui.pop = ui.pop === 'help' ? null : 'help'; bump(); return; }
+  if (e.key === '?') { e.preventDefault(); ui.pop = ui.pop === 'help' ? null : 'help'; bump(); return; }
+  if (e.key === 'h' || e.key === 'a') { e.preventDefault(); openAsk(); return; }
+  if (e.key === 'g' && !ui.diff) { setView(viewMode() === 'list' ? 'map' : 'list'); return; }
+  if ((e.key === 'J' || e.key === 'K') && ui.diff) { e.preventDefault(); hunkStep(e.key === 'J' ? 1 : -1); return; }
   if (e.key === 'm') { ui.pop = ui.pop === 'notes' ? null : 'notes'; bump(); return; }
   if (e.key === 'd') { toggleSince(); return; }
   if (e.key === 'V') { markPatternReviewed(curPath()); return; }
   if ((e.key === 'n' || e.key === 'N') && ui.diff) { jumpStep(e.key === 'n' ? 1 : -1); return; }
-  if (e.key === 'c' && ui.diff && !ui.diff.commit) { noteAtCursor(); return; }
+  if (e.key === 'c' && ui.diff && !ui.diff.commit) { e.preventDefault(); noteAtCursor(); return; }
   if (e.key === 'e' && ui.diff && !ui.diff.commit) { explainAtCursor(); return; }
   if (e.key === '[') { stepCommit(-1); return; }
   if (e.key === ']') { stepCommit(1); return; }
   if (e.key === 'v') { toggleReviewed(ui.diff ? ui.diff.path : ui.sel.type === 'file' ? ui.sel.path : null); return; }
   if (ui.diff) {
-    if (e.key === 'j' || e.key === 'ArrowRight') { e.preventDefault(); stepFile(1); }
-    else if (e.key === 'k' || e.key === 'ArrowLeft') { e.preventDefault(); stepFile(-1); }
+    if (e.key === 'j') { e.preventDefault(); stepFile(1); }
+    else if (e.key === 'k') { e.preventDefault(); stepFile(-1); }
     return;
   }
   const m = model();
-  if (e.key === 'f') fit(true);
+  if (e.key === 'f' && viewMode() === 'map') fit(true);
   else if (e.key === 'r') { setShowRel(!showRel); bump(); }
   else if (e.key === 'j' || e.key === 'k') {
     const l = sinceList(ui.focus ? m.groupById.get(ui.focus).files : m.order);
@@ -204,6 +234,7 @@ document.addEventListener('keydown', (e) => {
   else if (e.key === 'Enter' && ui.sel.type === 'group') diveGroup(ui.sel.id);
 });
 
+document.addEventListener('mouseout', (e) => { if (hoverRow && !(e.relatedTarget && e.relatedTarget.closest && e.relatedTarget.closest('#diffview'))) hoverRow = null; });
 // the hunk under the pointer, else the top-most visible one (null when the diff has no hunks)
 export function hunkUnderCursor() {
   const trs = [...document.querySelectorAll('#diffview tr.hunk')];
@@ -213,16 +244,41 @@ export function hunkUnderCursor() {
   const t = trs.find((x) => x.getBoundingClientRect().bottom > top + 12) || trs[0];
   return +t.dataset.hi;
 }
-// c: private note on the hovered line, else on the first changed line of the hovered / top-most hunk
+// Shift+J / Shift+K: the next / previous hunk header scrolls to the top of the diff; collapsed noise hunks are skipped
+export function hunkStep(d) {
+  const dm = document.querySelector('#diffview .dv-main');
+  if (!dm) return;
+  const hs = [...dm.querySelectorAll('tr.hunk:not(.noisy)')];
+  if (!hs.length) { toast('No hunks in this file'); return; }
+  const top = dm.getBoundingClientRect().top;
+  const pos = hs.map((h) => h.getBoundingClientRect().top - top);
+  let i = -1;
+  if (d > 0) i = pos.findIndex((x) => x > 6);
+  else pos.forEach((x, j) => { if (x < -6) i = j; });
+  if (i < 0) { toast(d > 0 ? 'Last hunk' : 'First hunk'); return; }
+  dm.scrollTop += pos[i];
+  ui.curHunk = +hs[i].dataset.hi;
+  hs[i].classList.add('hflash'); setTimeout(() => hs[i].classList.remove('hflash'), 900);
+  announce(`Hunk ${i + 1} of ${hs.length}`);
+}
+const visibleIn = (dm, tr) => { const b = dm.getBoundingClientRect(), x = tr.getBoundingClientRect(); return x.height > 0 && x.bottom > b.top + 4 && x.top < b.bottom - 4; };
+const changed = (tr) => tr.classList.contains('add') || tr.classList.contains('del');
+// c: private note anchored on (1) the hovered line, (2) the focused finding, (3) the hunk last jumped to, (4) the first changed line visible in the viewport. Never off-screen.
 export function noteAtCursor() {
-  let tr = hoverRow && document.contains(hoverRow) ? hoverRow : null;
+  const dm = document.querySelector('#diffview .dv-main');
+  if (!dm) return;
+  let tr = hoverRow && document.contains(hoverRow) && visibleIn(dm, hoverRow) ? hoverRow : null;
   if (!tr) {
-    const hi = hunkUnderCursor();
-    if (hi == null) return;
-    const rows = [...document.querySelectorAll(`#diffview tr[data-hi="${hi}"]`)].filter((r) => r.classList.contains('add') || r.classList.contains('del'));
-    tr = rows[0] || document.querySelector(`#diffview tr[data-hi="${hi}"][data-new]`);
+    const card = document.activeElement && document.activeElement.closest ? document.activeElement.closest('#diffview .finding[data-k]') : null;
+    const c = card && S._cardMap.get(card.dataset.k);
+    if (c && c.line) { tr = document.querySelector(`#diffview tr[data-${c.side === 'LEFT' ? 'old' : 'new'}="${c.line}"]`); if (tr && !visibleIn(dm, tr)) tr.scrollIntoView({ block: 'center' }); }
   }
-  if (!tr) return;
+  if (!tr && ui.curHunk != null) {
+    const rows = [...document.querySelectorAll(`#diffview tr[data-hi="${ui.curHunk}"]`)].filter((r) => (r.dataset.new || r.dataset.old) && visibleIn(dm, r));
+    tr = rows.find(changed) || null;
+  }
+  if (!tr) tr = [...document.querySelectorAll('#diffview tr.add, #diffview tr.del')].find((r) => visibleIn(dm, r)) || null;
+  if (!tr) { toast('No changed line on screen: scroll to one, or click a line number'); return; }
   const side = tr.classList.contains('del') ? 'o' : 'n';
   const line = side === 'o' ? +tr.dataset.old : +tr.dataset.new;
   if (!line) return;

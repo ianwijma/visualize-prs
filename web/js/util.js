@@ -200,3 +200,111 @@ export function costRange(c) {
 }
 // count + noun with a regular plural: plural(1,'file') -> "1 file", plural(2,'file') -> "2 files"
 export function plural(n, word, pl) { return `${n} ${+n === 1 ? word : pl || word + 's'}`; }
+
+/* ------------------------------------------------------------------ batch: posting by hand, persistence, counts, labels */
+// SHA-256 (sync, no crypto.subtle needed): GitHub's "Files changed" anchors are diff-<sha256 hex of the path>
+const SHA_PR = []; for (let n = 2; SHA_PR.length < 64; n++) { if (SHA_PR.every((p) => n % p)) SHA_PR.push(n); }
+const SHA_K = SHA_PR.map((p) => Math.floor((Math.cbrt(p) % 1) * 4294967296));
+const SHA_H = SHA_PR.slice(0, 8).map((p) => Math.floor((Math.sqrt(p) % 1) * 4294967296));
+const ror = (x, n) => (x >>> n) | (x << (32 - n));
+export function sha256Hex(str) {
+  const bytes = new TextEncoder().encode(String(str));
+  const l = bytes.length, nb = Math.ceil((l + 9) / 64) * 64;
+  const buf = new Uint8Array(nb); buf.set(bytes); buf[l] = 0x80;
+  const dv = new DataView(buf.buffer);
+  dv.setUint32(nb - 8, Math.floor((l * 8) / 4294967296)); dv.setUint32(nb - 4, (l * 8) >>> 0);
+  const H = SHA_H.slice(), w = new Uint32Array(64);
+  for (let o = 0; o < nb; o += 64) {
+    for (let i = 0; i < 16; i++) w[i] = dv.getUint32(o + i * 4);
+    for (let i = 16; i < 64; i++) {
+      const a = w[i - 15], b = w[i - 2];
+      w[i] = (w[i - 16] + (ror(a, 7) ^ ror(a, 18) ^ (a >>> 3)) + w[i - 7] + (ror(b, 17) ^ ror(b, 19) ^ (b >>> 10))) >>> 0;
+    }
+    let [a, b, c, d, e, f, g, h] = H;
+    for (let i = 0; i < 64; i++) {
+      const t1 = (h + (ror(e, 6) ^ ror(e, 11) ^ ror(e, 25)) + ((e & f) ^ (~e & g)) + SHA_K[i] + w[i]) >>> 0;
+      const t2 = ((ror(a, 2) ^ ror(a, 13) ^ ror(a, 22)) + ((a & b) ^ (a & c) ^ (b & c))) >>> 0;
+      h = g; g = f; f = e; e = (d + t1) >>> 0; d = c; c = b; b = a; a = (t1 + t2) >>> 0;
+    }
+    [a, b, c, d, e, f, g, h].forEach((x, i) => { H[i] = (H[i] + x) >>> 0; });
+  }
+  return H.map((x) => x.toString(16).padStart(8, '0')).join('');
+}
+// PR url without a view suffix / query / fragment (…/pull/12 or …/pull-requests/12)
+export const prBase = (u) => String(u || '').trim().replace(/[?#].*$/, '').replace(/\/+$/, '').replace(/\/(files|commits|diff|overview)$/i, '');
+// the PR's changed-files view at a note's file and line.
+// GitHub: <pr>/files#diff-<sha256(path)>R<line> (L<line> = old side, R<a>-R<b> a range). Bitbucket Cloud: <pr>/diff#chg-<path> for the file and
+// #L<path>T<line> / #L<path>F<line> (to / from side) for a line; the line form could not be verified without a Bitbucket login, the file form is the fallback.
+export function noteLineUrl(n, ctx) {
+  const base = prBase(ctx.prUrl);
+  if (!base || !n || !n.path) return '';
+  const old = n.side === 'o';
+  if (ctx.bitbucket) {
+    const p = encodeURI(n.path);
+    return n.line ? `${base}/diff#L${p}${old ? 'F' : 'T'}${n.line}` : `${base}/diff#chg-${p}`;
+  }
+  const s = old ? 'L' : 'R';
+  const range = n.end_line && n.end_line > n.line ? `-${s}${n.end_line}` : '';
+  return `${base}/files#diff-${sha256Hex(n.path)}${n.line ? s + n.line + range : ''}`;
+}
+// text that goes to the clipboard for one note (Bitbucket has no suggestion blocks)
+export const noteCopyText = (n, bb) => { const t = String(n.text || '').trim(); return bb ? t.replace(/^(\s*`{3,})suggestion[ \t]*$/gm, '$1') : t; };
+
+// per-PR progress in localStorage: notes, reviewed marks, dismissed findings, pattern-reviewed marks
+export const PROG_PREFIX = 'vpr-progress:';
+export const progressKey = (url) => PROG_PREFIX + normUrl(url);
+export function packProgress(p) {
+  return JSON.stringify({ v: 1, head: p.head || null, notes: p.notes || [], reviewed: [...(p.reviewed || [])].sort(), dismissed: [...(p.dismissed || [])].sort(), patDone: [...(p.patDone || [])].sort() });
+}
+const strs = (a) => (Array.isArray(a) ? a.filter((x) => typeof x === 'string') : []);
+export function unpackProgress(text) {
+  let j; try { j = JSON.parse(text); } catch (e) { return null; }
+  if (!j || typeof j !== 'object' || j.v !== 1) return null;
+  const notes = (Array.isArray(j.notes) ? j.notes : []).filter((n) => n && typeof n.path === 'string' && typeof n.text === 'string' && Number.isFinite(+n.id)).map((n) => {
+    const o = { id: +n.id, path: n.path, line: Number.isFinite(+n.line) && +n.line > 0 ? +n.line : null, side: n.side === 'o' ? 'o' : 'n', commit: typeof n.commit === 'string' ? n.commit : null, quote: typeof n.quote === 'string' ? n.quote : '', text: n.text };
+    if (Number.isFinite(+n.end_line) && +n.end_line > 0) o.end_line = +n.end_line;
+    if (typeof n.src === 'string') o.src = n.src;
+    if (typeof n.head === 'string') o.head = n.head;
+    return o;
+  });
+  return { head: typeof j.head === 'string' ? j.head : null, notes, reviewed: strs(j.reviewed), dismissed: strs(j.dismissed), patDone: strs(j.patDone) };
+}
+export const hasProgress = (p) => !!p && (p.notes.length || p.reviewed.length || p.dismissed.length || p.patDone.length) > 0;
+
+// findings are counted once everywhere: deduplicated cards across agents, minus dismissed ones. Threads are counted (and labelled) separately.
+export function reviewCounts(list) {
+  const fl = list || [];
+  const by = SEV.map((s) => [s, fl.filter((f) => f.severity === s).length]).filter((x) => x[1]);
+  return { n: fl.length, by, text: by.length ? by.map(([s, n]) => `${n} ${s}`).join(' · ') : 'no findings' };
+}
+// "1 finding" / "7 findings" (+ " · 2 major · 5 minor")
+export const findingsLabel = (c, withSev) => plural(c.n, 'finding') + (withSev && c.n ? ' · ' + c.by.map(([s, k]) => `${k} ${s}`).join(' · ') : '');
+// position of items[i] among the items of its own kind: {kind, idx (1-based), total}
+export function kindPos(items, i) {
+  const k = items[i].kind; let idx = 0, total = 0;
+  items.forEach((x, j) => { if (x.kind === k) { total++; if (j <= i) idx++; } });
+  return { kind: k, idx, total };
+}
+export const KIND_NOUN = { finding: 'Finding', thread: 'Thread', note: 'Note' };
+
+// middle truncation that keeps the extension: "useAuthenticatedSession.test.ts" -> "useAuthenti…ion.test.ts"
+export function midTrunc(s, max) {
+  s = String(s);
+  if (s.length <= max || max < 6) return s;
+  const dot = s.lastIndexOf('.'), ext = dot > 0 && s.length - dot <= 8 ? s.length - dot : 0;
+  const tail = Math.min(Math.max(ext + 3, Math.floor(max * 0.4)), max - 3);
+  const head = max - tail - 1;
+  return s.slice(0, head) + '…' + s.slice(s.length - tail);
+}
+// a file path that wraps only at "/" (no mid-word breaks)
+export const pathWbr = (p) => esc(p).replace(/\//g, '/<wbr>');
+// long AI text is clamped in the panel: only worth a "More" button above this many characters
+export const CLAMP_CHARS = 260;
+export const needsClamp = (t) => String(t || '').length > CLAMP_CHARS;
+// the one chip component: variant neutral | accent | status (status takes a tone: ok | warn | danger | merged | '' = muted). Interactive when `act` is given.
+export function chipHtml(inner, o) {
+  o = o || {};
+  const cls = `chip ${o.variant || 'neutral'}${o.variant === 'status' && o.tone ? ' ' + o.tone : ''}${o.act ? ' cbtn' : ''}${o.on ? ' on' : ''}${o.keep ? ' keep' : ''}${o.cls ? ' ' + o.cls : ''}`;
+  const at = `${o.title ? ` title="${esc(o.title)}"` : ''}${o.d ? ` data-d="${o.d}"` : ''}${o.attrs ? ' ' + o.attrs : ''}`;
+  return o.act ? `<button class="${cls}" data-act="${esc(o.act)}"${at}>${inner}</button>` : `<span class="${cls}"${at}>${inner}</span>`;
+}

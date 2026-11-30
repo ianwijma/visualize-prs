@@ -1,13 +1,13 @@
 /* Network: fetch wrappers, SSE + polling (one EventSource per visible tab), per-tab PR pinning, onState / openPr. */
-import { $, toast } from './dom.js';
+import { $, announce, toast } from './dom.js';
+import { loadProgress } from './persist.js';
 import { loadSession, renderInbox } from './inbox.js';
 import { resetGraph } from './map.js';
 import { mock, mockBase, mockRun, mockSession, mockState } from './mock.js';
 import { closeDiffDom, openDiff } from './nav.js';
-import { agCounts } from './review.js';
 import { MOCK, S, annotate, bump, bumpUiv, commitCache, disp, inbox, model, notesNow, prStore, qs, resetUi, setConnErr, setInbox, setInboxLoading, setMOCK, setS, setSessionData, ui } from './state.js';
 import { maybeNotify, refresh } from './ui.js';
-import { STALE_MSG, agName, lineText, normUrl, num } from './util.js';
+import { STALE_MSG, agName, findingsLabel, lineText, normUrl, num, reviewCounts } from './util.js';
 
 export function errText(t, status) {
   t = String(t || '');
@@ -176,6 +176,11 @@ export function forgetAgent(a) {
   notesNow().forEach((n) => { if (n.src && String(n.src).startsWith(pre)) delete n.src; });
   if (ui.fEdit && String(ui.fEdit.key).startsWith(pre)) ui.fEdit = null;
 }
+export let lastStage = null;
+const STAGE_SAY = { fetching: 'Fetching the pull request', categorizing: 'Analysis: categorizing files', relating: 'Analysis: relating files and grouping', ready: 'Analysis finished', error: 'Analysis failed' };
+export function announceStage(st) { // screen-reader milestones (one polite live region)
+  if (st.stage !== lastStage) { if (lastStage !== null && STAGE_SAY[st.stage]) announce(STAGE_SAY[st.stage] + (st.stage === 'error' && st.error ? ': ' + st.error : '')); lastStage = st.stage; }
+}
 export const filesKey = (st) => (st.files || []).map((f) => f.path + ':' + f.additions + ':' + f.deletions).join('|');
 export function onState(st) {
   st.files = st.files || [];
@@ -198,6 +203,7 @@ export function onState(st) {
   if (sameView && prevGen !== gen) st.generation = prevGen; // keep the UI-reset key stable
   if (!MOCK && st.pr && !pin) { pin = keyOf(st); pinTyped = false; if (sse && ssePin !== pin) resub(); }
   annotate(st);
+  announceStage(st);
   { // per-agent: server confirmed a pending run; elapsed-time anchors; completion toasts
     const k = st.generation, now = Date.now(), eff = {};
     Object.keys(st.reviews).forEach((a) => {
@@ -209,7 +215,7 @@ export function onState(st) {
     if (lastRev && lastRev.k === k) {
       Object.keys(eff).forEach((a) => {
         if (lastRev.s[a] !== 'running') return;
-        if (eff[a] === 'done') { const c = agCounts(a, st._cards.filter((x) => x.agents.includes(a))); toast(`${agName(a)} review finished: ${c.text}`); }
+        if (eff[a] === 'done') { const c = reviewCounts(st._cards.filter((x) => !ui.dismissed.has(x.key))); toast(`${agName(a)} review finished \u00b7 ${findingsLabel(c, true)} in total`); }
         else if (eff[a] === 'error') toast(`${agName(a)} review failed`, true);
       });
     }
@@ -253,7 +259,7 @@ export function syncUrl() {
   try { history.replaceState(null, '', '?' + p.toString()); } catch (e) { /* ignore */ }
 }
 
-/* reviewed marks survive a re-analyze / switching PRs for files whose hunks are unchanged (memory only) */
+/* reviewed marks survive a re-analyze / switching PRs for files whose hunks are unchanged (also saved to localStorage by persist.js) */
 export function hunkHash(f) {
   let h = 5381;
   for (const hk of f.hunks || []) for (const l of hk.lines || []) { const t = l.kind + lineText(l); for (let i = 0; i < t.length; i++) h = ((h * 33) ^ t.charCodeAt(i)) >>> 0; }
@@ -272,12 +278,13 @@ export function bindPr() {
   if (ui.boundUrl !== S.pr.url) {
     ui.boundUrl = S.pr.url;
     const st = prStore(S.pr.url);
-    ui.explain = st.explain; ui.ask.items = st.ask; ui.seen = st.seen; ui.dismissed = st.dismissed; // dismissed finding ids are per PR
+    ui.explain = st.explain; ui.ask.items = st.ask; ui.seen = st.seen; ui.dismissed = st.dismissed; ui.patDone = st.patDone; // dismissed finding ids and pattern marks are per PR
   }
   if (!ui.restored && S.files.length) {
     ui.restored = true;
     const st = prStore(S.pr.url);
     if (st.reviewed) S.files.forEach((f) => { if (st.reviewed.get(f.path) === hunkHash(f)) ui.reviewed.add(f.path); });
+    loadProgress(); // notes / reviewed / dismissed saved in localStorage by an earlier visit
   }
 }
 export async function openPr(url, force) {

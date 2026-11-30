@@ -2,13 +2,13 @@
 import { ensureCommit } from './api.js';
 import { $, toast } from './dom.js';
 import { centerOn } from './map.js';
-import { allCommits, bump, commitFiles, isCollapsed, model, sinceList, ui } from './state.js';
+import { allCommits, bump, commitFiles, isCollapsed, model, sinceList, ui, viewMode } from './state.js';
 
 /* ------------------------------------------------------------------ selection actions */
 export function selectPr() { ui.sel = { type: 'pr' }; ui.panelTop = true; bump(); }
 export function selectGroup(id, fromGraph) {
   ui.sel = { type: 'group', id }; ui.panelTop = true; bump();
-  if (!fromGraph) centerOn('g:' + id, 0.5);
+  if (!fromGraph && viewMode() === 'map') centerOn('g:' + id, 0.5);
 }
 export function selectFile(path, fromGraph) {
   const m = model();
@@ -18,7 +18,7 @@ export function selectFile(path, fromGraph) {
   ui.sel = { type: 'file', path }; ui.panelTop = true;
   if (ui.diff && !ui.diff.commit) ui.diff.path = path;
   bump();
-  if (!fromGraph) setTimeout(() => centerOn('f:' + path, 0.9), 80);
+  if (!fromGraph && viewMode() === 'map') setTimeout(() => centerOn('f:' + path, 0.9), 80);
 }
 export function selectCommit(sha) {
   const c = allCommits().find((x) => x.sha === sha);
@@ -117,6 +117,7 @@ export function markPatternReviewed(path) {
   if (!pt) { toast('This file is not part of a repeated change'); return; }
   const same = pt.files.filter((p) => m.byPath.has(p) && !(pt.outliers || []).includes(p));
   same.forEach((p) => ui.reviewed.add(p));
+  ui.patDone.add(pt.exemplar || pt.files[0]);
   bump();
   toast(`Marked ${same.length} identical file${same.length === 1 ? '' : 's'} reviewed${(pt.outliers || []).length ? ` (${pt.outliers.length} differing left)` : ''}`);
 }

@@ -117,8 +117,9 @@ pub fn deterministic_analysis(f: &FileDiff) -> Option<Analysis> {
         summary,
         kind: kind.into(),
         risk: "low".into(),
-        risk_reason: "No AI analysis needed.".into(),
+        risk_reason: String::new(),
         key_changes: vec![],
+        needs_file: false,
     };
     if f.binary || is_binary_path(&f.path) {
         return Some(mk("Assets", format!("Binary file {}{}.", f.status.as_str(), if unknown { String::new() } else { format!(" ({stat})") }), "asset"));
@@ -167,6 +168,7 @@ pub struct RawAnalysis {
     pub risk: String,
     pub risk_reason: String,
     pub key_changes: Vec<String>,
+    pub needs_file: bool,
 }
 
 #[derive(Deserialize, Debug, Default)]
@@ -192,7 +194,29 @@ pub fn normalize_analysis(raw: RawAnalysis, path_for_default: &str) -> Analysis 
         risk,
         risk_reason: raw.risk_reason.trim().to_string(),
         key_changes: raw.key_changes.into_iter().map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).take(5).collect(),
+        needs_file: raw.needs_file,
     }
+}
+
+fn unavailable_re() -> &'static Regex {
+    static R: OnceLock<Regex> = OnceLock::new();
+    R.get_or_init(|| {
+        Regex::new(
+            r"(?i)\b(per-file|file|ai)\s+(analysis|analyses|summary|summaries)\b[^.!?]{0,60}\b(not|no longer|unavailable|pending|missing|failed|absent|lack)|\b(no|without|missing|pending|unavailable)\b[^.!?]{0,30}\b(per-file|file|ai)\s+(analysis|analyses|summary|summaries)\b|\banalysis\b[^.!?]{0,30}\b(not available|unavailable|pending|not yet available|failed)\b|could not be analy[sz]ed",
+        )
+        .unwrap()
+    })
+}
+
+/// Drop sentences that talk about a missing or pending per-file analysis ("no per-file analysis was available"): they
+/// describe a pipeline state, never the PR, and must not reach the overview, group summaries or prompts.
+pub fn strip_unavailable(text: &str) -> String {
+    crate::brevity::split_sentences(text).into_iter().filter(|x| !unavailable_re().is_match(x)).collect::<Vec<_>>().join(" ")
+}
+
+/// Same for markdown that may have several paragraphs: filter sentence-wise inside each paragraph.
+fn strip_unavailable_md(text: &str) -> String {
+    text.split("\n\n").map(strip_unavailable).filter(|p| !p.trim().is_empty()).collect::<Vec<_>>().join("\n\n")
 }
 
 // ---------------------------------------------------------------- relationship hints
@@ -561,7 +585,8 @@ pub fn validate_graph(raw: RawGraph, paths: &[String]) -> Graph {
         used_ids.insert(id.clone());
         let title = if g.title.trim().is_empty() { format!("Group {}", groups.len() + 1) } else { g.title.trim().to_string() };
         let file_order = validate_file_order(&g.file_order, &files);
-        groups.push(Group { id, title, summary: g.summary.trim().to_string(), files, file_order });
+        let summary = crate::brevity::cap_group_summary(&strip_unavailable(g.summary.trim()));
+        groups.push(Group { id, title, summary, files, file_order });
     }
 
     let strays: Vec<String> = paths.iter().filter(|p| !assigned.contains(*p)).cloned().collect();
@@ -607,7 +632,8 @@ pub fn validate_graph(raw: RawGraph, paths: &[String]) -> Graph {
         }
     }
 
-    Graph { overview: raw.overview.trim().to_string(), groups, relationships: rels, review_order: order }
+    let overview = crate::brevity::cap_overview(&strip_unavailable_md(raw.overview.trim()));
+    Graph { overview, groups, relationships: rels, review_order: order }
 }
 
 /// Deterministic fallback: group by top-level directory, relationships from regex hints.
@@ -654,9 +680,9 @@ pub fn tiny_graph(title: &str, files: &[FileDiff], hints: &[Hint]) -> Graph {
     let overview = paths
         .iter()
         .filter_map(|p| files.iter().find(|f| &f.path == p))
-        .map(|f| match f.analysis.as_ref().map(|a| a.summary.trim()).filter(|s| !s.is_empty()) {
-            Some(s) if files.len() == 1 => s.to_string(),
-            Some(s) => format!("- `{}`: {s}", f.path),
+        .map(|f| match f.analysis.as_ref().map(|a| a.summary.trim()).filter(|s| !s.is_empty() && *s != "(no summary)") {
+            Some(s) if files.len() == 1 => crate::brevity::cap_overview(s),
+            Some(s) => format!("- `{}`: {}", f.path, crate::brevity::first_sentences(s, 1, 200)),
             None => format!("- `{}`: changed.", f.path),
         })
         .collect::<Vec<_>>()
@@ -920,5 +946,27 @@ mod tests {
         assert_eq!(g.groups[0].files.len(), 2);
         assert_eq!(g.groups[1].title, "Root files");
         assert_eq!(g.review_order.len(), 3);
+    }
+
+    #[test]
+    fn missing_analysis_talk_never_reaches_the_overview_or_groups() {
+        assert_eq!(strip_unavailable("Reworks the cache. No per-file analysis was available for the riskiest file. Adds a TTL."), "Reworks the cache. Adds a TTL.");
+        assert_eq!(strip_unavailable("The file analysis is still pending."), "");
+        assert_eq!(strip_unavailable("The AI summary could not be produced."), "");
+        assert_eq!(strip_unavailable("Adds a summary section to the report page."), "Adds a summary section to the report page.", "only the pipeline phrasings are removed");
+        assert_eq!(strip_unavailable("Analysis unavailable for foo.rs."), "");
+        // real PR talk about analysis features survives
+        assert_eq!(strip_unavailable("Adds a static analysis pass to CI."), "Adds a static analysis pass to CI.");
+        let raw = RawGraph {
+            overview: "Moves auth. No per-file analysis was available for src/auth.rs, so its risk is unknown.\n\nSecond paragraph. Third. Fourth. Fifth.".into(),
+            groups: vec![RawGroup { id: "g1".into(), title: "Auth".into(), summary: "Auth moves. Analysis unavailable. Tests follow. Docs too.".into(), files: vec![], file_order: p(&["a"]) }],
+            relationships: vec![],
+            review_order: vec![],
+        };
+        let g = validate_graph(raw, &p(&["a"]));
+        assert!(!g.overview.to_lowercase().contains("analysis"), "{}", g.overview);
+        assert!(g.overview.starts_with("Moves auth."));
+        assert!(crate::brevity::split_sentences(&g.overview.replace("\n\n", " ")).len() <= 3, "{}", g.overview);
+        assert_eq!(g.groups[0].summary, "Auth moves. Tests follow.", "at most two sentences, filler dropped");
     }
 }

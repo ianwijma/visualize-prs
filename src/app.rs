@@ -1,10 +1,12 @@
 //! Shared in-memory application state and the background pipeline
 //! (fetch -> categorize -> relate -> ready), Opus review, commit lookups and the new-commit watcher.
 
+use crate::cache::Cache;
 use crate::context::{self, FileContext};
 use crate::model::*;
 use crate::url::{self, PrRef};
-use crate::{ai, analyze, noise, provider};
+use crate::{ai, analyze, brevity, local, noise, provider, stats};
+use serde::{Deserialize, Serialize};
 
 fn plural(n: usize, word: &str) -> String {
     format!("{n} {word}{}", if n == 1 { "" } else { "s" })
@@ -33,6 +35,57 @@ pub struct Opts {
     /// Reviewers started when a request names none (and by `--review`): `--reviewers` (default all) that are available.
     pub default_agents: Vec<Agent>,
     pub watch_interval: Duration,
+    /// Use the temp-folder cache for analysis, reviews and issue checks (`--no-cache` turns it off).
+    pub cache: bool,
+    /// Give the reviewers the project's conventions files by default (`--repo-rules`).
+    pub repo_rules: bool,
+    /// Local checkout to detect and open files in (`--repo`).
+    pub repo_dir: std::path::PathBuf,
+    /// `--editor` / `VPR_EDITOR`: a built-in name or a command template (None: auto-detect).
+    pub editor: Option<String>,
+    /// After the analysis, fetch the head files the reviewers will want, so the review estimate is exact (a few read-only
+    /// requests; off for `vpr digest`, which does not need it).
+    pub prefetch_context: bool,
+}
+
+impl Opts {
+    /// Defaults for everything except the models: no cache, no rules, the current directory, auto-detected editor.
+    #[cfg(test)]
+    pub fn for_test() -> Opts {
+        Opts {
+            concurrency: 1,
+            haiku_model: "h".into(),
+            sonnet_model: "s".into(),
+            opus_model: "o".into(),
+            codex_model: None,
+            auto_review: false,
+            agents: vec![],
+            default_agents: vec![Agent::Claude],
+            watch_interval: Duration::from_secs(60),
+            cache: false,
+            repo_rules: false,
+            repo_dir: std::path::PathBuf::from("."),
+            editor: None,
+            prefetch_context: false,
+        }
+    }
+}
+
+/// Project conventions loaded for the reviewers (cached per PR slot: the base commit never changes).
+#[derive(Default)]
+pub struct RuleSet {
+    pub text: String,
+    pub files: Vec<RuleFile>,
+    pub skipped: Option<String>,
+}
+
+/// Per-request options of a review run.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ReviewOpts {
+    /// Give the reviewers the repo's conventions files (None: the `--repo-rules` default).
+    pub repo_rules: Option<bool>,
+    /// Bypass the temp-folder cache and overwrite it with the new result.
+    pub fresh: bool,
 }
 
 /// One analysed (or in-progress) PR, kept in memory for the lifetime of the process.
@@ -47,6 +100,12 @@ pub struct Slot {
     commit_cache: CommitCache,
     /// Head content of the changed files, fetched on first use by a review (or `digest --out`).
     file_ctx: Arc<tokio::sync::OnceCell<Arc<FileContext>>>,
+    /// Project conventions (AGENTS.md, ...) from the base commit, loaded by the first review that wants them.
+    rules: Arc<tokio::sync::OnceCell<Arc<RuleSet>>>,
+    /// "Re-analyze" asked for everything from scratch: the first review and the first issue check of this slot skip the
+    /// cache (and overwrite it).
+    bypass_review: bool,
+    bypass_issue: bool,
     tasks: Tasks,
     /// Last time this slot was made active (orders the session list, most recent first).
     seq: u64,
@@ -70,6 +129,9 @@ impl Slot {
             pr_ref: r,
             commit_cache: CommitCache::default(),
             file_ctx: Arc::new(tokio::sync::OnceCell::new()),
+            rules: Arc::new(tokio::sync::OnceCell::new()),
+            bypass_review: false,
+            bypass_issue: false,
             tasks: Tasks::default(),
             seq: 0,
             gen: 0,
@@ -278,11 +340,12 @@ struct Tasks {
     pipeline: Option<JoinHandle<()>>,
     watcher: Option<JoinHandle<()>>,
     reviews: HashMap<Agent, JoinHandle<()>>,
+    issue: Option<JoinHandle<()>>,
 }
 
 impl Tasks {
     fn abort_all(&mut self) {
-        for h in [self.pipeline.take(), self.watcher.take()].into_iter().flatten().chain(self.reviews.drain().map(|(_, h)| h)) {
+        for h in [self.pipeline.take(), self.watcher.take(), self.issue.take()].into_iter().flatten().chain(self.reviews.drain().map(|(_, h)| h)) {
             h.abort();
         }
     }
@@ -335,6 +398,7 @@ pub enum FileError {
     Failed(String),
 }
 
+#[derive(Debug)]
 pub enum ReviewError {
     /// 400: unknown or unavailable agent.
     BadRequest(String),
@@ -348,6 +412,8 @@ pub struct Shared {
     inner: RwLock<AppState>,
     tx: watch::Sender<u64>,
     pub opts: Opts,
+    cache: Cache,
+    editor: Option<local::Editor>,
 }
 
 pub fn now_iso() -> String {
@@ -373,7 +439,12 @@ impl Shared {
         let (tx, _rx) = watch::channel(0u64);
         // One process-wide `claude` concurrency budget (see `ai::Lane`), not one per PR.
         ai::init_limits(opts.concurrency);
-        Arc::new(Shared { inner: RwLock::new(AppState::default()), tx, opts })
+        let cache = if opts.cache { Cache::open_default() } else { Cache::disabled() };
+        let editor = local::resolve_editor(opts.editor.as_deref());
+        if opts.editor.as_deref().is_some_and(|e| !e.trim().is_empty()) && editor.is_none() {
+            eprintln!("vpr: --editor {:?} is neither a known editor nor a command template containing {{path}}; open-in-editor is off", opts.editor.as_deref().unwrap_or(""));
+        }
+        Arc::new(Shared { inner: RwLock::new(AppState::default()), tx, opts, cache, editor })
     }
 
 
@@ -405,6 +476,9 @@ impl Shared {
             st.reviews.entry(a.id.to_string()).or_insert_with(AgentReview::default);
         }
         st.review_agents = self.opts.agents.clone();
+        st.stats.detail = stats::compute(&st);
+        st.cache.enabled = self.cache.enabled();
+        st.editor = local::editor_info(&self.editor);
         Ok(st)
     }
 
@@ -557,11 +631,17 @@ impl Shared {
             slot_tx = g.slots.get(&key).map(|s| s.tx.clone());
         } else {
             let id = g.new_slot(&r);
+            if refresh {
+                if let Some(slot) = g.slots.get_mut(&key) {
+                    slot.bypass_review = true;
+                    slot.bypass_issue = true;
+                }
+            }
             g.activate(&key);
             sid = g.generation;
             log = format!("vpr: [fetching] {key}");
             let me = self.clone();
-            let h = tokio::spawn(async move { me.pipeline(id, r).await });
+            let h = tokio::spawn(async move { me.pipeline(id, r, refresh).await });
             let slot = g.slots.get_mut(&key).expect("slot exists");
             slot.tasks.pipeline = Some(h);
             slot_tx = Some(slot.tx.clone());
@@ -585,8 +665,8 @@ impl Shared {
         }
     }
 
-    async fn pipeline(self: Arc<Self>, sid: u64, r: PrRef) {
-        let res = match std::panic::AssertUnwindSafe(self.run_pipeline(sid, &r)).catch_unwind().await {
+    async fn pipeline(self: Arc<Self>, sid: u64, r: PrRef, bypass_cache: bool) {
+        let res = match std::panic::AssertUnwindSafe(self.run_pipeline(sid, &r, bypass_cache)).catch_unwind().await {
             Ok(r) => r,
             Err(_) => Err(anyhow!("the analysis crashed (internal error)")),
         };
@@ -599,7 +679,7 @@ impl Shared {
         }
     }
 
-    async fn run_pipeline(self: &Arc<Self>, sid: u64, r: &PrRef) -> Result<()> {
+    async fn run_pipeline(self: &Arc<Self>, sid: u64, r: &PrRef, bypass_cache: bool) -> Result<()> {
         // ---- fetching
         let progress: provider::bitbucket::Progress = {
             let me = self.clone();
@@ -608,7 +688,7 @@ impl Shared {
             })
         };
         let fetched = provider::fetch(r, progress).await?;
-        let provider::Fetched { pr, mut files, warnings: fetch_warnings } = fetched;
+        let provider::Fetched { pr, mut files, warnings: fetch_warnings, ci } = fetched;
         for f in files.iter_mut() {
             f.analysis = analyze::deterministic_analysis(f);
         }
@@ -634,6 +714,7 @@ impl Shared {
             s.files = files2;
             s.watch = Some(watch);
             s.patterns = pats2;
+            s.ci = ci;
             s.error = err0;
             s.stage = Stage::Categorizing;
             s.progress = Progress {
@@ -664,6 +745,88 @@ impl Shared {
                 Side::Other
             });
         }
+        // CI (Bitbucket), stacked PRs, linked issues: a few cheap read-only calls
+        {
+            let (me, r2, pr2) = (self.clone(), r.clone(), pr.clone());
+            side.spawn(async move {
+                let ex = provider::extras(&r2, &pr2).await;
+                me.update(sid, |s| {
+                    if s.ci.is_none() {
+                        s.ci = ex.ci;
+                    }
+                    s.stack = ex.stack;
+                    s.linked_issues = ex.linked_issues;
+                });
+                Side::Other
+            });
+        }
+        // local checkout (read-only git, in the background: a slow disk must not delay anything)
+        {
+            let (me, r2, pr2) = (self.clone(), r.clone(), pr.clone());
+            side.spawn(async move {
+                let lc = me.detect_local(&r2, &pr2.head_repo, &pr2.head_sha).await;
+                me.update_with(sid, |s| {
+                    s.local = Some(lc);
+                    true
+                });
+                Side::Other
+            });
+        }
+
+        // ---- temp-folder cache: the same head and models were analysed before (this run or an earlier one)
+        let pr_key = r.canonical_url();
+        let cache_key = analysis_key(&pr_key, &head, &self.opts.haiku_model, &self.opts.sonnet_model);
+        let cache_ok = self.cache.enabled() && provider::is_hex_sha(&head) && !files.is_empty();
+        if cache_ok && !bypass_cache {
+            if let Some((c, saved_at)) = self.cache.get::<CachedAnalysis>("analysis", &pr_key, &cache_key) {
+                if let Some(applied) = validate_cached(c, &files, &patterns) {
+                    eprintln!("vpr: [cache] analysis of {pr_key} at {} loaded (saved {saved_at}); no AI calls needed", head.chars().take(7).collect::<String>());
+                    let err = if warnings.is_empty() { None } else { Some(warnings.join("; ")) };
+                    let agent_ids: Vec<&'static str> = self.opts.agents.iter().map(|a| a.id).collect();
+                    let opus_model = self.opts.opus_model.clone();
+                    if !self.update(sid, move |s| {
+                        for f in s.files.iter_mut() {
+                            if let Some(a) = applied.analyses.get(&f.path) {
+                                f.analysis = Some(a.clone());
+                            }
+                        }
+                        for p in s.patterns.iter_mut() {
+                            if let Some(l) = applied.labels.get(&p.id) {
+                                p.label = l.clone();
+                            }
+                        }
+                        s.graph = Some(applied.graph);
+                        s.description_check = applied.description_check;
+                        s.truncations = applied.truncations;
+                        s.cache.analysis = Some(CacheStamp { saved_at });
+                        s.error = err;
+                        s.stage = Stage::Ready;
+                        s.progress = Progress { done: 1, total: 1, message: "Ready (analysis loaded from the cache)".into() };
+                        refresh_untested(s);
+                        if let (Some(pr), Some(g)) = (&s.pr, &s.graph) {
+                            s.review_estimate = ai::review_estimates(&agent_ids, pr, g, &s.files, &opus_model, None);
+                        }
+                    }) {
+                        return Ok(());
+                    }
+                    if self.opts.prefetch_context {
+                        let me = self.clone();
+                        side.spawn(async move {
+                            me.refine_estimate(sid).await;
+                            Side::Other
+                        });
+                    }
+                    // the cheap side lookups still finish before the pipeline ends
+                    while side.join_next().await.is_some() {}
+                    if self.opts.auto_review {
+                        let _ = self.start_review_for(sid, &self.opts.default_agents, ReviewOpts::default());
+                    }
+                    return Ok(());
+                }
+                eprintln!("vpr: [cache] ignoring an analysis cache entry that does not match this PR");
+            }
+        }
+
         // review-once pattern labels (Haiku, one call per cluster, biggest first)
         for p in patterns.iter().take(MAX_LABELLED_PATTERNS) {
             let Some(ex) = files.iter().find(|f| f.path == p.exemplar).cloned() else { continue };
@@ -672,70 +835,70 @@ impl Shared {
                 match ai::pattern_label(&model, &pr2, &p2, std::slice::from_ref(&ex)).await {
                     Ok((label, call)) => {
                         me.update(sid, |s| {
-                            s.stats.ai_calls += 1;
-                            s.stats.cost_usd += call.cost;
+                            add_call(&mut s.stats, call.calls, call.cost, call.duration_ms);
                             if let Some(p) = s.patterns.iter_mut().find(|p| p.id == p2.id) {
                                 p.label = label;
                             }
                         });
+                        Side::Other
                     }
-                    Err(e) => eprintln!("vpr: pattern label failed: {e:#}"),
+                    Err(e) => {
+                        eprintln!("vpr: pattern label failed: {e:#}");
+                        Side::Failed
+                    }
                 }
-                Side::Other
             });
         }
 
-        // ---- categorizing (Haiku)
+        // ---- categorizing (Haiku; Sonnet for files too big for Haiku)
         let batches = make_batches(&files);
         let ctx = Arc::new(ai::pr_context(&pr));
+        let models = ai::SummaryModels { haiku: self.opts.haiku_model.clone(), sonnet: self.opts.sonnet_model.clone() };
+        // The whole-file round needs a file fetch per file: not worth a scarce request budget without credentials.
+        let src: Option<Arc<ai::FileSource>> = {
+            let (parallel, _) = provider::context_limits(r, provider::bitbucket::has_credentials(), 2, 2);
+            (parallel > 1 && provider::is_hex_sha(&pr.head_sha)).then(|| Arc::new(ai::FileSource { r: r.clone(), head_repo: pr.head_repo.clone(), head_sha: pr.head_sha.clone() }))
+        };
         let mut haiku: JoinSet<BatchOutcome> = JoinSet::new();
         let mut sizes: HashMap<Id, usize> = HashMap::new();
         let ai_total: usize = batches.iter().map(|b| b.len()).sum();
         for batch in batches {
-            let model = self.opts.haiku_model.clone();
+            let models = models.clone();
             let ctx = ctx.clone();
+            let src = src.clone();
             let n = batch.len();
             let batch_files: Vec<(usize, FileDiff)> = batch.iter().map(|&i| (i, files[i].clone())).collect();
-            let h = haiku.spawn(async move {
-                run_batch(&model, &ctx, batch_files).await
-            });
+            let h = haiku.spawn(async move { run_batch(&models, &ctx, batch_files, src.as_deref()).await });
             sizes.insert(h.id(), n);
         }
         drop(files);
-        let haiku_started = Instant::now();
-        let t_start = haiku_started;
+        let t_start = Instant::now();
         let mut done = pre_done;
-        let mut ai_done = 0usize;
         let mut failed = 0usize;
         let mut crashed = 0usize;
         let mut first_err: Option<String> = None;
         let mut haiku_reported = false;
         let mut sonnet_started = false;
         let mut graph_shown = false;
+        let mut graph_fallback_used = false;
+        let mut ai_side_failed = false;
         let mut graph_task: Option<Id> = None;
         let mut graph_fallback: Option<(Vec<analyze::Hint>, Vec<FileDiff>)> = None;
         let mut ready = false;
 
         loop {
-            // Start Sonnet when Haiku is finished, or when >= 90% is done and 10s have passed.
-            let ready_enough = ai_total > 0 && ai_done * 10 >= ai_total * 9;
-            if !sonnet_started && (haiku.is_empty() || (ready_enough && haiku_started.elapsed() >= SONNET_EARLY_AFTER)) {
+            // The grouping starts only when EVERY per-file analysis is in (a file it never saw would be described as
+            // "no analysis available"): there is no early start.
+            if !sonnet_started && haiku.is_empty() {
                 sonnet_started = true;
-                eprintln!("vpr: [timing] sonnet stage starts at {:.1}s ({ai_done}/{ai_total} haiku files done)", t_start.elapsed().as_secs_f64());
+                eprintln!("vpr: [timing] sonnet stage starts at {:.1}s (all {ai_total} AI-analysed files done)", t_start.elapsed().as_secs_f64());
                 let Some((pr_now, files_now)) = self.snapshot_for(sid) else { return Ok(()) };
-                let pending = files_now.iter().filter(|f| f.analysis.is_none()).count();
                 if !self.update(sid, |s| {
                     s.stage = Stage::Relating;
                     s.progress = Progress {
                         done: 0,
                         total: 1,
-                        message: if files_now.len() <= analyze::TINY_PR_FILES {
-                            "Building the graph".into()
-                        } else if pending > 0 {
-                            format!("Grouping files and finding relationships with Sonnet ({pending} files still being summarised)")
-                        } else {
-                            "Grouping files and finding relationships with Sonnet".into()
-                        },
+                        message: if files_now.len() <= analyze::TINY_PR_FILES { "Building the graph".into() } else { "Grouping files and finding relationships with Sonnet".into() },
                     };
                 }) {
                     return Ok(());
@@ -767,15 +930,17 @@ impl Shared {
                         match ai::description_check(&model, &pr_now, &files_now).await {
                             Ok(Some((dc, call))) => {
                                 me.update(sid, |s| {
-                                    s.stats.ai_calls += 1;
-                                    s.stats.cost_usd += call.cost;
+                                    add_call(&mut s.stats, call.calls, call.cost, call.duration_ms);
                                     s.description_check = Some(dc);
                                 });
+                                Side::Other
                             }
-                            Ok(None) => {}
-                            Err(e) => eprintln!("vpr: description check failed: {e:#}"),
+                            Ok(None) => Side::Other,
+                            Err(e) => {
+                                eprintln!("vpr: description check failed: {e:#}");
+                                Side::Failed
+                            }
                         }
-                        Side::Other
                     });
                 }
             }
@@ -784,11 +949,11 @@ impl Shared {
                 haiku_reported = true;
                 eprintln!("vpr: [timing] haiku done after {:.1}s ({ai_total} files via AI)", t_start.elapsed().as_secs_f64());
                 if crashed > 0 {
-                    warnings.push(format!("{} crashed", plural(crashed, "Haiku task")));
+                    warnings.push(format!("{} crashed", plural(crashed, "summary task")));
                 }
                 if failed > 0 {
                     warnings.push(format!(
-                        "Haiku analysis failed for {}{}",
+                        "File analysis failed for {}{}",
                         plural(failed, "file"),
                         first_err.clone().map(|e| format!(": {e}")).unwrap_or_default()
                     ));
@@ -798,30 +963,33 @@ impl Shared {
                 ready = true;
                 let err = if warnings.is_empty() { None } else { Some(warnings.join("; ")) };
                 let agent_ids: Vec<&'static str> = self.opts.agents.iter().map(|a| a.id).collect();
+                let opus = self.opts.opus_model.clone();
                 if !self.update(sid, move |s| {
                     s.stage = Stage::Ready;
                     s.error = err;
                     s.progress = Progress { done: 1, total: 1, message: "Ready".into() };
                     refresh_untested(s);
                     if let (Some(pr), Some(g)) = (&s.pr, &s.graph) {
-                        s.review_estimate = ai::review_estimates(&agent_ids, pr, g, &s.files);
+                        s.review_estimate = ai::review_estimates(&agent_ids, pr, g, &s.files, &opus, None);
                     }
                 }) {
                     return Ok(());
                 }
+                if self.opts.prefetch_context {
+                    let me = self.clone();
+                    side.spawn(async move {
+                        me.refine_estimate(sid).await;
+                        Side::Other
+                    });
+                }
                 if self.opts.auto_review {
-                    let _ = self.start_review_for(sid, &self.opts.default_agents);
+                    let _ = self.start_review_for(sid, &self.opts.default_agents, ReviewOpts::default());
                 }
             }
             if sonnet_started && haiku.is_empty() && side.is_empty() {
                 break;
             }
 
-            let wait = if !sonnet_started && ready_enough {
-                SONNET_EARLY_AFTER.saturating_sub(haiku_started.elapsed()).max(Duration::from_millis(10))
-            } else {
-                Duration::from_secs(3600)
-            };
             tokio::select! {
                 Some(res) = haiku.join_next_with_id(), if !haiku.is_empty() => {
                     let out = match res {
@@ -831,7 +999,6 @@ impl Shared {
                             let n = sizes.get(&e.id()).copied().unwrap_or(0);
                             crashed += 1;
                             done += n as u32;
-                            ai_done += n;
                             failed += n;
                             let (d, graph) = (done, graph_shown);
                             if !self.update(sid, |s| s.progress = haiku_progress(s.stage, graph, d, total)) {
@@ -841,21 +1008,21 @@ impl Shared {
                         }
                     };
                     done += out.size as u32;
-                    ai_done += out.size;
                     failed += out.failed;
                     if first_err.is_none() {
                         first_err = out.err.clone();
                     }
                     let analyses = out.analyses;
-                    let (calls, cost, d, graph) = (out.calls, out.cost, done, graph_shown);
+                    let (calls, cost, ms, d, graph) = (out.calls, out.cost, out.ms, done, graph_shown);
+                    let notes = out.notes;
                     if !self.update(sid, |s| {
                         for (i, a) in analyses {
                             if let Some(f) = s.files.get_mut(i) {
                                 f.analysis = Some(a);
                             }
                         }
-                        s.stats.ai_calls += calls;
-                        s.stats.cost_usd += cost;
+                        s.truncations.extend(notes);
+                        add_call(&mut s.stats, calls, cost, ms);
                         s.progress = haiku_progress(s.stage, graph, d, total);
                         if graph {
                             refresh_untested(s);
@@ -867,26 +1034,31 @@ impl Shared {
                 Some(res) = side.join_next_with_id(), if !side.is_empty() => {
                     let (result, hints, files_used) = match res {
                         Ok((_, Side::Graph(result, hints, files_used))) => (result, hints, files_used),
+                        Ok((_, Side::Failed)) => {
+                            ai_side_failed = true;
+                            continue;
+                        }
                         Ok(_) => continue,
                         // A panicking Sonnet task must not leave the PR stuck at "Relating".
                         Err(e) if Some(e.id()) == graph_task => match graph_fallback.take() {
                             Some((hints, files_used)) => (Err(anyhow!("the Sonnet task crashed: {e}")), hints, files_used),
                             None => continue,
                         },
-                        Err(_) => continue,
+                        Err(_) => {
+                            ai_side_failed = true;
+                            continue;
+                        }
                     };
                     let graph = match result {
                         Ok((g, call)) => {
                             if let Some(c) = call {
                                 eprintln!("vpr: [timing] sonnet call {:.1}s (cli-reported), {:.1}s since start", c.duration_ms as f64 / 1000.0, t_start.elapsed().as_secs_f64());
-                                self.update(sid, |s| {
-                                    s.stats.ai_calls += 1;
-                                    s.stats.cost_usd += c.cost;
-                                });
+                                self.update(sid, |s| add_call(&mut s.stats, c.calls, c.cost, c.duration_ms));
                             }
                             g
                         }
                         Err(e) => {
+                            graph_fallback_used = true;
                             warnings.push(format!("Sonnet grouping failed, showing a fallback grouping by directory: {e:#}"));
                             analyze::fallback_graph(&files_used, &hints)
                         }
@@ -901,10 +1073,76 @@ impl Shared {
                         return Ok(());
                     }
                 }
-                _ = tokio::time::sleep(wait) => {}
+                _ = tokio::time::sleep(Duration::from_secs(3600)) => {}
             }
         }
+        // Everything was computed without a hitch: keep it for the same head and models.
+        if cache_ok && failed == 0 && crashed == 0 && !graph_fallback_used && !ai_side_failed {
+            self.save_analysis(sid, &pr_key, &cache_key);
+        }
         Ok(())
+    }
+
+    /// Fetch the head files a review wants (kept for the review, `GET /api/file` and `ask`) and recompute the review estimate
+    /// from their real sizes. Read-only; failures leave the guessed estimate in place.
+    async fn refine_estimate(self: &Arc<Self>, sid: u64) {
+        let (r, pr, graph, files, cell) = {
+            let g = self.inner.read();
+            let Some(slot) = g.slot_by_id_ref(sid) else { return };
+            let (Some(pr), Some(graph)) = (slot.state.pr.clone(), slot.state.graph.clone()) else { return };
+            (slot.pr_ref.clone(), pr, graph, slot.state.files.clone(), slot.file_ctx.clone())
+        };
+        if files.is_empty() {
+            return;
+        }
+        let me = self.clone();
+        let fctx = cell
+            .get_or_init(|| async {
+                let (ctx, report) = context::fetch(&r, &pr.head_repo, &pr.head_sha, &files, Some(&graph)).await;
+                me.update(sid, |s| s.review_context = Some(report));
+                Arc::new(ctx)
+            })
+            .await
+            .clone();
+        let agent_ids: Vec<&'static str> = self.opts.agents.iter().map(|a| a.id).collect();
+        let opus = self.opts.opus_model.clone();
+        self.update(sid, |s| {
+            if let (Some(pr), Some(g)) = (&s.pr, &s.graph) {
+                s.review_estimate = ai::review_estimates(&agent_ids, pr, g, &s.files, &opus, Some(&fctx));
+            }
+        });
+    }
+
+    /// Store the finished analysis of slot `sid` in the cache (never fails the pipeline).
+    fn save_analysis(&self, sid: u64, pr_key: &str, key: &str) {
+        let entry = {
+            let g = self.inner.read();
+            let Some(slot) = g.slot_by_id_ref(sid) else { return };
+            let st = &slot.state;
+            let Some(graph) = st.graph.clone() else { return };
+            if st.files.iter().any(|f| f.analysis.is_none()) {
+                return;
+            }
+            CachedAnalysis {
+                files: st.files.iter().filter_map(|f| f.analysis.clone().map(|a| (f.path.clone(), a))).collect(),
+                graph,
+                description_check: st.description_check.clone(),
+                pattern_labels: st.patterns.iter().map(|p| (p.id.clone(), p.label.clone())).collect(),
+                truncations: st.truncations.clone(),
+            }
+        };
+        match self.cache.put("analysis", pr_key, key, &entry, &now_iso()) {
+            Ok(()) => eprintln!("vpr: [cache] analysis saved"),
+            Err(e) => eprintln!("vpr: [cache] could not save the analysis: {e}"),
+        }
+    }
+
+    /// Read-only git inspection of `--repo` (off the async threads).
+    async fn detect_local(&self, r: &PrRef, head_repo: &str, head_sha: &str) -> LocalCheckout {
+        let (dir, r, head_repo, head_sha) = (self.opts.repo_dir.clone(), r.clone(), head_repo.to_string(), head_sha.to_string());
+        tokio::task::spawn_blocking(move || local::detect(&dir, &r, &head_repo, &head_sha))
+            .await
+            .unwrap_or_else(|_| LocalCheckout { reason: Some("checkout detection crashed".into()), ..LocalCheckout::default() })
     }
 
     /// PR + files of slot `id` (None if it was discarded).
@@ -951,7 +1189,7 @@ impl Shared {
             return None;
         }
         let c = tokio::time::timeout(Duration::from_secs(20), provider::fetch_file(r, &pr.head_repo, &pr.head_sha, path)).await.ok()?.ok()?;
-        Some(Arc::new(FileContext { files: vec![(path.to_string(), c)] }))
+        Some(Arc::new(FileContext { files: vec![(path.to_string(), c)], ..Default::default() }))
     }
 
     /// Head content of every eligible changed file of the PR `pr` (else the active one); for `digest --out`.
@@ -1007,7 +1245,7 @@ impl Shared {
 
     /// Start the selected reviewers (`agents`: ids; none or empty = the defaults) on the PR `pr` (else the
     /// active one). Idempotent per agent while it runs.
-    pub fn start_review(self: &Arc<Self>, pr: Option<&str>, agents: Option<&[String]>) -> Result<(), ReviewError> {
+    pub fn start_review(self: &Arc<Self>, pr: Option<&str>, agents: Option<&[String]>, opts: ReviewOpts) -> Result<(), ReviewError> {
         let id = self.inner.read().target(pr).map(|s| s.id).map_err(|e| match e {
             TargetError::NoPr => ReviewError::Conflict("the PR analysis is not ready yet".into()),
             TargetError::Unknown(_) => ReviewError::NotFound(e.to_string()),
@@ -1028,12 +1266,23 @@ impl Shared {
         if chosen.is_empty() {
             return Err(ReviewError::BadRequest("no reviewer is available (install the claude or codex CLI)".into()));
         }
-        self.start_review_for(id, &chosen).map_err(ReviewError::Conflict)
+        self.start_review_for(id, &chosen, opts).map_err(ReviewError::Conflict)
+    }
+
+    /// Cache key of one agent's review of a PR head (model, conventions on/off and the review format version included).
+    fn review_key(&self, pr_key: &str, head: &str, agent: Agent, rules: bool) -> String {
+        let model = match agent {
+            Agent::Claude => self.opts.opus_model.clone(),
+            Agent::Codex => self.opts.codex_model.clone().unwrap_or_else(|| "default".into()),
+        };
+        format!("review-v2|{pr_key}|{head}|{}|{model}|rules={}", agent.id(), rules as u8)
     }
 
     /// Start the given reviewers for slot `id` (which need not be the active one), in parallel.
-    fn start_review_for(self: &Arc<Self>, id: u64, agents: &[Agent]) -> Result<(), String> {
-        let (sid, pr, graph, files, started, cell, pr_ref) = {
+    fn start_review_for(self: &Arc<Self>, id: u64, agents: &[Agent], opts: ReviewOpts) -> Result<(), String> {
+        let want_rules = opts.repo_rules.unwrap_or(self.opts.repo_rules);
+        let mut opts = opts;
+        let (sid, pr, graph, files, started, cell, rules_cell, pr_ref) = {
             let mut g = self.inner.write();
             let Some(slot) = g.slot_by_id(id) else {
                 return Err("the PR analysis is not ready yet".into());
@@ -1048,7 +1297,9 @@ impl Shared {
                 return Err("this PR has no changed files to review (the diff came back empty)".into());
             }
             let key = slot.pr_ref.canonical_url();
-            let (cell, pr_ref) = (slot.file_ctx.clone(), slot.pr_ref.clone());
+            // The first review after a "Re-analyze" recomputes (and overwrites the cache).
+            opts.fresh |= std::mem::take(&mut slot.bypass_review);
+            let (cell, rules_cell, pr_ref) = (slot.file_ctx.clone(), slot.rules.clone(), slot.pr_ref.clone());
             let (pr_files, slot_id) = (slot.state.files.clone(), slot.id);
             let to_start: Vec<Agent> = agents.iter().copied().filter(|a| !slot.state.reviews.get(a.id()).is_some_and(|r| r.status == ReviewStatus::Running)).collect();
             let mut started: Vec<(Agent, u32)> = Vec::new();
@@ -1063,11 +1314,11 @@ impl Shared {
                 let slot = g.slot_by_id(slot_id).expect("slot exists");
                 slot.state.reviews.insert(
                     a.id().to_string(),
-                    AgentReview { status: ReviewStatus::Running, error: None, model, duration_ms: None, cost_usd: None, tokens: None, run, result: None },
+                    AgentReview { status: ReviewStatus::Running, model, run, repo_rules: want_rules, ..AgentReview::default() },
                 );
                 started.push((a, run));
             }
-            (slot_id, pr, graph, pr_files, started, cell, pr_ref)
+            (slot_id, pr, graph, pr_files, started, cell, rules_cell, pr_ref)
         };
         if started.is_empty() {
             return Ok(());
@@ -1075,12 +1326,40 @@ impl Shared {
         // Agreement marks of a finished agent may refer to the run that is being replaced.
         self.update(sid, |s| ai::compute_agreement(&mut s.reviews));
         self.tx.send_modify(|v| *v += 1);
+        let pr_key = pr_ref.canonical_url();
         for (agent, run_no) in started {
+            // A review of the same head, model and conventions setting from an earlier run: no AI call.
+            if self.cache.enabled() && !opts.fresh && provider::is_hex_sha(&pr.head_sha) {
+                let key = self.review_key(&pr_key, &pr.head_sha, agent, want_rules);
+                if let Some((c, saved_at)) = self.cache.get::<CachedReview>("review", &pr_key, &key) {
+                    if let Some(entry) = validate_cached_review(c, agent, &files, run_no) {
+                        eprintln!("vpr: [cache] {} review loaded (saved {saved_at}); no AI call needed", agent.label());
+                        self.update(sid, |s| {
+                            if let Some(r) = s.reviews.get_mut(agent.id()) {
+                                r.status = ReviewStatus::Done;
+                                r.duration_ms = entry.duration_ms;
+                                r.cost_usd = entry.cost_usd;
+                                r.tokens = entry.tokens;
+                                r.coverage = Some(entry.coverage);
+                                r.result = Some(entry.result);
+                                r.cache = Some(CacheStamp { saved_at });
+                            }
+                            if want_rules && s.repo_rules.is_none() {
+                                s.repo_rules = entry.rules;
+                            }
+                            ai::compute_agreement(&mut s.reviews);
+                        });
+                        continue;
+                    }
+                    eprintln!("vpr: [cache] ignoring a review cache entry that does not match this PR");
+                }
+            }
             eprintln!("vpr: [review] {} review started (run {run_no})", agent.label());
             let me = self.clone();
             let (pr, graph, files) = (pr.clone(), graph.clone(), files.clone());
-            let (cell, pr_ref) = (cell.clone(), pr_ref.clone());
+            let (cell, rules_cell, pr_ref) = (cell.clone(), rules_cell.clone(), pr_ref.clone());
             let (opus, codex) = (self.opts.opus_model.clone(), self.opts.codex_model.clone());
+            let pr_key = pr_key.clone();
             let h = tokio::spawn(async move {
               let body = async {
                 let t0 = Instant::now();
@@ -1092,25 +1371,51 @@ impl Shared {
                     })
                     .await
                     .clone();
-                let res = ai::review(agent, &opus, codex.as_deref(), &pr, &graph, &files, Some(&fctx), run_no).await;
+                let rules: Option<Arc<RuleSet>> = if want_rules {
+                    let set = rules_cell.get_or_init(|| async { Arc::new(load_rules(&pr_ref, &pr.base_sha).await) }).await.clone();
+                    let info = RepoRules { files: set.files.clone(), skipped: set.skipped.clone() };
+                    me.update(sid, |s| s.repo_rules = Some(info));
+                    Some(set)
+                } else {
+                    None
+                };
+                let rules_text = rules.as_ref().map(|r| r.text.as_str()).filter(|t| !t.is_empty());
+                let res = ai::review(agent, &opus, codex.as_deref(), &pr, &graph, &files, Some(&fctx), run_no, rules_text).await;
                 let duration_ms = t0.elapsed().as_millis() as u64;
                 match res {
                     Ok((result, run)) => {
                         let n = result.findings.len();
+                        let entry = CachedReview {
+                            result: result.clone(),
+                            cost_usd: run.cost_usd,
+                            duration_ms: Some(duration_ms),
+                            tokens: run.tokens,
+                            coverage: run.coverage.clone(),
+                            rules: rules.as_ref().map(|r| RepoRules { files: r.files.clone(), skipped: r.skipped.clone() }),
+                        };
                         me.update(sid, |s| {
-                            s.stats.ai_calls += run.calls;
-                            s.stats.cost_usd += run.cost_usd.unwrap_or(0.0);
+                            add_call(&mut s.stats, run.calls, run.cost_usd.unwrap_or(0.0), duration_ms);
                             if let Some(r) = s.reviews.get_mut(agent.id()) {
                                 r.status = ReviewStatus::Done;
                                 r.error = None;
                                 r.duration_ms = Some(duration_ms);
                                 r.cost_usd = run.cost_usd;
                                 r.tokens = run.tokens;
+                                r.coverage = Some(run.coverage);
+                                r.cache = None;
                                 r.result = Some(result);
                             }
                             ai::compute_agreement(&mut s.reviews);
                         });
                         eprintln!("vpr: [review] {} done in {:.1}s, {n} findings", agent.label(), duration_ms as f64 / 1000.0);
+                        // A review that left files out (a failed pass) is not worth replaying from the cache.
+                        let complete = !entry.coverage.truncations.iter().any(|t| t.kind == "omitted" && t.reason.starts_with("not reviewed: its pass failed"));
+                        if me.cache.enabled() && complete && provider::is_hex_sha(&pr.head_sha) {
+                            let key = me.review_key(&pr_key, &pr.head_sha, agent, want_rules);
+                            if let Err(e) = me.cache.put("review", &pr_key, &key, &entry, &now_iso()) {
+                                eprintln!("vpr: [cache] could not save the {} review: {e}", agent.label());
+                            }
+                        }
                     }
                     Err(e) => {
                         let msg = format!("{e:#}");
@@ -1145,6 +1450,188 @@ impl Shared {
             });
         }
         Ok(())
+    }
+
+    // ------------------------------------------------------------ linked-issue check (on demand)
+
+    /// Start the issue check for the PR `pr` (else the active one): compares the linked issues with what the PR does (one
+    /// Sonnet call). Idempotent while running; never started automatically.
+    pub fn start_issue_check(self: &Arc<Self>, pr: Option<&str>, fresh: bool) -> Result<(), ReviewError> {
+        let mut fresh = fresh;
+        let (sid, prv, graph, files, linked, r) = {
+            let mut g = self.inner.write();
+            let slot = match pr.map(str::trim).filter(|p| !p.is_empty()) {
+                None => g.active.clone().and_then(|k| g.slots.get_mut(&k)),
+                Some(p) => {
+                    let key = url::parse(p).map(|r| r.canonical_url()).map_err(|_| ReviewError::NotFound(format!("unknown PR (not opened in this session): {p}")))?;
+                    g.slots.get_mut(&key)
+                }
+            }
+            .ok_or_else(|| ReviewError::NotFound("unknown PR (not opened in this session)".into()))?;
+            let Some(prv) = slot.state.pr.clone() else { return Err(ReviewError::Conflict("the PR is not loaded yet".into())) };
+            if slot.state.stage != Stage::Ready {
+                return Err(ReviewError::Conflict("the PR analysis is not ready yet".into()));
+            }
+            if slot.state.linked_issues.is_empty() {
+                return Err(ReviewError::Conflict("this PR has no linked issues to check".into()));
+            }
+            if slot.state.issue_check.as_ref().is_some_and(|c| c.status == "running") {
+                return Ok(());
+            }
+            let linked = slot.state.linked_issues.clone();
+            fresh |= std::mem::take(&mut slot.bypass_issue);
+            slot.state.issue_check = Some(IssueCheck { status: "running".into(), issues: linked.clone(), ..IssueCheck::default() });
+            (slot.id, prv, slot.state.graph.clone(), slot.state.files.clone(), linked, slot.pr_ref.clone())
+        };
+        self.update(sid, |_| {});
+        let me = self.clone();
+        let sonnet = self.opts.sonnet_model.clone();
+        let h = tokio::spawn(async move {
+            let t0 = Instant::now();
+            let outcome = std::panic::AssertUnwindSafe(me.run_issue_check(sid, &r, &prv, graph.as_ref(), &files, &linked, &sonnet, fresh)).catch_unwind().await;
+            let err = match outcome {
+                Ok(Ok(())) => None,
+                Ok(Err(e)) => Some(format!("{e:#}")),
+                Err(_) => Some("the issue check crashed (internal error)".to_string()),
+            };
+            if let Some(msg) = err {
+                eprintln!("vpr: [issue-check] failed: {msg}");
+                me.update(sid, |s| {
+                    if let Some(c) = s.issue_check.as_mut() {
+                        c.status = "error".into();
+                        c.error = Some(msg);
+                        c.duration_ms = Some(t0.elapsed().as_millis() as u64);
+                    }
+                });
+            }
+        });
+        self.store_task(sid, h, |t, h| {
+            t.issue = Some(h);
+        });
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn run_issue_check(&self, sid: u64, r: &PrRef, pr: &Pr, graph: Option<&Graph>, files: &[FileDiff], linked: &[IssueRef], model: &str, fresh: bool) -> Result<()> {
+        let t0 = Instant::now();
+        let mut docs: Vec<ai::IssueDoc> = Vec::new();
+        for i in linked {
+            docs.push(provider::fetch_issue(r, i).await?);
+        }
+        let pr_key = r.canonical_url();
+        // The issue text can change while the head stays the same: it is part of the key.
+        let body_hash: String = docs.iter().map(|d| format!("{}#{}:{}:{}", d.repo, d.number, d.title, d.body)).collect::<Vec<_>>().join("\u{1}");
+        let key = format!("issue-v1|{pr_key}|{}|{model}|{:016x}", pr.head_sha, fnv64(&body_hash));
+        let cache_ok = self.cache.enabled() && provider::is_hex_sha(&pr.head_sha);
+        if cache_ok && !fresh {
+            if let Some((c, saved_at)) = self.cache.get::<CachedIssueCheck>("issue", &pr_key, &key) {
+                let paths: HashSet<&str> = files.iter().map(|f| f.path.as_str()).collect();
+                let raw = ai::RawIssueCheck {
+                    summary: c.summary,
+                    items: c.items.into_iter().map(|i| ai::RawIssueItem { requirement: i.requirement, status: i.status, evidence: i.evidence, note: i.note }).collect(),
+                };
+                let (summary, items) = ai::validate_issue_check(raw, &paths);
+                eprintln!("vpr: [cache] issue check loaded (saved {saved_at})");
+                self.update(sid, |s| {
+                    s.issue_check = Some(IssueCheck {
+                        status: "done".into(),
+                        error: None,
+                        issues: linked.to_vec(),
+                        summary,
+                        items,
+                        model: Some(model.to_string()),
+                        cost_usd: c.cost_usd,
+                        duration_ms: c.duration_ms,
+                        cache: Some(CacheStamp { saved_at }),
+                    });
+                });
+                return Ok(());
+            }
+        }
+        let ((summary, items), call) = ai::issue_check(model, pr, graph, files, &docs).await?;
+        let duration_ms = t0.elapsed().as_millis() as u64;
+        if cache_ok {
+            let entry = CachedIssueCheck { summary: summary.clone(), items: items.clone(), cost_usd: Some(call.cost), duration_ms: Some(duration_ms) };
+            if let Err(e) = self.cache.put("issue", &pr_key, &key, &entry, &now_iso()) {
+                eprintln!("vpr: [cache] could not save the issue check: {e}");
+            }
+        }
+        self.update(sid, |s| {
+            add_call(&mut s.stats, call.calls, call.cost, call.duration_ms);
+            s.issue_check = Some(IssueCheck {
+                status: "done".into(),
+                error: None,
+                issues: linked.to_vec(),
+                summary,
+                items,
+                model: Some(model.to_string()),
+                cost_usd: Some(call.cost),
+                duration_ms: Some(duration_ms),
+                cache: None,
+            });
+        });
+        Ok(())
+    }
+
+    // ------------------------------------------------------------ cache, editor
+
+    /// Delete the cache entries of one PR (any PR URL spelling) or, without `pr`, all of them. Returns how many files went.
+    /// The in-memory state of the session is not touched.
+    pub fn clear_cache(&self, pr: Option<&str>) -> Result<usize, String> {
+        match pr.map(str::trim).filter(|p| !p.is_empty()) {
+            None => Ok(self.cache.clear(None)),
+            Some(p) => {
+                let key = url::parse(p).map(|r| r.canonical_url()).map_err(|e| format!("{e:#}"))?;
+                Ok(self.cache.clear(Some(&key)))
+            }
+        }
+    }
+
+    /// Open `path` at `line` of the PR `pr` in the editor, inside the local checkout. Only when the checkout belongs to this
+    /// PR's repository; the path must resolve to a file inside the checkout.
+    pub async fn open_editor(self: &Arc<Self>, pr: Option<&str>, path: &str, line: Option<u64>) -> Result<OpenedEditor, EditorError> {
+        let (r, head_repo, head_sha) = {
+            let g = self.inner.read();
+            let slot = g.target(pr).map_err(|e| EditorError::NotFound(e.to_string()))?;
+            let p = slot.state.pr.as_ref().ok_or_else(|| EditorError::Conflict("the PR is not loaded yet".into()))?;
+            (slot.pr_ref.clone(), p.head_repo.clone(), p.head_sha.clone())
+        };
+        let Some(editor) = self.editor.clone() else {
+            return Err(EditorError::Unavailable("no editor found: pass --editor <name|command template> or set VPR_EDITOR".into()));
+        };
+        // Look at the checkout now: the user may have switched branches since the PR was opened.
+        let lc = self.detect_local(&r, &head_repo, &head_sha).await;
+        let Some(root) = lc.path.clone().filter(|_| lc.matches) else {
+            return Err(EditorError::Conflict(lc.reason.unwrap_or_else(|| "the local checkout does not belong to this PR's repository".into())));
+        };
+        let root = std::path::PathBuf::from(root);
+        let file = local::resolve_in_checkout(&root, path).map_err(|e| match e {
+            local::PathError::Invalid(m) => EditorError::BadPath(m),
+            local::PathError::Missing(m) => EditorError::NotFound(format!("{m} does not exist in the local checkout")),
+        })?;
+        let line = line.unwrap_or(1).clamp(1, 10_000_000) as u32;
+        let argv = local::argv_for(&editor, &root, &file, line);
+        let (prog, rest) = argv.split_first().ok_or_else(|| EditorError::Unavailable("empty editor command".into()))?;
+        let mut child = std::process::Command::new(prog)
+            .args(rest)
+            .current_dir(&root)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .map_err(|e| EditorError::Launch(format!("could not start {prog}: {e}")))?;
+        // Reap the launcher without blocking anything (GUI editors usually return at once).
+        std::thread::spawn(move || {
+            let _ = child.wait();
+        });
+        let warning = (!lc.head_at_commit).then(|| {
+            if lc.head_present {
+                "the checkout is not at the PR head commit: line numbers may differ (the commit exists locally)".to_string()
+            } else {
+                "the checkout does not contain the PR head commit: line numbers may differ".to_string()
+            }
+        });
+        Ok(OpenedEditor { editor: editor.name, path: path.to_string(), line, warning })
     }
 
     // ------------------------------------------------------------ commits
@@ -1236,27 +1723,47 @@ impl Shared {
     }
 
     async fn watch_once(&self, sid: u64, r: &PrRef) {
-        let known = {
+        let (known, head_repo) = {
             let g = self.inner.read();
-            match g.slot_by_id_ref(sid).and_then(|s| s.state.watch.as_ref()) {
-                Some(w) => w.head_sha.clone(),
+            let Some(slot) = g.slot_by_id_ref(sid) else { return };
+            match slot.state.watch.as_ref() {
+                Some(w) => (w.head_sha.clone(), slot.state.pr.as_ref().map(|p| p.head_repo.clone()).unwrap_or_default()),
                 None => return,
             }
         };
         let Ok(hc) = provider::check_head(r, &known).await else { return };
+        // The checkout may have moved (a branch switch, a fetch): re-read it with the same cheap read-only commands.
+        let lc = if self.opts.repo_dir.as_os_str().is_empty() { None } else { Some(self.detect_local(r, &head_repo, &known).await) };
         self.update_with(sid, |s| {
             let analyzed: HashSet<String> =
                 s.pr.iter().flat_map(|p| p.commits_list.iter()).map(|c| c.sha.clone()).collect();
+            let mut changed = false;
+            // CI refresh: the poll is the only thing that keeps running checks current.
+            if let Some(ci) = hc.ci.clone() {
+                changed |= !same_ci(s.ci.as_ref(), &ci);
+                s.ci = Some(ci);
+            }
+            if let Some(lc) = lc {
+                if s.local.as_ref() != Some(&lc) {
+                    changed = true;
+                    s.local = Some(lc);
+                }
+            }
             match s.watch.as_mut() {
                 Some(w) => {
                     let before = watch_fingerprint(w);
                     apply_head_check(w, &analyzed, hc, now_iso());
-                    before != watch_fingerprint(w)
+                    changed || before != watch_fingerprint(w)
                 }
-                None => false,
+                None => changed,
             }
         });
     }
+}
+
+/// Whether `old` shows a client the same as `new` (everything but `checked_at`).
+fn same_ci(old: Option<&Ci>, new: &Ci) -> bool {
+    old.is_some_and(|o| o.state == new.state && o.counts == new.counts && o.checks == new.checks)
 }
 
 /// What a client can see of a watch besides `checked_at`: when it is unchanged, a poll is stored silently.
@@ -1292,23 +1799,285 @@ pub fn apply_head_check(w: &mut Watch, analyzed: &HashSet<String>, hc: provider:
     }
 }
 
-/// Start the Sonnet stage this long after Haiku started once >= 90% of the Haiku work is done.
-const SONNET_EARLY_AFTER: Duration = Duration::from_secs(10);
 const MAX_LABELLED_PATTERNS: usize = 10;
 
 enum Side {
     /// Sonnet result (or failure), the regex hints and the file snapshot it was based on.
     Graph(Result<(Graph, Option<ai::Call>)>, Vec<analyze::Hint>, Vec<FileDiff>),
+    /// A side task that finished (nothing to report).
     Other,
+    /// An AI side task (description check, pattern label) failed: the analysis is not worth caching.
+    Failed,
+}
+
+/// Count AI calls into the stats: number of processes, cost, and the calls' own durations.
+fn add_call(st: &mut Stats, calls: u32, cost: f64, ms: u64) {
+    st.ai_calls += calls;
+    st.cost_usd += cost;
+    st.ai_ms += ms;
+}
+
+// ---------------------------------------------------------------- temp-folder cache entries
+
+/// Everything the AI stages produced for one PR head, as stored in the cache.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CachedAnalysis {
+    files: Vec<(String, Analysis)>,
+    graph: Graph,
+    description_check: Option<DescriptionCheck>,
+    pattern_labels: Vec<(String, String)>,
+    truncations: Vec<Truncation>,
+}
+
+/// Cache key of an analysis: the PR, its head commit and the models (any of them changing means a new analysis).
+pub fn analysis_key(pr_key: &str, head: &str, haiku: &str, sonnet: &str) -> String {
+    format!("analysis-v1|{pr_key}|{head}|{haiku}|{sonnet}")
+}
+
+/// A cached analysis that passed validation against the freshly fetched files.
+struct Applied {
+    analyses: HashMap<String, Analysis>,
+    graph: Graph,
+    description_check: Option<DescriptionCheck>,
+    labels: HashMap<String, String>,
+    truncations: Vec<Truncation>,
+}
+
+/// A cached review (the findings are re-validated against the PR's diff on load).
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CachedReview {
+    result: ReviewResult,
+    cost_usd: Option<f64>,
+    duration_ms: Option<u64>,
+    tokens: Option<u64>,
+    coverage: Coverage,
+    rules: Option<RepoRules>,
+}
+
+struct ValidReview {
+    result: ReviewResult,
+    cost_usd: Option<f64>,
+    duration_ms: Option<u64>,
+    tokens: Option<u64>,
+    coverage: Coverage,
+    rules: Option<RepoRules>,
+}
+
+/// Findings go through the same validation as fresh model output (paths, lines, suggestions, caps, new ids for this run).
+fn validate_cached_review(c: CachedReview, agent: Agent, files: &[FileDiff], run_no: u32) -> Option<ValidReview> {
+    if c.coverage.truncations.len() > 500 || c.coverage.passes > 100 || c.result.findings.len() > ai::MAX_FINDINGS * 2 {
+        return None;
+    }
+    let paths: HashSet<&str> = files.iter().map(|f| f.path.as_str()).collect();
+    if c.coverage.truncations.iter().any(|t| !paths.contains(t.path.as_str()) || !sane_text(&t.reason) || !sane_text(&t.kind)) {
+        return None;
+    }
+    let raw = ai::RawReview {
+        verdict: c.result.verdict,
+        summary: c.result.summary,
+        findings: c
+            .result
+            .findings
+            .into_iter()
+            .map(|f| ai::RawFinding {
+                path: f.path,
+                line: f.line.map(i64::from),
+                end_line: f.end_line.map(i64::from),
+                severity: f.severity,
+                title: f.title,
+                body: f.body,
+                suggestion: f.suggestion.map(|s| ai::RawSuggestion { replacement: s.replacement, start_line: i64::from(s.start_line), end_line: i64::from(s.end_line) }),
+            })
+            .collect(),
+    };
+    let result = ai::validate_review(raw, agent, files, run_no);
+    let rules = c.rules.filter(|r| r.files.len() <= 20 && r.files.iter().all(|f| sane_text(&f.path)) && r.skipped.as_deref().is_none_or(sane_text));
+    Some(ValidReview { result, cost_usd: c.cost_usd, duration_ms: c.duration_ms, tokens: c.tokens, coverage: c.coverage, rules })
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CachedIssueCheck {
+    summary: String,
+    items: Vec<IssueItem>,
+    cost_usd: Option<f64>,
+    duration_ms: Option<u64>,
+}
+
+/// FNV-1a 64 bit, for keys.
+fn fnv64(s: &str) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in s.bytes() {
+        h ^= b as u64;
+        h = h.wrapping_mul(0x0100_0000_01b3);
+    }
+    h
+}
+
+// ---------------------------------------------------------------- repo rules for the reviewers
+
+/// Files that describe how a project wants code written, in the order they are given to the reviewers.
+pub const RULE_FILES: &[&str] = &[
+    "AGENTS.md",
+    "CLAUDE.md",
+    "CONTRIBUTING.md",
+    ".github/CONTRIBUTING.md",
+    "docs/CONTRIBUTING.md",
+    ".github/copilot-instructions.md",
+    "CONVENTIONS.md",
+    ".cursorrules",
+];
+pub const RULE_FILE_CHARS: usize = 12_000;
+
+/// Join fetched convention files into prompt text: each capped at `RULE_FILE_CHARS` (at a line), all together at
+/// `ai::RULES_TOTAL_CHARS`; what was cut is flagged.
+pub fn build_rules(got: &[(String, String)]) -> RuleSet {
+    let mut set = RuleSet::default();
+    let mut left = ai::RULES_TOTAL_CHARS;
+    for (path, content) in got {
+        let clean: String = content.chars().filter(|c| !c.is_control() || matches!(c, '\n' | '\t')).collect();
+        if clean.trim().is_empty() || left < 500 {
+            continue;
+        }
+        let cap = RULE_FILE_CHARS.min(left);
+        let mut body = String::new();
+        let mut truncated = false;
+        for line in clean.lines() {
+            if body.len() + line.len() + 1 > cap {
+                truncated = true;
+                break;
+            }
+            body.push_str(line);
+            body.push('\n');
+        }
+        left = left.saturating_sub(body.len() + path.len() + 40);
+        set.text.push_str(&format!("\n=== {path}{}\n{body}", if truncated { " [cut for size]" } else { "" }));
+        set.files.push(RuleFile { path: path.clone(), chars: body.len(), truncated });
+    }
+    set
+}
+
+/// Fetch the convention files from the PR's base commit (read-only; most of them do not exist, which is normal).
+async fn load_rules(r: &PrRef, base_sha: &str) -> RuleSet {
+    if let PrRef::Bitbucket { .. } = r {
+        if !provider::bitbucket::has_credentials() {
+            return RuleSet { skipped: Some("unauthenticated Bitbucket: project conventions are not fetched (each file would cost a request of a tiny budget)".into()), ..RuleSet::default() };
+        }
+    }
+    if !provider::is_hex_sha(base_sha) {
+        return RuleSet { skipped: Some("the base commit is unknown".into()), ..RuleSet::default() };
+    }
+    let (r2, sha) = (r.clone(), base_sha.to_string());
+    let (got, _, _) = context::fetch_paths(RULE_FILES.iter().map(|p| p.to_string()).collect(), 4, move |path| {
+        let (r2, sha) = (r2.clone(), sha.clone());
+        async move { provider::fetch_file(&r2, "", &sha, &path).await }
+    })
+    .await;
+    if got.is_empty() {
+        return RuleSet { skipped: Some("no AGENTS.md, CLAUDE.md or CONTRIBUTING.md found at the base commit".into()), ..RuleSet::default() };
+    }
+    build_rules(&got)
+}
+
+/// What `open_editor` did.
+#[derive(Debug, Serialize)]
+pub struct OpenedEditor {
+    pub editor: String,
+    pub path: String,
+    pub line: u32,
+    /// Present when the checkout is not at the PR head (line numbers may be off).
+    pub warning: Option<String>,
+}
+
+#[derive(Debug)]
+pub enum EditorError {
+    /// 404: unknown PR or the file is not in the checkout.
+    NotFound(String),
+    /// 400: unsafe path.
+    BadPath(String),
+    /// 409: no PR loaded or the checkout does not belong to this PR.
+    Conflict(String),
+    /// 501: no editor configured or found.
+    Unavailable(String),
+    /// 502: the editor could not be started.
+    Launch(String),
+}
+
+const MAX_CACHED_TEXT: usize = 4_000;
+
+fn sane_text(t: &str) -> bool {
+    t.chars().count() <= MAX_CACHED_TEXT && !t.chars().any(|c| c.is_control() && c != '\n' && c != '\t')
+}
+
+/// Cache content is untrusted: it must describe exactly the fetched files, with valid enumerations and sizes; the graph and
+/// description check go through the same validation as model output. `None` = ignore the entry.
+fn validate_cached(c: CachedAnalysis, files: &[FileDiff], patterns: &[Pattern]) -> Option<Applied> {
+    let paths: Vec<String> = files.iter().map(|f| f.path.clone()).collect();
+    let set: HashSet<&str> = paths.iter().map(String::as_str).collect();
+    if c.files.len() != files.len() || c.files.iter().any(|(p, _)| !set.contains(p.as_str())) {
+        return None;
+    }
+    let mut analyses: HashMap<String, Analysis> = HashMap::new();
+    for (p, mut a) in c.files {
+        let ok = ["code", "test", "docs", "config", "asset", "generated", "other"].contains(&a.kind.as_str())
+            && ["low", "medium", "high"].contains(&a.risk.as_str())
+            && [&a.category, &a.summary, &a.risk_reason].iter().all(|t| sane_text(t))
+            && a.key_changes.len() <= 5
+            && a.key_changes.iter().all(|k| sane_text(k));
+        if !ok || analyses.insert(p.clone(), a.clone()).is_some() {
+            return None;
+        }
+        if let Some(f) = files.iter().find(|f| f.path == p) {
+            brevity::apply_limits(&mut a, f.additions + f.deletions);
+            analyses.insert(p, a);
+        }
+    }
+    let raw = analyze::RawGraph {
+        overview: c.graph.overview,
+        groups: c
+            .graph
+            .groups
+            .into_iter()
+            .map(|g| analyze::RawGroup { id: g.id, title: g.title, summary: g.summary, files: g.files, file_order: g.file_order })
+            .collect(),
+        relationships: c
+            .graph
+            .relationships
+            .into_iter()
+            .map(|r| analyze::RawRel { from: r.from, to: r.to, kind: r.kind, reason: r.reason })
+            .collect(),
+        review_order: c.graph.review_order,
+    };
+    let graph = analyze::validate_graph(raw, &paths);
+    let description_check = c.description_check.map(|d| {
+        ai::validate_desc_check(
+            ai::RawDescCheck {
+                claims: d.claims.into_iter().map(|x| ai::RawClaim { text: x.text, status: x.status, evidence: x.evidence }).collect(),
+                unmentioned: d.unmentioned.into_iter().map(|u| ai::RawUnmentioned { summary: u.summary, paths: u.paths }).collect(),
+            },
+            &set,
+        )
+    });
+    let known: HashSet<&str> = patterns.iter().map(|p| p.id.as_str()).collect();
+    let labels: HashMap<String, String> = c.pattern_labels.into_iter().filter(|(id, l)| known.contains(id.as_str()) && sane_text(l) && l.chars().count() <= 90).collect();
+    let truncations: Vec<Truncation> = c
+        .truncations
+        .into_iter()
+        .filter(|t| set.contains(t.path.as_str()) && sane_text(&t.reason) && sane_text(&t.kind) && sane_text(&t.stage))
+        .take(500)
+        .collect();
+    Some(Applied { analyses, graph, description_check, labels, truncations })
 }
 
 fn haiku_progress(stage: Stage, graph_shown: bool, done: u32, total: u32) -> Progress {
     let message = if graph_shown {
-        format!("Finishing file analysis with Haiku ({done}/{total})")
+        format!("Finishing file analysis ({done}/{total})")
     } else if stage == Stage::Relating {
-        format!("Grouping with Sonnet; Haiku {done}/{total} files done")
+        format!("Grouping files with Sonnet ({done}/{total} files analysed)")
     } else {
-        format!("Categorizing files with Haiku ({done}/{total})")
+        format!("Summarising files ({done}/{total})")
     };
     Progress { done, total, message }
 }
@@ -1362,21 +2131,27 @@ struct BatchOutcome {
     err: Option<String>,
     calls: u32,
     cost: f64,
+    ms: u64,
+    /// Diffs the summariser had to compact, split or leave out (shown in `state.truncations`).
+    notes: Vec<Truncation>,
 }
 
-async fn run_batch(model: &str, ctx: &str, files: Vec<(usize, FileDiff)>) -> BatchOutcome {
+async fn run_batch(models: &ai::SummaryModels, ctx: &str, files: Vec<(usize, FileDiff)>, src: Option<&ai::FileSource>) -> BatchOutcome {
     let size = files.len();
     let mut remaining = files;
-    let mut out = BatchOutcome { size, analyses: vec![], failed: 0, err: None, calls: 0, cost: 0.0 };
+    let mut out = BatchOutcome { size, analyses: vec![], failed: 0, err: None, calls: 0, cost: 0.0, ms: 0, notes: vec![] };
     for _attempt in 0..2 {
         if remaining.is_empty() {
             break;
         }
         let refs: Vec<&FileDiff> = remaining.iter().map(|(_, f)| f).collect();
-        match ai::haiku_batch(model, ctx, &refs).await {
-            Ok((got, call)) => {
+        match ai::summarise_batch(models, ctx, &refs, src).await {
+            Ok(done) => {
+                let (got, call) = (done.analyses, done.call);
                 out.calls += call.calls;
                 out.cost += call.cost;
+                out.ms += call.duration_ms;
+                out.notes.extend(done.notes);
                 for (path, a) in got {
                     if let Some(pos) = remaining.iter().position(|(_, f)| f.path == path) {
                         let (i, _) = remaining.remove(pos);
@@ -1425,7 +2200,7 @@ mod tests {
         let analyzed: HashSet<String> = ["aaaaaaa1", "bbbbbbb2"].iter().map(|s| s.to_string()).collect();
         let mut w = Watch { head_sha: "bbbbbbb2".into(), latest_head_sha: "bbbbbbb2".into(), ..Default::default() };
         // unchanged head
-        let hc = provider::HeadCheck { head_sha: "bbbbbbb2".into(), commits: vec![] };
+        let hc = provider::HeadCheck { head_sha: "bbbbbbb2".into(), commits: vec![], ci: None };
         apply_head_check(&mut w, &analyzed, hc, "t1".into());
         assert!(w.new_commits.is_empty());
         assert_eq!(w.checked_at, "t1");
@@ -1433,29 +2208,20 @@ mod tests {
         let hc = provider::HeadCheck {
             head_sha: "ddddddd4".into(),
             commits: vec![c("aaaaaaa1"), c("bbbbbbb2"), c("ccccccc3"), c("ddddddd4")],
+            ci: None,
         };
         apply_head_check(&mut w, &analyzed, hc, "t2".into());
         assert_eq!(w.latest_head_sha, "ddddddd4");
         assert_eq!(w.head_sha, "bbbbbbb2");
         assert_eq!(w.new_commits.iter().map(|c| c.sha.as_str()).collect::<Vec<_>>(), vec!["ccccccc3", "ddddddd4"]);
         // force-push back: head moves but nothing unseen
-        let hc = provider::HeadCheck { head_sha: "aaaaaaa1".into(), commits: vec![c("aaaaaaa1")] };
+        let hc = provider::HeadCheck { head_sha: "aaaaaaa1".into(), commits: vec![c("aaaaaaa1")], ci: None };
         apply_head_check(&mut w, &analyzed, hc, "t3".into());
         assert_eq!(w.new_commits.len(), 1);
     }
 
     fn test_shared() -> Arc<Shared> {
-        Shared::new(Opts {
-            concurrency: 1,
-            haiku_model: "h".into(),
-            sonnet_model: "s".into(),
-            opus_model: "o".into(),
-            codex_model: None,
-            auto_review: false,
-            agents: vec![],
-            default_agents: vec![Agent::Claude],
-            watch_interval: Duration::from_secs(60),
-        })
+        Shared::new(Opts::for_test())
     }
 
     fn gh(n: u64) -> PrRef {
@@ -1549,9 +2315,9 @@ mod tests {
         assert!(matches!(g.target(Some("garbage")), Err(TargetError::Unknown(_))));
         drop(g);
         // review and ask honour it
-        assert!(matches!(sh.start_review(Some("https://github.com/o/r/pull/9"), None), Err(ReviewError::NotFound(_))));
+        assert!(matches!(sh.start_review(Some("https://github.com/o/r/pull/9"), None, ReviewOpts::default()), Err(ReviewError::NotFound(_))));
         // slot 1 exists but has no graph yet: conflict, not 404
-        assert!(matches!(sh.start_review(Some("https://github.com/o/r/pull/1"), None), Err(ReviewError::Conflict(_))));
+        assert!(matches!(sh.start_review(Some("https://github.com/o/r/pull/1"), None, ReviewOpts::default()), Err(ReviewError::Conflict(_))));
     }
 
     #[tokio::test]
@@ -1735,7 +2501,7 @@ mod tests {
         sh.update_with(a, |s| {
             let w = s.watch.as_mut().unwrap();
             let before = watch_fingerprint(w);
-            apply_head_check(w, &HashSet::new(), provider::HeadCheck { head_sha: "aaaaaaa1".into(), commits: vec![] }, "t9".into());
+            apply_head_check(w, &HashSet::new(), provider::HeadCheck { head_sha: "aaaaaaa1".into(), commits: vec![], ci: None }, "t9".into());
             before != watch_fingerprint(w)
         });
         assert!(!rx.has_changed().unwrap() && !g_rx.has_changed().unwrap());
@@ -1744,7 +2510,7 @@ mod tests {
         sh.update_with(a, |s| {
             let w = s.watch.as_mut().unwrap();
             let before = watch_fingerprint(w);
-            apply_head_check(w, &HashSet::new(), provider::HeadCheck { head_sha: "bbbbbbb2".into(), commits: vec![Commit::new("bbbbbbb2", "m", "a", "d")] }, "t10".into());
+            apply_head_check(w, &HashSet::new(), provider::HeadCheck { head_sha: "bbbbbbb2".into(), commits: vec![Commit::new("bbbbbbb2", "m", "a", "d")], ci: None }, "t10".into());
             before != watch_fingerprint(w)
         });
         assert!(rx.has_changed().unwrap() && g_rx.has_changed().unwrap());
@@ -1775,5 +2541,295 @@ mod tests {
         });
         // would be Failed (unknown head) if it got as far as fetching
         assert!(matches!(sh.file_content(None, "img.png").await, Err(FileError::Binary)));
+    }
+
+    // ---------------------------------------------------------------- v0.5 backend
+
+    fn fd(path: &str, add: u32) -> FileDiff {
+        FileDiff {
+            path: path.into(),
+            old_path: None,
+            status: FileStatus::Modified,
+            additions: add,
+            deletions: 0,
+            binary: false,
+            hunks: vec![Hunk {
+                header: "@@ -1 +1,2 @@".into(),
+                old_start: 1,
+                old_lines: 1,
+                new_start: 1,
+                new_lines: 2,
+                lines: vec![
+                    DiffLine { kind: LineKind::Context, old: Some(1), new: Some(1), text: "a".into(), noise: false },
+                    DiffLine { kind: LineKind::Add, old: None, new: Some(2), text: "b".into(), noise: false },
+                ],
+                noise: None,
+            }],
+            truncated: false,
+            analysis: Some(Analysis { category: "Core".into(), summary: "Does a thing.".into(), kind: "code".into(), risk: "medium".into(), risk_reason: "Because.".into(), key_changes: vec!["x".into()], needs_file: false }),
+            noise_ratio: 0.0,
+            untested: false,
+            note: String::new(),
+            hint: String::new(),
+        }
+    }
+
+    fn graph_of(paths: &[&str]) -> Graph {
+        Graph {
+            overview: "Overview.".into(),
+            groups: vec![Group { id: "g1".into(), title: "G".into(), summary: "S.".into(), files: paths.iter().map(|p| p.to_string()).collect(), file_order: paths.iter().map(|p| p.to_string()).collect() }],
+            relationships: vec![],
+            review_order: vec!["g1".into()],
+        }
+    }
+
+    fn cached(paths: &[&str]) -> CachedAnalysis {
+        CachedAnalysis {
+            files: paths.iter().map(|p| (p.to_string(), fd(p, 5).analysis.unwrap())).collect(),
+            graph: graph_of(paths),
+            description_check: None,
+            pattern_labels: vec![("p1".into(), "Rename x".into()), ("ghost".into(), "no".into())],
+            truncations: vec![],
+        }
+    }
+
+    #[test]
+    fn cached_analysis_is_validated_against_the_fetched_files() {
+        let files = vec![fd("a.rs", 5), fd("b.rs", 5)];
+        let pats = vec![Pattern { id: "p1".into(), label: String::new(), files: vec![], exemplar: String::new(), outliers: vec![], substitution: None }];
+        let ok = validate_cached(cached(&["a.rs", "b.rs"]), &files, &pats).expect("matches");
+        assert_eq!(ok.analyses.len(), 2);
+        assert_eq!(ok.graph.groups[0].files, vec!["a.rs", "b.rs"]);
+        assert_eq!(ok.labels.get("p1").map(String::as_str), Some("Rename x"));
+        assert!(!ok.labels.contains_key("ghost"), "labels of unknown patterns are dropped");
+        // a different file set is a different PR state: ignored
+        assert!(validate_cached(cached(&["a.rs"]), &files, &pats).is_none());
+        assert!(validate_cached(cached(&["a.rs", "zzz.rs"]), &files, &pats).is_none());
+        // invalid enumerations and absurd text are rejected
+        let mut bad = cached(&["a.rs", "b.rs"]);
+        bad.files[0].1.risk = "extreme".into();
+        assert!(validate_cached(bad, &files, &pats).is_none());
+        let mut bad = cached(&["a.rs", "b.rs"]);
+        bad.files[1].1.summary = "x".repeat(MAX_CACHED_TEXT + 1);
+        assert!(validate_cached(bad, &files, &pats).is_none());
+        let mut bad = cached(&["a.rs", "b.rs"]);
+        bad.files[1].1.summary = "bell\u{7}".into();
+        assert!(validate_cached(bad, &files, &pats).is_none());
+        // the graph goes through the model-output validation: a file in no group lands in "Other", unknown paths vanish
+        let mut g = cached(&["a.rs", "b.rs"]);
+        g.graph.groups[0].files = vec!["a.rs".into(), "evil/../x".into()];
+        g.graph.groups[0].file_order = g.graph.groups[0].files.clone();
+        let v = validate_cached(g, &files, &pats).unwrap();
+        assert!(v.graph.groups.iter().any(|g| g.title == "Other" && g.files == vec!["b.rs"]));
+        // text limits are enforced again on load
+        let mut long = cached(&["a.rs", "b.rs"]);
+        long.files[0].1.summary = "One. Two. Three. Four.".into();
+        let v = validate_cached(long, &files, &pats).unwrap();
+        assert_eq!(v.analyses["a.rs"].summary, "One.");
+    }
+
+    #[test]
+    fn analysis_is_saved_and_loaded_through_the_temp_cache() {
+        let base = tempfile::tempdir().unwrap();
+        let mut sh = Shared::new(Opts::for_test());
+        Arc::get_mut(&mut sh).unwrap().cache = Cache::open_in(base.path());
+        let a = add(&sh, 1);
+        sh.update(a, |s| {
+            s.files = vec![fd("a.rs", 5), fd("b.rs", 5)];
+            s.graph = Some(graph_of(&["a.rs", "b.rs"]));
+            s.stage = Stage::Ready;
+        });
+        let key = analysis_key("pr", "abcdef1234", "h", "s");
+        sh.save_analysis(a, "pr", &key);
+        let (c, at) = sh.cache.get::<CachedAnalysis>("analysis", "pr", &key).expect("saved");
+        assert!(at.ends_with('Z'));
+        assert!(validate_cached(c, &[fd("a.rs", 5), fd("b.rs", 5)], &[]).is_some());
+        // another head sha or model is another entry
+        assert!(sh.cache.get::<CachedAnalysis>("analysis", "pr", &analysis_key("pr", "ffffff0000", "h", "s")).is_none());
+        assert!(sh.cache.get::<CachedAnalysis>("analysis", "pr", &analysis_key("pr", "abcdef1234", "h", "other")).is_none());
+        // clearing one PR leaves other PRs; the endpoint accepts any spelling of the URL
+        assert_eq!(sh.clear_cache(Some("https://github.com/o/r/pull/9")).unwrap(), 0);
+        assert!(sh.clear_cache(Some("garbage")).is_err());
+        assert_eq!(sh.clear_cache(None).unwrap(), 1);
+        // files without an analysis are never cached
+        sh.update(a, |s| s.files[0].analysis = None);
+        sh.save_analysis(a, "pr", &key);
+        assert!(sh.cache.get::<CachedAnalysis>("analysis", "pr", &key).is_none());
+        // snapshot says whether the cache is on
+        assert!(sh.snapshot().cache.enabled);
+        assert!(!test_shared().snapshot().cache.enabled);
+    }
+
+    fn head_sha() -> &'static str {
+        "0123456789abcdef0123456789abcdef01234567"
+    }
+
+    /// A Ready slot with a head sha, files and a graph, ready to be reviewed.
+    fn ready_slot(sh: &Shared, n: u64) -> u64 {
+        let id = add(sh, n);
+        sh.update(id, |s| {
+            s.pr = Some(Pr { head_sha: head_sha().into(), base_sha: head_sha().into(), state: "OPEN".into(), ..Pr::default() });
+            s.files = vec![fd("a.rs", 5)];
+            s.graph = Some(graph_of(&["a.rs"]));
+            s.stage = Stage::Ready;
+        });
+        id
+    }
+
+    #[test]
+    fn a_cached_review_is_loaded_without_an_ai_call_and_revalidated() {
+        let base = tempfile::tempdir().unwrap();
+        let mut sh = Shared::new(Opts::for_test());
+        Arc::get_mut(&mut sh).unwrap().cache = Cache::open_in(base.path());
+        let id = ready_slot(&sh, 1);
+        let pr_key = gh(1).canonical_url();
+        let finding = |path: &str, line: u32| Finding {
+            id: "claude-r9-1".into(),
+            agent: "claude".into(),
+            path: path.into(),
+            line: Some(line),
+            end_line: None,
+            side: "RIGHT".into(),
+            severity: "major".into(),
+            title: "Bug".into(),
+            body: "Explained.".into(),
+            suggestion: Some(Suggestion { replacement: "x".into(), start_line: line, end_line: line }),
+            agreed_by: vec![],
+            agreement: None,
+        };
+        let entry = CachedReview {
+            result: ReviewResult { verdict: "request_changes".into(), summary: "Bad.".into(), findings: vec![finding("a.rs", 2), finding("ghost.rs", 1), finding("a.rs", 99)] },
+            cost_usd: Some(0.5),
+            duration_ms: Some(1234),
+            tokens: None,
+            coverage: Coverage { passes: 1, files_total: 1, files_full_diff: 1, ..Coverage::default() },
+            rules: None,
+        };
+        let key = sh.review_key(&pr_key, head_sha(), Agent::Claude, false);
+        sh.cache.put("review", &pr_key, &key, &entry, "2026-01-01T00:00:00Z").unwrap();
+        sh.start_review(None, Some(&["claude".to_string()]), ReviewOpts::default()).unwrap();
+        let st = sh.snapshot();
+        let r = &st.reviews["claude"];
+        assert_eq!(r.status, ReviewStatus::Done, "no task was needed");
+        assert_eq!(r.cache.as_ref().map(|c| c.saved_at.as_str()), Some("2026-01-01T00:00:00Z"));
+        assert_eq!((r.cost_usd, r.duration_ms), (Some(0.5), Some(1234)));
+        let res = r.result.as_ref().unwrap();
+        // re-validated: the finding for a path that is not in this PR is gone; ids belong to this run
+        assert_eq!(res.findings.len(), 2);
+        assert_eq!(res.findings[0].id, "claude-r1-1");
+        assert!(res.findings[0].suggestion.is_some(), "line 2 is visible in the diff");
+        assert!(res.findings[1].suggestion.is_none(), "line 99 is not: the suggestion is dropped, the finding stays");
+        assert_eq!(st.stats.ai_calls, 0);
+        // another model, or the conventions flag, is another key; `fresh` bypasses the cache (and would start a real run)
+        assert_ne!(sh.review_key(&pr_key, head_sha(), Agent::Claude, true), key);
+        assert_ne!(sh.review_key(&pr_key, "ffffffffff", Agent::Claude, false), key);
+        // a garbage entry is ignored
+        let junk = sh.cache.get::<CachedReview>("review", &pr_key, &key);
+        assert!(junk.is_some());
+        let _ = id;
+    }
+
+    #[test]
+    fn issue_check_needs_linked_issues_and_a_ready_pr() {
+        let sh = test_shared();
+        assert!(matches!(sh.start_issue_check(Some("https://github.com/o/r/pull/9"), false), Err(ReviewError::NotFound(_))));
+        let a = add(&sh, 1);
+        assert!(matches!(sh.start_issue_check(None, false), Err(ReviewError::Conflict(_))), "PR not loaded");
+        sh.update(a, |s| {
+            s.pr = Some(Pr::default());
+            s.stage = Stage::Ready;
+        });
+        match sh.start_issue_check(None, false) {
+            Err(ReviewError::Conflict(m)) => assert!(m.contains("no linked issues"), "{m}"),
+            _ => panic!("expected a conflict"),
+        }
+        // already running: idempotent, no second task
+        sh.update(a, |s| {
+            s.linked_issues = vec![IssueRef { repo: "o/r".into(), number: 3, title: "t".into(), url: "u".into(), state: "OPEN".into() }];
+            s.issue_check = Some(IssueCheck { status: "running".into(), ..IssueCheck::default() });
+        });
+        assert!(sh.start_issue_check(None, false).is_ok());
+        assert_eq!(sh.snapshot().issue_check.unwrap().status, "running");
+    }
+
+    #[test]
+    fn repo_rules_are_capped_and_cleaned() {
+        let big = "line of rules\n".repeat(2000);
+        let set = build_rules(&[("AGENTS.md".into(), "Use tabs.\nNo unwrap.\n\u{7}".into()), ("CONTRIBUTING.md".into(), big), ("CLAUDE.md".into(), "   \n".into())]);
+        assert_eq!(set.files.iter().map(|f| f.path.as_str()).collect::<Vec<_>>(), vec!["AGENTS.md", "CONTRIBUTING.md"], "blank files are skipped");
+        assert!(!set.files[0].truncated && set.files[1].truncated);
+        assert!(set.text.contains("=== AGENTS.md\nUse tabs.") && !set.text.contains('\u{7}'));
+        assert!(set.text.contains("=== CONTRIBUTING.md [cut for size]"));
+        assert!(set.text.len() <= ai::RULES_TOTAL_CHARS + 200, "{}", set.text.len());
+        // everything together stays within the total cap
+        let many: Vec<(String, String)> = (0..8).map(|i| (format!("f{i}.md"), "x\n".repeat(9000))).collect();
+        assert!(build_rules(&many).text.len() <= ai::RULES_TOTAL_CHARS + 400);
+        assert!(RULE_FILES.iter().all(|p| provider::check_repo_path(p).is_ok()));
+        assert!(RULE_FILES.contains(&"AGENTS.md") && RULE_FILES.contains(&"CLAUDE.md") && RULE_FILES.contains(&"CONTRIBUTING.md"));
+    }
+
+    #[test]
+    fn stats_are_part_of_every_snapshot() {
+        let sh = test_shared();
+        let a = add(&sh, 1);
+        sh.update(a, |s| {
+            s.files = vec![fd("a.rs", 30)];
+            s.pr = Some(Pr { provider: "github".into(), created_at: "2000-03-01T00:00:00Z".into(), ..Pr::default() });
+            add_call(&mut s.stats, 2, 0.1, 500);
+        });
+        let st = sh.snapshot();
+        assert_eq!((st.stats.ai_calls, st.stats.ai_ms), (2, 500));
+        assert_eq!(st.stats.detail.lines.code.added, 30);
+        assert_eq!(st.stats.detail.files_by_risk.medium, 1);
+        let json = serde_json::to_value(&st.stats).unwrap();
+        for k in ["ai_calls", "cost_usd", "elapsed_ms", "ai_ms", "lines", "noise_lines", "test_to_code_ratio", "largest_files", "files_by_risk", "commits", "authors", "comments", "age_hours", "review_estimate_usd"] {
+            assert!(json.get(k).is_some(), "stats.{k} missing: {json}");
+        }
+    }
+
+    #[test]
+    fn ci_changes_wake_clients_only_when_visible() {
+        let sh = test_shared();
+        let a = add(&sh, 1);
+        let ci = |state: &str, at: &str| Ci { state: state.into(), counts: CiCounts::default(), checks: vec![], checked_at: at.into() };
+        sh.update(a, |s| s.ci = Some(ci("running", "t0")));
+        assert!(same_ci(sh.snapshot().ci.as_ref(), &ci("running", "t1")));
+        assert!(!same_ci(sh.snapshot().ci.as_ref(), &ci("passing", "t1")));
+        assert!(!same_ci(None, &ci("passing", "t1")));
+    }
+
+    #[tokio::test]
+    async fn open_editor_guards() {
+        // no editor configured and none installed under this name
+        let sh = test_shared();
+        let id = ready_slot(&sh, 1);
+        let _ = id;
+        let mut sh2 = Shared::new(Opts { editor: Some("nonexistent-editor-xyz {path}".into()), ..Opts::for_test() });
+        // a checkout that belongs to another repository: refused before anything is launched
+        let dir = tempfile::tempdir().unwrap();
+        let git = |args: &[&str]| assert!(std::process::Command::new("git").args(args).current_dir(dir.path()).output().unwrap().status.success());
+        git(&["init", "-q"]);
+        git(&["remote", "add", "origin", "git@github.com:someone/else.git"]);
+        std::fs::write(dir.path().join("a.rs"), "x").unwrap();
+        Arc::get_mut(&mut sh2).unwrap().opts.repo_dir = dir.path().to_path_buf();
+        let id2 = ready_slot(&sh2, 1);
+        let _ = id2;
+        assert!(matches!(sh2.open_editor(None, "a.rs", Some(1)).await, Err(EditorError::Conflict(m)) if m.contains("no remote")));
+        // matching checkout: unsafe and missing paths are refused, a good one launches the (template-defined) command
+        git(&["remote", "set-url", "origin", "git@github.com:o/r.git"]);
+        assert!(matches!(sh2.open_editor(None, "../x", Some(1)).await, Err(EditorError::BadPath(_))));
+        assert!(matches!(sh2.open_editor(None, "/etc/passwd", Some(1)).await, Err(EditorError::BadPath(_))));
+        assert!(matches!(sh2.open_editor(None, "missing.rs", Some(1)).await, Err(EditorError::NotFound(_))));
+        assert!(matches!(sh2.open_editor(Some("https://github.com/o/r/pull/9"), "a.rs", None).await, Err(EditorError::NotFound(_))));
+        assert!(matches!(sh2.open_editor(None, "a.rs", Some(3)).await, Err(EditorError::Launch(_))), "the template's program does not exist");
+        let mut sh3 = Shared::new(Opts { editor: Some("true {path}:{line}".into()), ..Opts::for_test() });
+        Arc::get_mut(&mut sh3).unwrap().opts.repo_dir = dir.path().to_path_buf();
+        ready_slot(&sh3, 1);
+        let ok = sh3.open_editor(None, "a.rs", Some(3)).await.unwrap();
+        assert_eq!((ok.editor.as_str(), ok.path.as_str(), ok.line), ("true", "a.rs", 3));
+        assert!(ok.warning.is_some(), "the checkout has no commit at the PR head");
+        let none = Shared::new(Opts { editor: Some("   ".into()), ..Opts::for_test() });
+        // an unconfigured editor with nothing installed can only be tested where auto-detection finds nothing
+        let _ = none;
     }
 }

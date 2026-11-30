@@ -729,7 +729,7 @@ pub async fn fetch_with(c: &Client, r: &PrRef) -> Result<Fetched> {
     }
     pr.additions = files.iter().map(|f| f.additions as u64).sum();
     pr.deletions = files.iter().map(|f| f.deletions as u64).sum();
-    Ok(Fetched { pr, files, warnings })
+    Ok(Fetched { pr, files, warnings, ci: None })
 }
 
 /// The full (40 character) hash of the PR head from the commits list (newest first): the commit the PR payload's
@@ -783,10 +783,78 @@ pub async fn check_head(r: &PrRef, known_head: &str) -> Result<HeadCheck> {
     let same = head.is_empty()
         || (!known_head.is_empty() && (known_head.starts_with(&head) || head.starts_with(known_head)));
     if same {
-        return Ok(HeadCheck { head_sha: known_head.into(), commits: Vec::new() });
+        // One more request for the build statuses, only with credentials (the unauthenticated budget is tiny).
+        let ci = if has_credentials() { fetch_ci(&base).await } else { None };
+        return Ok(HeadCheck { head_sha: known_head.into(), commits: Vec::new(), ci });
     }
     let c = get_paged(format!("{base}/commits?pagelen=100")).await?;
-    Ok(HeadCheck { head_sha: head, commits: map_commits(&c) })
+    Ok(HeadCheck { head_sha: head, commits: map_commits(&c), ci: None })
+}
+
+/// Build statuses of a PR (`SUCCESSFUL`, `FAILED`, `STOPPED`, `INPROGRESS`) as [`Ci`].
+pub fn map_ci(values: &[Value]) -> Ci {
+    let checks = values
+        .iter()
+        .filter_map(|c| {
+            let name = c["name"].as_str().filter(|n| !n.is_empty()).or_else(|| c["key"].as_str()).unwrap_or("").to_string();
+            let state = match c["state"].as_str().unwrap_or("") {
+                "SUCCESSFUL" => "passing",
+                "FAILED" | "STOPPED" => "failing",
+                _ => "running",
+            };
+            let url = c["url"].as_str().filter(|u| u.starts_with("https://") || u.starts_with("http://")).map(String::from);
+            (!name.is_empty()).then(|| CiCheck { name, state: state.into(), url })
+        })
+        .collect();
+    super::build_ci(checks, &crate::app::now_iso())
+}
+
+async fn fetch_ci(pr_base: &str) -> Option<Ci> {
+    match get_paged(format!("{pr_base}/statuses?pagelen=100")).await {
+        Ok(v) => Some(map_ci(&v)),
+        Err(e) => {
+            eprintln!("vpr: Bitbucket build statuses unavailable: {e:#}");
+            None
+        }
+    }
+}
+
+/// A branch name that can sit inside a Bitbucket `q=` string literal without escaping tricks.
+fn q_safe(branch: &str) -> bool {
+    !branch.is_empty() && !branch.chars().any(|c| c == '"' || c == '\\' || c.is_control())
+}
+
+fn stack_prs(values: &[Value]) -> Vec<StackPr> {
+    values
+        .iter()
+        .filter_map(|p| Some(StackPr { number: p["id"].as_u64()?, title: s(p, &["title"]), url: s(p, &["links", "html", "href"]), state: s(p, &["state"]).to_ascii_uppercase() }))
+        .collect()
+}
+
+/// Build statuses and stack neighbours: extra requests, so only with credentials (a no-op without).
+pub async fn extras(r: &PrRef, pr: &Pr) -> super::Extras {
+    if !has_credentials() {
+        return super::Extras::default();
+    }
+    let (ws, repo, id) = parts(r);
+    let repo_base = format!("{API}/2.0/repositories/{ws}/{repo}");
+    let ci = fetch_ci(&format!("{repo_base}/pullrequests/{id}")).await;
+    let fields = "&fields=values.id,values.title,values.state,values.links.html.href";
+    let main = get_json(format!("{repo_base}?fields=mainbranch.name")).await.ok().map(|v| s(&v, &["mainbranch", "name"])).filter(|m| !m.is_empty());
+    let Some(main) = main else { return super::Extras { ci, ..Default::default() } };
+    let parent = if pr.base != main && q_safe(&pr.base) {
+        let q = pct(&format!("source.branch.name=\"{}\" AND state=\"OPEN\"", pr.base));
+        get_json(format!("{repo_base}/pullrequests?q={q}&pagelen=3{fields}")).await.ok().and_then(|v| stack_prs(v["values"].as_array().map(|a| a.as_slice()).unwrap_or(&[])).into_iter().next())
+    } else {
+        None
+    };
+    let children = if q_safe(&pr.head) {
+        let q = pct(&format!("destination.branch.name=\"{}\" AND state=\"OPEN\"", pr.head));
+        get_json(format!("{repo_base}/pullrequests?q={q}&pagelen=20{fields}")).await.ok().map(|v| stack_prs(v["values"].as_array().map(|a| a.as_slice()).unwrap_or(&[]))).unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    super::Extras { ci, stack: Some(Stack { parent, children }), linked_issues: Vec::new() }
 }
 
 pub fn map_inbox_item(p: &Value) -> InboxPr {
@@ -1336,5 +1404,34 @@ mod tests {
         assert_eq!(t.len(), 2);
         assert_eq!((t[0].path.as_str(), t[0].line, t[0].comments.len()), ("x.rs", Some(4), 3));
         assert_eq!((t[1].path.as_str(), t[1].line), ("y.rs", Some(9)));
+    }
+
+    #[test]
+    fn maps_build_statuses_and_stack_queries() {
+        use serde_json::json;
+        let ci = map_ci(&[
+            json!({"name": "Pipeline #12", "key": "k1", "state": "SUCCESSFUL", "url": "https://bitbucket.org/ws/r/pipelines/12"}),
+            json!({"name": "", "key": "sonar", "state": "FAILED", "url": "ftp://x"}),
+            json!({"name": "deploy", "state": "INPROGRESS"}),
+            json!({"name": "stopped one", "state": "STOPPED"}),
+        ]);
+        assert_eq!(ci.state, "failing");
+        assert_eq!((ci.counts.passing, ci.counts.failing, ci.counts.running, ci.counts.total), (1, 2, 1, 4));
+        assert_eq!(ci.checks.iter().find(|c| c.name == "sonar").unwrap().url, None);
+        assert_eq!(map_ci(&[]).state, "none");
+        assert!(q_safe("feature/x-1") && !q_safe("a\"b") && !q_safe("a\\b") && !q_safe(""));
+        let prs = stack_prs(&[json!({"id": 5, "title": "T", "state": "open", "links": {"html": {"href": "https://bitbucket.org/ws/r/pull-requests/5"}}}), json!({"title": "no id"})]);
+        assert_eq!(prs.len(), 1);
+        assert_eq!((prs[0].number, prs[0].state.as_str()), (5, "OPEN"));
+    }
+
+    #[tokio::test]
+    async fn without_credentials_extras_cost_no_request() {
+        if has_credentials() {
+            return; // the environment has real credentials: this test is about the unauthenticated path
+        }
+        let r = PrRef::Bitbucket { workspace: "ws".into(), repo: "r".into(), id: 1 };
+        let e = extras(&r, &Pr::default()).await;
+        assert!(e.ci.is_none() && e.stack.is_none() && e.linked_issues.is_empty());
     }
 }

@@ -1,8 +1,9 @@
 /* Private notes, finding notes, explain / ask. */
 import { errText, postAsk } from './api.js';
-import { $, md, toast } from './dom.js';
+import { $, announce, md, toast } from './dom.js';
+import { captureFocus, restoreFocus } from './focus.js';
 import { cardRef, cardText, sugBlock } from './review.js';
-import { S, bump, disp, isBb, model, nextNoteSeq, notesNow, ui } from './state.js';
+import { S, bump, disp, isBb, mkNote, model, notesNow, ui } from './state.js';
 import { esc, lineRef, notesToMarkdown } from './util.js';
 
 /* private notes (client side only, never posted) */
@@ -11,14 +12,14 @@ export function saveNote() {
   const text = (e.draft || '').trim();
   const l = notesNow();
   if (e.id) { const n = l.find((x) => x.id === e.id); if (n) { if (text) n.text = text; else l.splice(l.indexOf(n), 1); } }
-  else if (text) l.push({ id: nextNoteSeq(), path: e.path, line: e.line, side: e.side, commit: e.commit || null, quote: e.quote || '', text });
+  else if (text) l.push(mkNote({ path: e.path, line: e.line, side: e.side, commit: e.commit || null, quote: e.quote || '', text }));
   ui.noteEdit = null; bump();
 }
 export function addFindingNote(c) {
   const l = notesNow();
   if (l.some((n) => n.src === c.key)) { toast('Already in your notes'); return; }
-  l.push({ id: nextNoteSeq(), path: c.path, line: c.line || null, end_line: c.end_line || null, side: c.side === 'LEFT' ? 'o' : 'n', commit: null, quote: '', text: noteDraft(c), src: c.key });
-  toast('Added to notes'); bump();
+  l.push(mkNote({ path: c.path, line: c.line || null, end_line: c.end_line || null, side: c.side === 'LEFT' ? 'o' : 'n', text: noteDraft(c), src: c.key }));
+  toast('Added to notes: this card now shows "in notes"'); bump();
 }
 // 'owner/repo' of the PR's own repository (GitHub or Bitbucket) from its URL, or null
 export function ghRepo() {
@@ -41,7 +42,7 @@ export async function explainHunk(path, hi) {
   ui.explain.set(key, ex); bump();
   try {
     const r = await postAsk('Explain this change: what does it do, and why might it matter for review?', { kind: 'hunk', path, hunk: hi }, []);
-    Object.assign(ex, { loading: false, answer: r.answer, refs: r.refs || [] });
+    Object.assign(ex, { loading: false, answer: r.answer, refs: r.refs || [] }); announce('Explanation ready for ' + disp(path));
   } catch (er) { Object.assign(ex, { loading: false, error: errText(er && er.message, '') }); }
   if (S.generation === gen) bump();
 }
@@ -54,10 +55,17 @@ export function askScope() {
 }
 export function openAsk() {
   if (!S || !S.pr) return;
-  ui.pop = null; ui.ask.open = true; renderAsk();
+  ui.pop = null;
+  if (!ui.ask.open) ui.ask.opener = captureFocus(); // Esc returns focus to the control that was focused when Ask opened
+  ui.ask.open = true; renderAsk();
   const i = $('askinput'); if (i) setTimeout(() => i.focus(), 0);
 }
-export function closeAsk() { ui.ask.open = false; renderAsk(); }
+export function closeAsk() {
+  ui.ask.open = false; renderAsk();
+  const a = document.activeElement; if (a && a.closest && a.closest('#ask')) a.blur();
+  const o = ui.ask.opener; ui.ask.opener = null;
+  setTimeout(() => restoreFocus(o), 0);
+}
 export async function submitAsk(q) {
   q = (q || '').trim(); if (!q) return;
   const { scope, label } = askScope();
@@ -67,7 +75,7 @@ export async function submitAsk(q) {
   const gen = S.generation;
   try {
     const r = await postAsk(q, scope, done);
-    Object.assign(it, { loading: false, a: r.answer || '', refs: r.refs || [] });
+    Object.assign(it, { loading: false, a: r.answer || '', refs: r.refs || [] }); announce('Answer ready: ' + String(r.answer || '').slice(0, 160));
   } catch (er) { Object.assign(it, { loading: false, error: errText(er && er.message, '') }); }
   if (S.generation === gen) renderAsk();
 }
@@ -103,7 +111,7 @@ export function saveFEdit() {
   if (c && text) {
     const l = notesNow(), ex = l.find((n) => n.src === c.key);
     if (ex) { ex.text = text; toast('Note updated'); }
-    else { l.push({ id: nextNoteSeq(), path: c.path, line: c.line || null, end_line: c.end_line || null, side: c.side === 'LEFT' ? 'o' : 'n', commit: null, quote: '', text, src: c.key }); toast('Saved as note'); }
+    else { l.push(mkNote({ path: c.path, line: c.line || null, end_line: c.end_line || null, side: c.side === 'LEFT' ? 'o' : 'n', text, src: c.key })); toast('Saved as note'); }
   }
   bump();
 }

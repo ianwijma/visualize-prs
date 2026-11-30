@@ -7,7 +7,7 @@ import { commitStat, fileMark, riskTag, sevBadge, statHtml } from './panels.js';
 import { findingHtml } from './review.js';
 import { S, allCommits, linkCtx, bump, commitFiles, disp, fRisk, model, notesNow, openFindings, sinceSet, sumOpen, ui, uiv, unresolved } from './state.js';
 import { setHoverHunk } from './ui.js';
-import { RB, ago, blockLines, dt, esc, escLine, hashStr, ic, slugify, ixMap, lineText, num, stripMd, stripTicks, plural } from './util.js';
+import { RB, ago, blockLines, chipHtml, dt, esc, escLine, hashStr, ic, slugify, ixMap, lineText, num, pathWbr, stripTicks, plural } from './util.js';
 
 export const NOISE_LBL = { whitespace: 'whitespace-only change', moved: 'moved code', rename: 'rename' };
 // "rename · Foo \u2192 Bar \u00d71" -> "rename Foo\u2192Bar"; moved hunks already say "moved to/from ..."
@@ -17,11 +17,23 @@ export function noiseDesc(n) {
   if (!d) return k;
   return n.kind === 'rename' ? 'rename ' + d : /^moved/i.test(d) ? d : k + ' \u00b7 ' + d;
 }
-export function threadHtml(t) {
-  const key = 'T' + t._i, open = ui.openThreads.has(key);
+// a comment thread is an indicator first (gutter icon / file-header chip); this is the peek, shown only when asked for
+export function threadHtml(t, closeAttrs) {
   const cs = t.comments || [], c0 = cs[0] || {};
-  const snip = stripMd(c0.body);
-  return `<div class="callout thread ${t.resolved ? 'resolved' : ''} ${t.outdated ? 'outdated' : ''}"><button class="thead" data-act="toggleThread" data-key="${key}">${ic(open ? 'chevron-down' : 'chevron-right')}${ic('message')}<b>${esc(c0.author || 'thread')}</b><span class="tsnip">${esc(snip.slice(0, 110))}</span>${cs.length > 1 ? `<span class="chip">${cs.length}</span>` : ''}${t.resolved ? '<span class="chip ok">resolved</span>' : '<span class="chip accent">open</span>'}${t.outdated ? '<span class="chip">outdated</span>' : ''}</button>${open ? `<div class="tbody">${cs.map((c) => `<div class="tc"><div class="th"><b>${esc(c.author)}</b><span>${ago(c.created_at)}</span></div><div class="md">${md(c.body, linkCtx(t.path))}</div></div>`).join('')}</div>` : ''}</div>`;
+  return `<div class="callout thread peek ${t.resolved ? 'resolved' : ''} ${t.outdated ? 'outdated' : ''}"><div class="thead">${ic('message')}<b>${esc(c0.author || 'thread')}</b>${cs.length > 1 ? chipHtml(`${cs.length} comments`) : ''}${t.resolved ? chipHtml('resolved', { variant: 'status', tone: 'ok' }) : chipHtml('open', { variant: 'accent' })}${t.outdated ? chipHtml('outdated') : ''}<span class="grow"></span>${closeAttrs ? `<button class="btn sm ghost icon" data-act="peekThread" ${closeAttrs} aria-label="Close thread" title="Close">${ic('x')}</button>` : ''}</div><div class="tbody">${cs.map((c) => `<div class="tc"><div class="th"><b>${esc(c.author)}</b><span>${ago(c.created_at)}</span></div><div class="md">${md(c.body, linkCtx(t.path))}</div></div>`).join('')}</div></div>`;
+}
+const tgBtn = (path, ts, keys, open) => {
+  const un = ts.filter((t) => !t.resolved).length;
+  const lbl = `${plural(ts.length, 'comment thread')} on this line${un ? `, ${un} unresolved` : ', all resolved'}`;
+  return `<button class="tg${un ? ' un' : ''}" data-act="peekThread" data-path="${esc(path)}" data-lk="${esc(keys.join(','))}" aria-expanded="${open}" aria-label="${esc(lbl)}" title="${esc(lbl)} (click to peek)">${ic('message')}<span>${ts.length}</span></button>`;
+};
+// the file-header peek: every thread on this file (line threads, file-level, outdated, not anchored to a visible line)
+export function fileThreadsHtml(path, thr, present) {
+  return `<div class="fthr" role="region" aria-label="Comment threads on this file">${thr.map((t) => {
+    const lk = t.line != null ? (t.side === 'LEFT' ? 'L' : 'R') + t.line : null;
+    const go = lk && !t.outdated && present.has(lk) ? `<button class="btn sm" data-act="threadLine" data-path="${esc(path)}" data-lk="${esc(lk)}">Go to line ${t.line}</button>` : `<span class="chint">${t.line == null ? 'file-level comment' : t.outdated ? `line ${t.line} (outdated)` : `line ${t.line}, not in this diff`}</span>`;
+    return `<div class="fthr-i">${go}${threadHtml(t)}</div>`;
+  }).join('')}</div>`;
 }
 export function noteBox(n) {
   return `<tr class="note"><td colspan="4"><div class="callout note"><div class="ch">${ic('note')}<span class="ctag">Note &middot; private</span><span class="grow"></span><button class="btn sm ghost" data-act="editNote" data-id="${n.id}">Edit</button><button class="btn sm ghost icon" data-act="delNote" data-id="${n.id}" title="Delete" aria-label="Delete note">${ic('x')}</button></div><div class="md">${md(n.text)}</div></div></td></tr>`;
@@ -44,13 +56,14 @@ export function diffRows(f, fnd, limit, isCommit, sha) {
   const rangeSev = (l) => { for (const k of rowKeys(l)) if (rangeBy.has(k)) return rangeBy.get(k); return null; };
   const thr = isCommit ? [] : (model().threads.get(f.path) || []);
   const thrBy = new Map();
-  const outdated = [];
   thr.forEach((t) => {
-    if (t.outdated || t.line == null) { if (t.outdated) outdated.push(t); return; }
+    if (t.outdated || t.line == null) return;
     const k = (t.side === 'LEFT' ? 'L' : 'R') + t.line;
     if (!thrBy.has(k)) thrBy.set(k, []); thrBy.get(k).push(t);
   });
   const thrAt = (l) => [...(l.kind !== 'add' && l.old ? thrBy.get('L' + l.old) || [] : []), ...(l.kind !== 'del' && l.new ? thrBy.get('R' + l.new) || [] : [])];
+  // a note saved from a finding is shown by that finding's card ("in notes"), not as a second copy of its text
+  const shownByCard = (n) => !!(n.src && S._cardMap.has(n.src) && !ui.dismissed.has(n.src));
   const notes = notesNow().filter((n) => n.path === f.path && (n.commit || null) === (sha || null) && n.line);
   const noteBy = new Map();
   notes.forEach((n) => { const k = n.side + ':' + n.line; if (!noteBy.has(k)) noteBy.set(k, []); noteBy.get(k).push(n); });
@@ -109,25 +122,24 @@ export function diffRows(f, fnd, limit, isCommit, sha) {
       const k = lk(l), nb = noteBy.get(k);
       const dot = (m) => (m ? ' hasnote' : '');
       const rsv = rangeSev(l);
-      rows.push(`<tr class="${esc(l.kind)}${rsv ? ' frng fr-' + esc(rsv) : ''}" data-hi="${hi}" ${l.new ? `data-new="${esc(l.new)}"` : ''} ${l.old ? `data-old="${esc(l.old)}"` : ''}><td class="ln${l.kind === 'add' ? '' : dot(nb)}" title="Add a private note (or press c)">${esc(l.old ?? '')}</td><td class="ln${l.kind === 'del' ? '' : dot(nb)}" title="Add a private note (or press c)">${esc(l.new ?? '')}</td><td class="sg">${sg}</td><td class="tx">${ix.has(l) ? ix.get(l) : escLine(lineText(l))}</td></tr>`);
+      const ts = thrAt(l).filter((t) => !placedT.has(t._i));
+      ts.forEach((t) => placedT.add(t._i));
+      const tkeys = rowKeys(l), peekOpen = tkeys.some((q) => ui.peek.has(f.path + '|' + q));
+      const tg = ts.length ? tgBtn(f.path, ts, tkeys, peekOpen) : '';
+      rows.push(`<tr class="${esc(l.kind)}${rsv ? ' frng fr-' + esc(rsv) : ''}${ts.length ? ' hasthr' : ''}" data-hi="${hi}" ${l.new ? `data-new="${esc(l.new)}"` : ''} ${l.old ? `data-old="${esc(l.old)}"` : ''}><td class="ln${l.kind === 'add' ? '' : dot(nb)}" title="Add a private note (or press c)">${l.kind === 'del' ? tg : ''}${esc(l.old ?? '')}</td><td class="ln${l.kind === 'del' ? '' : dot(nb)}" title="Add a private note (or press c)">${l.kind !== 'del' ? tg : ''}${esc(l.new ?? '')}</td><td class="sg">${sg}</td><td class="tx">${ix.has(l) ? ix.get(l) : escLine(lineText(l))}</td></tr>`);
       rowKeys(l).forEach((k) => {
         const cs = (anchBy.get(k) || []).filter((c) => !placed.has(c.key));
         if (!cs.length) return;
         cs.forEach((c) => placed.add(c.key));
         rows.push(`<tr class="fnd"><td colspan="4">${cs.map((c) => findingHtml(c, 'diff')).join('')}</td></tr>`);
       });
-      {
-        const ts = thrAt(l).filter((t) => !placedT.has(t._i));
-        ts.forEach((t) => placedT.add(t._i));
-        if (ts.length) rows.push(`<tr class="thr"><td colspan="4">${ts.map(threadHtml).join('')}</td></tr>`);
-      }
-      if (nb) nb.forEach((n) => { if (!(ed && ed.id === n.id)) rows.push(noteBox(n)); });
+      if (ts.length && peekOpen) rows.push(`<tr class="thr"><td colspan="4">${ts.map((t) => threadHtml(t, `data-path="${esc(f.path)}" data-lk="${esc(tkeys.join(','))}"`)).join('')}</td></tr>`);
+      if (nb) nb.forEach((n) => { if (!(ed && ed.id === n.id) && !shownByCard(n)) rows.push(noteBox(n)); });
       if (ed && ed.line && ed.side + ':' + ed.line === k) rows.push(`<tr class="noteed"><td colspan="4"><div class="callout note editing"><div class="ch">${ic('note')}<span class="ctag">${ed.id ? 'Edit note' : 'Note'} &middot; private</span><span class="chint">Enter saves, Shift+Enter newline, Esc cancels</span></div><textarea class="note-ta" rows="2" aria-label="Private note for ${esc(f.path)}:${esc(ed.line)}" placeholder="Your note for ${esc(f.path)}:${esc(ed.line)}">${esc(ed.draft || '')}</textarea></div></td></tr>`);
     }
   });
   const orphan = (fnd || []).filter((c) => !placed.has(c.key));
-  const orphanT = thr.filter((t) => !placedT.has(t._i) && !t.outdated);
-  return { html: rows.join(''), truncated, orphan, orphanT, outdated };
+  return { html: rows.join(''), truncated, orphan, present, thr };
 }
 export const headCache = new Map(); // pr@head + path -> {loading, data, error}; memory only
 export function headFile(f) {
@@ -190,6 +202,7 @@ const isMd0 = (p) => /\.(md|mdx|markdown)$/i.test(p || '');
 export function renderDiff() {
   const el = $('diffview');
   if (!ui.diff || !S.pr) { el.hidden = true; el._k = ''; return; }
+  const wasHidden = el.hidden;
   el.hidden = false;
   const key = S._sig + '|' + uiv;
   if (el._k === key) return;
@@ -200,7 +213,7 @@ export function renderDiff() {
   const c = isCommit ? allCommits().find((x) => x.sha === d.commit) : null;
   const cc = isCommit ? ensureCommit(d.commit) : null;
   if (isCommit && cc.data && (cc.data.files || []).length && !(cc.data.files || []).some((x) => x.path === d.path)) d.path = cc.data.files[0].path; // list was not loaded when the commit was selected
-  if (d.path !== el._seenPath) { el._seenPath = d.path; setHoverHunk(null); }
+  if (d.path !== el._seenPath) { el._seenPath = d.path; setHoverHunk(null); ui.curHunk = null; }
   const dm0 = el.querySelector('.dv-main'), dn0 = el.querySelector('.dv-nav');
   const st = { main: dm0 ? dm0.scrollTop : 0, nav: dn0 ? dn0.scrollTop : 0, path: el._path };
   let f = null;
@@ -242,13 +255,13 @@ export function renderDiff() {
     else if (!(f.hunks || []).length) main = '<div class="dv-notice">No textual changes (rename, mode change or empty file).</div>';
     else {
       main = (dv.orphan.length ? `<div class="orphanf"><h3>File-level findings</h3>${dv.orphan.map((x) => findingHtml(x, 'diff')).join('')}</div>` : '') +
-        (dv.orphanT.length ? `<div class="orphant"><h3>Review threads not anchored to a visible line</h3>${dv.orphanT.map(threadHtml).join('')}</div>` : '') +
-        (dv.outdated.length ? `<details class="fold outdt" data-fold="out:${esc(f.path)}" ${ui.folds.has('out:' + f.path) ? 'open' : ''}><summary>${dv.outdated.length} outdated thread${dv.outdated.length > 1 ? 's' : ''}</summary><div class="in">${dv.outdated.map(threadHtml).join('')}</div></details>` : '') +
         `<table class="diff"><tbody>${dv.html}</tbody></table>` +
         (dv.truncated ? `<div style="margin-top:12px"><button class="btn" data-act="showAllDiff">Show remaining ${plural(dv.truncated, 'line')}</button></div>` : '') +
         (f.truncated ? `<div class="partial" style="margin-top:10px">${f.note ? 'No diff for this file: ' + esc(f.note) + '.' : 'This diff was truncated by the server.'}</div>` : '');
     }
-    body = (sumBox ? '' : fl.chips.length ? `<div class="dv-flags">${fl.chips.join('')}</div>` : '') + sumBox + fl.more + commitBox + main;
+    const thrAll = isCommit ? [] : (m.threads.get(f.path) || []);
+    const fthr = thrAll.length && ui.fileThr.has(f.path) ? fileThreadsHtml(f.path, thrAll, dv && dv.present ? dv.present : new Set()) : '';
+    body = (sumBox ? '' : fl.chips.length ? `<div class="dv-flags">${fl.chips.join('')}</div>` : '') + fthr + sumBox + fl.more + commitBox + main;
   }
   const nav = (() => {
     if (isCommit) return `<div class="grp">Files in ${esc(c ? c.short_sha : '')}</div>` + paths.map((p) => navRow(m, p, p === d.path, d.commit)).join('');
@@ -261,14 +274,15 @@ export function renderDiff() {
   el.innerHTML = `<div class="dv-head">
     <button class="btn mapbtn${tinyPr ? ' sm' : ''}" data-act="closeDiff" title="Back to the map (Esc)">${ic('arrow-left')} ${tinyPr ? 'Map' : 'Back to map'} <span class="kbd">Esc</span></button>
     <div class="ttl"><div class="crumb"><a ${RB} data-act="closeDiff">PR #${esc(S.pr.number)}</a>${isCommit ? ` / commit <code>${esc(c ? c.short_sha : d.commit.slice(0, 7))}</code>${c ? ' — ' + esc((c.message || '').split('\n')[0]) : ''}` : g ? ` / ${g.n}. ${esc(g.title)}` : ''}${paths.length ? ` &middot; file ${idx + 1} of ${paths.length}` : ''}</div>
-      <div class="fp">${fp && fp.old_path ? `<span style="color:var(--text-faint)">${esc(fp.old_path)} ${ic('arrow-right')} </span>` : ''}${esc(d.path || '')}</div></div>
+      <div class="fp">${fp && fp.old_path ? `<span style="color:var(--text-faint)">${pathWbr(fp.old_path)} ${ic('arrow-right')} </span>` : ''}${pathWbr(d.path || '')}</div></div>
     ${fp ? `<span class="chip ${fp.status === 'added' ? 'ok' : fp.status === 'deleted' ? 'danger' : fp.status === 'renamed' ? 'accent' : ''}">${esc(fp.status)}</span>${statHtml(fp)}` : ''}
-    ${isMdFile ? `<button class="btn ${d.rendered ? 'on' : ''}" data-act="toggleRendered">Rendered</button>` : ''}
+    ${isMdFile ? `<button class="btn ${d.rendered ? 'on' : ''}" data-act="toggleRendered" aria-pressed="${!!d.rendered}">Rendered</button>` : ''}
+    ${(() => { const th = isCommit ? [] : (m.threads.get(d.path) || []); const un = th.filter((t) => !t.resolved).length; return th.length ? `<button class="btn sm ${ui.fileThr.has(d.path) ? 'on' : ''}" data-act="fileThreads" data-path="${esc(d.path)}" aria-pressed="${ui.fileThr.has(d.path)}" aria-label="${esc(plural(th.length, 'comment thread') + (un ? ', ' + un + ' unresolved' : ', all resolved') + ' on this file')}" title="Comment threads on this file: ${th.length}${un ? ', ' + un + ' unresolved' : ''}. Click to peek.">${ic('message')} ${th.length}<span class="lbl"> thread${th.length === 1 ? '' : 's'}</span></button>` : ''; })()}
     ${isCommit ? `<button class="btn sm" data-act="stepCommit" data-d="-1" ${ci <= 0 ? 'disabled' : ''}>${ic('arrow-left')} Commit <span class="kbd">[</span></button><button class="btn sm" data-act="stepCommit" data-d="1" ${ci >= cl.length - 1 ? 'disabled' : ''}>Commit ${ic('arrow-right')} <span class="kbd">]</span></button><button class="btn" data-act="allChanges">All changes</button>`
       : inCommit ? `<button class="btn" data-act="viewCommitDiff" data-path="${esc(d.path)}">This commit's change</button>` : ''}
     ${fp && !isCommit ? `<button class="btn sm ${ui.reviewed.has(d.path) ? 'on' : ''}" data-act="toggleReviewed" data-path="${esc(d.path)}" aria-pressed="${ui.reviewed.has(d.path)}" title="Mark this file as reviewed (v). Opening a file does not count as reviewed.">${ui.reviewed.has(d.path) ? ic('check') + ' Reviewed' : 'Mark reviewed'} <span class="kbd">v</span></button>` : ''}
     <button class="btn sm" data-act="stepFile" data-d="-1" ${idx <= 0 ? 'disabled' : ''}>${ic('arrow-left')} Prev</button><button class="btn sm" data-act="stepFile" data-d="1" ${idx < 0 || idx >= paths.length - 1 ? 'disabled' : ''}>Next ${ic('arrow-right')}</button>
-  </div><div class="dv-body"><nav class="dv-nav">${nav}</nav><div class="dv-main">${body}</div></div>`;
+  </div><div class="dv-body"><nav class="dv-nav" aria-label="Files in this diff">${nav}</nav><div class="dv-main" tabindex="0" role="region" aria-label="Diff of ${esc(d.path || '')}">${body}</div></div>`;
   const dm = el.querySelector('.dv-main'), dn = el.querySelector('.dv-nav');
   const same = st.path === d.path + '|' + (d.commit || '');
   el._path = d.path + '|' + (d.commit || '');
@@ -280,6 +294,7 @@ export function renderDiff() {
     if (!hfNow || !hfNow.loading) { const a = d.anchor; d.anchor = null; scrollAnchor(a); }
   }
   focusFEdit();
+  if (wasHidden && dm && !ui.noteEdit && !ui.fEdit && !ui.pop && !ui.drawer && !ui.ask.open) dm.focus({ preventScroll: true }); // a newly opened diff scrolls with Up / Down / Space / PageUp / PageDown / Home / End
   if (ui.noteEdit) { const ta = el.querySelector('.note-ta'); if (ta) { ta.focus(); const n = ta.value.length; ta.setSelectionRange(n, n); } }
 }
 // chips above the diff, only when the file has something to flag
@@ -289,7 +304,7 @@ export function dvFlags(m, f, isCommit) {
   const pt = m.patOf.get(f.path);
   if (pt && pt.files.length > 1) {
     const out1 = (pt.outliers || []);
-    out.push(`<button class="chip accent cbtn ${ui.patOpen ? 'on' : ''}" data-act="patToggle" title="${esc(pt.label || '')}">Same change in ${pt.files.length} files${pt.substitution ? ' \u00b7 ' + esc(pt.substitution) : ''}${out1.length ? ` (${out1.length} differ${out1.length > 1 ? '' : 's'})` : ''}${out1.includes(f.path) ? ' \u2014 this one differs' : ''}</button>`);
+    out.push(`<button class="chip accent cbtn ${ui.patOpen ? 'on' : ''}" data-act="patToggle" aria-pressed="${!!ui.patOpen}" title="${esc(pt.label || '')}">${ui.patDone.has(pt.exemplar || pt.files[0]) ? ic('check') + ' ' : ''}Same change in ${pt.files.length} files${pt.substitution ? ' \u00b7 ' + esc(pt.substitution) : ''}${out1.length ? ` (${out1.length} differ${out1.length > 1 ? '' : 's'})` : ''}${out1.includes(f.path) ? ' \u2014 this one differs' : ''}</button>`);
   }
   if (f.untested && !m.untestedMany) out.push('<span class="chip warn" title="No test in this PR touches this file">untested</span>');
   const nh = (f.hunks || []).filter((h) => h.noise).length;

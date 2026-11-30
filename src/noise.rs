@@ -765,9 +765,35 @@ fn mentioned_in(test_text: &str, test_lower: &str, f: &FileDiff, st: &str) -> bo
         .any(|c| has_word(test_text, &c[1]))
 }
 
-/// `kind: code` files with real new logic and neither a `tests` relationship, a test file in the PR
-/// named after them, nor tests in the file itself. Conservative: noise-dominated files, members of a
-/// mechanical pattern (the exemplar excepted) and small edits are never flagged.
+const SOURCE_DIRS: &[&str] = &["src", "lib", "app", "pkg", "source", "sources", "internal", "cmd"];
+const TEST_DIRS: &[&str] = &["tests", "test", "__tests__", "spec", "specs", "e2e", "integration", "testdata", "fixtures", "snapshots", "__snapshots__"];
+const CONTAINER_DIRS: &[&str] = &["crates", "packages", "apps", "services", "libs", "modules", "plugins", "projects", "components"];
+
+/// The crate / package / module tree a path belongs to, from the path alone: `crates/foo/src/a.rs` and `crates/foo/tests/b.rs`
+/// are both `crates/foo`; `src/a.rs` and `tests/b.rs` are both the repository root (`""`).
+pub fn package_root(path: &str) -> String {
+    let segs: Vec<&str> = path.split('/').collect();
+    let dirs = &segs[..segs.len().saturating_sub(1)];
+    if dirs.len() >= 2 && CONTAINER_DIRS.contains(&dirs[0]) {
+        return format!("{}/{}", dirs[0], dirs[1]);
+    }
+    if let Some(i) = dirs.iter().position(|d| SOURCE_DIRS.contains(d) || TEST_DIRS.contains(d)) {
+        return dirs[..i].join("/");
+    }
+    dirs.first().map(|d| d.to_string()).unwrap_or_default()
+}
+
+/// Do tests in tree `t` count for code in tree `c`? The same tree, a test tree that contains the code tree (a top-level `tests/`
+/// covers everything: prefer a miss over a false alarm), or a nested test tree below a non-root code tree.
+fn trees_related(c: &str, t: &str) -> bool {
+    t.is_empty() || c == t || c.starts_with(&format!("{t}/")) || (!c.is_empty() && t.starts_with(&format!("{c}/")))
+}
+
+/// `kind: code` files with real new logic and none of: a `tests` relationship, a changed test file in the same
+/// crate/package/module tree (so "40 integration tests in the same crate exercise it" never flags), a test file
+/// named after them, a test that mentions them, tests in the file itself. Conservative on purpose (a missed case is better
+/// than a false alarm): noise-dominated files, members of a mechanical pattern (the exemplar excepted) and small edits are never
+/// flagged. The marker means "no test change in this PR references this file".
 pub fn mark_untested(files: &mut [FileDiff], rels: &[Relationship], patterns: &[Pattern]) {
     let tested: HashSet<&str> =
         rels.iter().filter(|r| r.kind == "tests").flat_map(|r| [r.from.as_str(), r.to.as_str()]).collect();
@@ -791,6 +817,9 @@ pub fn mark_untested(files: &mut [FileDiff], rels: &[Relationship], patterns: &[
         .collect::<Vec<_>>()
         .join("\n");
     let test_lower = test_text.to_ascii_lowercase();
+    // trees in which this PR changes tests (snapshots and fixtures under a test directory count)
+    let test_roots: Vec<String> =
+        files.iter().filter(|f| is_test(f) && f.status != FileStatus::Deleted && f.additions + f.deletions > 0).map(|f| package_root(&f.path)).collect();
     let flags: Vec<bool> = files
         .iter()
         .map(|f| {
@@ -811,6 +840,10 @@ pub fn mark_untested(files: &mut [FileDiff], rels: &[Relationship], patterns: &[
                 .flat_map(|h| &h.lines)
                 .any(|l| l.kind == LineKind::Add && test_marker_re().is_match(&l.text));
             if has_own_tests {
+                return false;
+            }
+            let root = package_root(&f.path);
+            if test_roots.iter().any(|t| trees_related(&root, t)) {
                 return false;
             }
             let st = stem(&f.path);
@@ -984,20 +1017,20 @@ mod tests {
     #[test]
     fn untested_marker() {
         let body: String = format!("@@ -1 +1,8 @@\n a\n{}", (0..7).map(|i| format!("+let v{i} = compute({i});\n")).collect::<String>());
-        let mut files = many(&["src/auth.rs", "src/db.rs", "tests/auth_test.rs", "src/util/mod.rs", "src/readme.md", "src/api.rs"], &body);
+        let mut files = many(&["crates/a/src/auth.rs", "crates/b/src/db.rs", "crates/a/tests/auth_test.rs", "crates/b/src/util/mod.rs", "crates/b/src/readme.md", "crates/c/src/api.rs"], &body);
         analysed(&mut files, &["code", "code", "test", "code", "docs", "code"]);
-        let rels = vec![Relationship { from: "tests/auth_test.rs".into(), to: "src/api.rs".into(), kind: "tests".into(), reason: String::new() }];
+        let rels = vec![Relationship { from: "crates/a/tests/auth_test.rs".into(), to: "crates/c/src/api.rs".into(), kind: "tests".into(), reason: String::new() }];
         mark_untested(&mut files, &rels, &[]);
         let flags: Vec<(&str, bool)> = files.iter().map(|f| (f.path.as_str(), f.untested)).collect();
         assert_eq!(
             flags,
             vec![
-                ("src/auth.rs", false), // test file named after it
-                ("src/db.rs", true),
-                ("tests/auth_test.rs", false),
-                ("src/util/mod.rs", true), // stem is the directory: util
-                ("src/readme.md", false),
-                ("src/api.rs", false) // tests relationship
+                ("crates/a/src/auth.rs", false), // test file named after it
+                ("crates/b/src/db.rs", true),
+                ("crates/a/tests/auth_test.rs", false),
+                ("crates/b/src/util/mod.rs", true), // stem is the directory: util
+                ("crates/b/src/readme.md", false),
+                ("crates/c/src/api.rs", false) // tests relationship
             ]
         );
     }
@@ -1005,9 +1038,9 @@ mod tests {
     #[test]
     fn untested_skipped_when_tests_mention_it() {
         let logic = |extra: &str| format!("@@ -1 +1,9 @@\n a\n+{extra}\n{}", (0..7).map(|i| format!("+let v{i} = compute({i});\n")).collect::<String>());
-        let mut files = many(&["src/db.rs"], &logic("pub fn fetch_rows() {}"));
-        files.extend(many(&["src/cache.rs"], &logic("pub fn warm() {}")));
-        files.extend(many(&["tests/it.rs"], "@@ -0,0 +1,2 @@\n+use app::fetch_rows;\n+fn t() { fetch_rows(); }\n"));
+        let mut files = many(&["crates/a/src/db.rs"], &logic("pub fn fetch_rows() {}"));
+        files.extend(many(&["crates/b/src/cache.rs"], &logic("pub fn warm() {}")));
+        files.extend(many(&["crates/a/tests/it.rs"], "@@ -0,0 +1,2 @@\n+use app::fetch_rows;\n+fn t() { fetch_rows(); }\n"));
         analysed(&mut files, &["code", "code", "test"]);
         mark_untested(&mut files, &[], &[]);
         assert!(!files[0].untested, "a test calls the added function");
@@ -1017,6 +1050,45 @@ mod tests {
         analysed(&mut files, &["code", "test"]);
         mark_untested(&mut files, &[], &[]);
         assert!(!files[0].untested, "a test mentions the stem");
+    }
+
+    #[test]
+    fn tests_changed_in_the_same_tree_clear_the_marker() {
+        let logic = format!("@@ -1 +1,9 @@\n a\n{}", (0..8).map(|i| format!("+let v{i} = compute({i});\n")).collect::<String>());
+        let snap = "@@ -1 +1,2 @@\n a\n+rendered output\n";
+        // ~40 integration snapshot tests in the same crate exercise render.rs (their names say nothing about it)
+        let mut files = many(&["crates/cli/src/render.rs", "crates/other/src/x.rs", "src/root.rs"], &logic);
+        for i in 0..40 {
+            files.extend(many(&[&format!("crates/cli/tests/snapshots/case_{i}.snap")], snap));
+        }
+        files.extend(many(&["crates/cli/tests/cli.rs"], "@@ -0,0 +1,2 @@\n+fn t() {}\n+fn u() {}\n"));
+        let mut kinds = vec!["code"; 3];
+        kinds.extend(vec!["generated"; 40]);
+        kinds.push("test");
+        analysed(&mut files, &kinds);
+        mark_untested(&mut files, &[], &[]);
+        let flag = |p: &str| files.iter().find(|f| f.path == p).unwrap().untested;
+        assert!(!flag("crates/cli/src/render.rs"), "tests changed in the same crate");
+        assert!(flag("crates/other/src/x.rs"), "a different crate with no test change");
+        assert!(flag("src/root.rs"), "the repository root is not inside crates/cli");
+        // a changed test directory at the repository root covers everything (prefer a miss over a false alarm)
+        let mut files = many(&["crates/other/src/x.rs"], &logic);
+        files.extend(many(&["tests/e2e.rs"], "@@ -0,0 +1 @@\n+fn t() {}\n"));
+        analysed(&mut files, &["code", "test"]);
+        mark_untested(&mut files, &[], &[]);
+        assert!(!files[0].untested);
+        // a deleted test file is not a test change
+        let mut files = many(&["crates/a/src/x.rs", "crates/a/tests/old.rs"], &logic);
+        analysed(&mut files, &["code", "test"]);
+        files[1].status = FileStatus::Deleted;
+        mark_untested(&mut files, &[], &[]);
+        assert!(files[0].untested);
+        assert_eq!(package_root("crates/foo/src/a.rs"), "crates/foo");
+        assert_eq!(package_root("crates/foo/tests/b.rs"), "crates/foo");
+        assert_eq!(package_root("src/a.rs"), "");
+        assert_eq!(package_root("web/js/a.ts"), "web");
+        assert_eq!(package_root("README.md"), "");
+        assert!(!trees_related("", "crates/a") && trees_related("crates/a", "") && trees_related("crates/a", "crates/a/x") && !trees_related("crates/a", "crates/ab"));
     }
 
     #[test]

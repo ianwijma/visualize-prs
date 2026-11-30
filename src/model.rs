@@ -182,7 +182,8 @@ impl FileStatus {
     }
 }
 
-#[derive(Serialize, Clone, Debug, PartialEq, Eq, Default)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Default)]
+#[serde(deny_unknown_fields)]
 pub struct Analysis {
     pub category: String,
     pub summary: String,
@@ -190,6 +191,9 @@ pub struct Analysis {
     pub risk: String,
     pub risk_reason: String,
     pub key_changes: Vec<String>,
+    /// The summariser asked for the whole file (one extra round); never serialized.
+    #[serde(skip)]
+    pub needs_file: bool,
 }
 
 #[derive(Serialize, Clone, Debug)]
@@ -233,7 +237,7 @@ pub struct Relationship {
     pub reason: String,
 }
 
-#[derive(Serialize, Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq)]
 pub struct Graph {
     pub overview: String,
     pub groups: Vec<Group>,
@@ -343,6 +347,49 @@ pub struct AgentReview {
     /// Per-PR, per-agent run counter (1 for the first run, 0 while the agent never ran). Part of every finding id.
     pub run: u32,
     pub result: Option<ReviewResult>,
+    /// What the reviewer saw: passes, shortened and omitted material (null while idle/running; additive).
+    pub coverage: Option<Coverage>,
+    /// Set when the result was loaded from the temp-folder cache instead of being computed now (additive).
+    pub cache: Option<CacheStamp>,
+    /// Project conventions (AGENTS.md, CONTRIBUTING.md, ...) were given to this reviewer (additive).
+    pub repo_rules: bool,
+}
+
+/// One place where material was shortened, split or left out; never silent.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Truncation {
+    /// "summary" (per-file AI summary) | "review"
+    pub stage: String,
+    /// Reviewer id for `stage == "review"`.
+    pub agent: Option<String>,
+    pub path: String,
+    /// "diff_cut" | "diff_compacted" | "diff_chunked" | "context_windowed" | "context_missing" | "omitted"
+    pub kind: String,
+    pub reason: String,
+}
+
+/// What a reviewer run covered (`reviews[agent].coverage`).
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+pub struct Coverage {
+    /// Number of model calls the review was split into (1 = everything in one prompt).
+    pub passes: u32,
+    /// "group" when the review was split by group, else null.
+    pub split_by: Option<String>,
+    /// Characters of the largest prompt that was sent.
+    pub max_prompt_chars: u64,
+    /// Characters one pass may hold (derived from the model's context window).
+    pub pass_budget_chars: u64,
+    pub files_total: u32,
+    /// Files whose full diff was in a prompt.
+    pub files_full_diff: u32,
+    /// Files whose full head version was in a prompt.
+    pub files_full_context: u32,
+    pub truncations: Vec<Truncation>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct CacheStamp {
+    pub saved_at: String,
 }
 
 #[derive(Serialize, Clone, Debug, Default)]
@@ -350,6 +397,11 @@ pub struct Stats {
     pub ai_calls: u32,
     pub cost_usd: f64,
     pub elapsed_ms: u64,
+    /// Sum of the model calls' own durations (not wall time; calls run concurrently); additive.
+    pub ai_ms: u64,
+    /// Deterministic PR numbers, filled in on every snapshot (additive).
+    #[serde(flatten)]
+    pub detail: crate::stats::PrStats,
 }
 
 #[derive(Serialize, Clone, Debug, Default)]
@@ -369,20 +421,20 @@ pub struct CommitDetail {
     pub files: Vec<FileDiff>,
 }
 
-#[derive(Serialize, Clone, Debug, PartialEq)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct Claim {
     pub text: String,
     pub status: String,
     pub evidence: Vec<String>,
 }
 
-#[derive(Serialize, Clone, Debug, PartialEq)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct Unmentioned {
     pub summary: String,
     pub paths: Vec<String>,
 }
 
-#[derive(Serialize, Clone, Debug, PartialEq, Default)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
 pub struct DescriptionCheck {
     pub claims: Vec<Claim>,
     pub unmentioned: Vec<Unmentioned>,
@@ -415,6 +467,8 @@ pub struct ReviewEstimate {
     pub input_chars: u64,
     /// Rough USD at list price (Claude only); `null` when the agent reports no price (Codex).
     pub est_cost_usd: Option<f64>,
+    /// Number of model calls the review is expected to need (1 unless the PR is too big for one prompt; additive).
+    pub passes: u32,
 }
 
 #[derive(Serialize, Clone, Debug, Default)]
@@ -440,6 +494,146 @@ pub struct State {
     pub review_estimate: BTreeMap<String, ReviewEstimate>,
     /// How much of the head-file context the reviewers could fetch (null until a review fetched it; additive).
     pub review_context: Option<ReviewContext>,
+    /// CI checks of the head commit (null until fetched or when unavailable; additive).
+    pub ci: Option<Ci>,
+    /// Stacked-PR neighbours (null until looked up; additive).
+    pub stack: Option<Stack>,
+    /// Issues this PR closes (GitHub `closingIssuesReferences`); empty when none or unknown (additive).
+    pub linked_issues: Vec<IssueRef>,
+    /// Result of the on-demand issue check (null = never run; additive).
+    pub issue_check: Option<IssueCheck>,
+    /// Project conventions loaded for the reviewers (null until a review asked for them; additive).
+    pub repo_rules: Option<RepoRules>,
+    /// Local checkout detection (null when `--repo` is not a git checkout or nothing was checked yet; additive).
+    pub local: Option<LocalCheckout>,
+    /// The editor `open-editor` would launch (null when none was found; additive).
+    pub editor: Option<EditorInfo>,
+    /// Temp-folder cache status for this PR (additive).
+    pub cache: CacheInfo,
+    /// Everything the per-file summaries shortened or split (reviewer truncations live in `reviews[agent].coverage`; additive).
+    pub truncations: Vec<Truncation>,
+}
+
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub struct CiCheck {
+    pub name: String,
+    /// "passing" | "failing" | "running" | "skipped"
+    pub state: String,
+    pub url: Option<String>,
+}
+
+#[derive(Serialize, Clone, Debug, PartialEq, Default)]
+pub struct CiCounts {
+    pub passing: u32,
+    pub failing: u32,
+    pub running: u32,
+    pub skipped: u32,
+    pub total: u32,
+}
+
+/// CI result for the head commit.
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub struct Ci {
+    /// "passing" | "failing" | "running" | "none"
+    pub state: String,
+    pub counts: CiCounts,
+    pub checks: Vec<CiCheck>,
+    pub checked_at: String,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct StackPr {
+    pub number: u64,
+    pub title: String,
+    pub url: String,
+    /// "OPEN" | "MERGED" | "CLOSED" (as the host reports it, upper-cased)
+    pub state: String,
+}
+
+#[derive(Serialize, Clone, Debug, PartialEq, Default)]
+pub struct Stack {
+    /// The PR whose head branch is this PR's base (only when the base is not the default branch).
+    pub parent: Option<StackPr>,
+    /// Open PRs whose base is this PR's head branch.
+    pub children: Vec<StackPr>,
+}
+
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub struct IssueRef {
+    /// `owner/repo` of the issue (may differ from the PR's repository).
+    pub repo: String,
+    pub number: u64,
+    pub title: String,
+    pub url: String,
+    pub state: String,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct IssueItem {
+    pub requirement: String,
+    /// "met" | "partial" | "missing" | "unclear"
+    pub status: String,
+    pub evidence: Vec<String>,
+    pub note: String,
+}
+
+#[derive(Serialize, Clone, Debug, PartialEq, Default)]
+pub struct IssueCheck {
+    /// "running" | "done" | "error"
+    pub status: String,
+    pub error: Option<String>,
+    /// Issues that were compared.
+    pub issues: Vec<IssueRef>,
+    pub summary: String,
+    pub items: Vec<IssueItem>,
+    pub model: Option<String>,
+    pub cost_usd: Option<f64>,
+    pub duration_ms: Option<u64>,
+    pub cache: Option<CacheStamp>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct RuleFile {
+    pub path: String,
+    pub chars: usize,
+    pub truncated: bool,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+pub struct RepoRules {
+    pub files: Vec<RuleFile>,
+    /// Why nothing was loaded (e.g. unauthenticated Bitbucket), else null.
+    pub skipped: Option<String>,
+}
+
+#[derive(Serialize, Clone, Debug, PartialEq, Default)]
+pub struct LocalCheckout {
+    /// Canonical root of the checkout (null when `--repo` is not inside a git checkout).
+    pub path: Option<String>,
+    /// A remote of the checkout is this PR's repository (or its fork).
+    pub matches: bool,
+    pub remote: Option<String>,
+    /// The PR's head commit exists in the checkout.
+    pub head_present: bool,
+    /// `HEAD` of the checkout is the PR's head commit.
+    pub head_at_commit: bool,
+    pub branch: Option<String>,
+    /// Why `matches` is false (or nothing was detected), else null.
+    pub reason: Option<String>,
+}
+
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub struct EditorInfo {
+    pub name: String,
+    pub available: bool,
+}
+
+#[derive(Serialize, Clone, Debug, PartialEq, Default)]
+pub struct CacheInfo {
+    /// The temp-folder cache is in use (false with `--no-cache` or when no safe directory could be set up).
+    pub enabled: bool,
+    /// The analysis (summaries, graph, description check) came from the cache; null when computed now.
+    pub analysis: Option<CacheStamp>,
 }
 
 /// Outcome of fetching head file content for a review.

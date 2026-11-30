@@ -8,8 +8,6 @@ use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::sync::Arc;
 
-/// Characters of file context in one review prompt.
-pub const TOTAL_BUDGET: usize = 120_000;
 /// Characters of one file; a bigger file is shown as windows around its hunks.
 pub const PER_FILE: usize = 30_000;
 /// A file with more lines than this is shown as windows around its hunks even if it would fit in `PER_FILE`.
@@ -17,7 +15,7 @@ pub const WHOLE_FILE_MAX_LINES: usize = 400;
 /// Lines of context around each hunk when a file is too large.
 pub const WINDOW: u32 = 80;
 /// Never fetch more files than this (highest risk first).
-const MAX_FILES: usize = 40;
+const MAX_FILES: usize = 80;
 /// Files bigger than this are not kept at all.
 const MAX_FETCH_CHARS: usize = 600_000;
 const CONCURRENCY: usize = 8;
@@ -26,6 +24,8 @@ const CONCURRENCY: usize = 8;
 #[derive(Default, Debug)]
 pub struct FileContext {
     pub files: Vec<(String, String)>,
+    /// Selected files whose head content is not in `files`, with the reason (fetch failed, too large, request budget).
+    pub missing: Vec<(String, String)>,
 }
 
 impl FileContext {
@@ -102,15 +102,22 @@ pub fn estimate_lines(hunks: &[Hunk]) -> usize {
     merged.iter().map(|(a, b)| (b - a + 1) as usize).sum()
 }
 
-/// Expected characters of the file-context section of a review prompt, without fetching anything: per selected
-/// file the windowed lines (see [`estimate_lines`], about 45 characters per line), capped like the real rendering.
-pub fn estimate_chars(files: &[FileDiff], graph: Option<&Graph>) -> usize {
-    let total: usize = review_selection(files, graph).into_iter().take(MAX_FILES).map(|f| (estimate_lines(&f.hunks) * 45).min(PER_FILE)).sum();
-    total.min(TOTAL_BUDGET)
+/// Expected characters of the whole head version of a file, before it is fetched: the last hunk's end is the only lower
+/// bound on its length, plus a typical tail.
+pub fn estimate_full_chars(f: &FileDiff) -> usize {
+    let last_end = f.hunks.iter().map(|h| h.new_start + h.new_lines).max().unwrap_or(0) as usize;
+    ((last_end + 40) * 45).min(MAX_FETCH_CHARS)
 }
 
-fn usable(content: &str) -> bool {
-    content.len() <= MAX_FETCH_CHARS && !content.contains('\0')
+/// Why fetched content is not kept (`None` = usable).
+fn unusable(content: &str) -> Option<String> {
+    if content.contains('\0') {
+        Some("binary content".into())
+    } else if content.len() > MAX_FETCH_CHARS {
+        Some(format!("file is larger than {MAX_FETCH_CHARS} characters"))
+    } else {
+        None
+    }
 }
 
 /// Fetch the head content of changed files: every eligible file (`graph == None`, used by `digest --out`) or the
@@ -121,20 +128,27 @@ pub async fn fetch(r: &PrRef, head_repo: &str, head_sha: &str, files: &[FileDiff
         return (FileContext::default(), ReviewContext::default());
     }
     let (parallel, max_files) = provider::context_limits(r, provider::bitbucket::has_credentials(), CONCURRENCY, MAX_FILES);
-    let order: Vec<String> = match graph {
+    let all: Vec<String> = match graph {
         Some(_) => review_selection(files, graph),
         None => priority(files),
     }
     .into_iter()
-    .take(max_files)
     .map(|f| f.path.clone())
     .collect();
+    let skipped: Vec<(String, String)> = all
+        .iter()
+        .skip(max_files)
+        .map(|p| (p.clone(), format!("not fetched: at most {max_files} files of context are fetched here")))
+        .collect();
+    let order: Vec<String> = all.into_iter().take(max_files).collect();
     let (r, repo, sha) = (r.clone(), head_repo.to_string(), head_sha.to_string());
-    let (got, report) = fetch_paths(order, parallel, move |path| {
+    let (got, mut report, mut missing) = fetch_paths(order, parallel, move |path| {
         let (r, repo, sha) = (r.clone(), repo.clone(), sha.clone());
         async move { provider::fetch_file(&r, &repo, &sha, &path).await }
     })
     .await;
+    report.failed += skipped.len();
+    missing.extend(skipped);
     eprintln!(
         "vpr: [context] fetched {} of {} head file{}{}",
         report.fetched,
@@ -142,12 +156,12 @@ pub async fn fetch(r: &PrRef, head_repo: &str, head_sha: &str, files: &[FileDiff
         if report.fetched + report.failed == 1 { "" } else { "s" },
         if report.failed > 0 { format!(" ({} failed: {})", report.failed, report.reason) } else { String::new() }
     );
-    (FileContext { files: got }, report)
+    (FileContext { files: got, missing }, report)
 }
 
 /// Fetch `paths` (at most `parallel` at a time) through `get`; the result keeps `paths` order. After a rate-limit error
 /// the remaining files are not requested (they count as failed). Unusable content (huge, binary) is skipped silently.
-pub async fn fetch_paths<F, Fut>(paths: Vec<String>, parallel: usize, get: F) -> (Vec<(String, String)>, ReviewContext)
+pub async fn fetch_paths<F, Fut>(paths: Vec<String>, parallel: usize, get: F) -> (Vec<(String, String)>, ReviewContext, Vec<(String, String)>)
 where
     F: Fn(String) -> Fut,
     Fut: std::future::Future<Output = anyhow::Result<String>> + Send + 'static,
@@ -171,6 +185,7 @@ where
         });
     }
     let mut got: HashMap<String, String> = HashMap::new();
+    let mut missing: Vec<(String, String)> = Vec::new();
     let mut report = ReviewContext::default();
     let note = |reason: String, report: &mut ReviewContext| {
         report.failed += 1;
@@ -180,14 +195,17 @@ where
     };
     while let Some(j) = set.join_next().await {
         match j {
-            Ok((path, Ok(c))) if usable(&c) => {
-                got.insert(path, c);
-                report.fetched += 1;
-            }
-            Ok((_, Ok(_))) => {}
-            Ok((_, Err(e))) => {
+            Ok((path, Ok(c))) => match unusable(&c) {
+                None => {
+                    got.insert(path, c);
+                    report.fetched += 1;
+                }
+                Some(why) => missing.push((path, why)),
+            },
+            Ok((path, Err(e))) => {
                 // The skipped ones are a consequence; keep the real first cause as the reason.
                 let m = format!("{e:#}");
+                missing.push((path, m.chars().take(160).collect()));
                 if m.starts_with("not fetched: stopped") {
                     report.failed += 1;
                 } else {
@@ -198,7 +216,7 @@ where
         }
     }
     let files = paths.iter().filter_map(|p| got.remove(p).map(|c| (p.clone(), c))).collect();
-    (files, report)
+    (files, report, missing)
 }
 
 fn numbered(lines: &[&str], from: u32, to: u32, out: &mut String) {
@@ -207,6 +225,31 @@ fn numbered(lines: &[&str], from: u32, to: u32, out: &mut String) {
             let _ = writeln!(out, "{n:>5}  {l}");
         }
     }
+}
+
+/// The whole file with new-side line numbers, cut after `max_chars` characters (second value: it was cut).
+pub fn render_whole(content: &str, max_chars: usize) -> (String, bool) {
+    let lines: Vec<&str> = content.lines().collect();
+    let mut out = String::new();
+    for (i, l) in lines.iter().enumerate() {
+        if out.len() >= max_chars {
+            let _ = writeln!(out, "      ... (lines {}-{} not shown)", i + 1, lines.len());
+            return (out, true);
+        }
+        let _ = writeln!(out, "{:>5}  {l}", i + 1);
+    }
+    (out, false)
+}
+
+/// Characters [`render_whole`] needs for `content`.
+pub fn whole_chars(content: &str) -> usize {
+    content.len() + 7 * content.lines().count()
+}
+
+/// Only the lines within `WINDOW` of the hunks, whatever the file size (no character cap).
+pub fn render_windowed(content: &str, hunks: &[&Hunk]) -> String {
+    let lines: Vec<&str> = content.lines().collect();
+    windows(&lines, hunks, usize::MAX)
 }
 
 /// Render a file with new-side line numbers: whole when it fits in `cap` and has at most `WHOLE_FILE_MAX_LINES` lines, otherwise only the lines within
@@ -222,6 +265,12 @@ pub fn render_file(content: &str, hunks: &[&Hunk], cap: usize) -> (String, bool)
         numbered(&lines, 1, total, &mut out);
         return (out, false);
     }
+    (windows(&lines, hunks, cap), true)
+}
+
+fn windows(lines: &[&str], hunks: &[&Hunk], cap: usize) -> String {
+    let total = lines.len() as u32;
+    let mut out = String::new();
     let mut ranges: Vec<(u32, u32)> = hunks
         .iter()
         .map(|h| {
@@ -247,43 +296,13 @@ pub fn render_file(content: &str, hunks: &[&Hunk], cap: usize) -> (String, bool)
         if a > prev_end + 1 {
             let _ = writeln!(out, "      ... (lines {}-{} not shown)", prev_end + 1, a - 1);
         }
-        numbered(&lines, a, b, &mut out);
+        numbered(lines, a, b, &mut out);
         prev_end = b;
     }
     if prev_end < total && out.len() < cap {
         let _ = writeln!(out, "      ... (lines {}-{} not shown)", prev_end + 1, total);
     }
-    (out, true)
-}
-
-/// The "Full file context (at head)" prompt section, within `budget` characters. Empty without context.
-pub fn render_section(ctx: &FileContext, files: &[FileDiff], budget: usize) -> String {
-    if ctx.files.is_empty() {
-        return String::new();
-    }
-    let mut s = String::from(
-        "\n## Full file context (at head)\nThe current (new-side) content of changed files, with line numbers. Use it to check claims that depend on \
-         code outside the diff. Files that are too large show only the lines around the changed hunks.\n",
-    );
-    let mut remaining = budget.saturating_sub(s.len());
-    let mut omitted: Vec<&str> = Vec::new();
-    for (path, content) in &ctx.files {
-        let Some(f) = files.iter().find(|f| &f.path == path) else { continue };
-        let cap = PER_FILE.min(remaining.saturating_sub(300));
-        if cap < 1_000 {
-            omitted.push(path);
-            continue;
-        }
-        let hunks: Vec<&Hunk> = f.hunks.iter().collect();
-        let (body, windowed) = render_file(content, &hunks, cap);
-        let block = format!("\n=== {path}{}\n{body}", if windowed { " (excerpts: +-80 lines around each changed hunk)" } else { " (full file)" });
-        remaining = remaining.saturating_sub(block.len());
-        s.push_str(&block);
-    }
-    if !omitted.is_empty() {
-        let _ = writeln!(s, "\n[Full content omitted because of the size budget: {}]", omitted.join(", "));
-    }
-    s
+    out
 }
 
 #[cfg(test)]
@@ -315,14 +334,6 @@ mod tests {
     }
 
     #[test]
-    fn estimate_is_capped() {
-        let files: Vec<FileDiff> = (0..30).map(|i| fd(&format!("f{i}.rs"), "high")).collect();
-        let e = estimate_chars(&files, None);
-        assert!(e > 0 && e <= TOTAL_BUDGET, "{e}");
-        assert_eq!(estimate_chars(&[], None), 0);
-    }
-
-    #[test]
     fn estimate_clamps_windows_to_small_files_and_merges() {
         // a 20-line file with one hunk covering it: far below the old 160+ lines
         assert!(estimate_lines(&[hunk(1, 20)]) <= 40, "{}", estimate_lines(&[hunk(1, 20)]));
@@ -332,8 +343,19 @@ mod tests {
         assert_eq!(two, one);
         // far apart hunks are charged separately
         assert!(estimate_lines(&[hunk(100, 5), hunk(5000, 5)]) > 2 * 160 - 10);
-        let files = vec![fd("tiny.rs", "high")];
-        assert!(estimate_chars(&files, None) < 3_000, "{}", estimate_chars(&files, None));
+    }
+
+    #[test]
+    fn whole_and_forced_window_renderings() {
+        let content: String = (1..=1000).map(|i| format!("line {i}\n")).collect();
+        let (whole, cut) = render_whole(&content, usize::MAX);
+        assert!(!cut && whole.contains(" 1000  line 1000") && whole.len() == whole_chars(&content));
+        let (part, cut) = render_whole(&content, 100);
+        assert!(cut && part.contains("not shown"));
+        let w = render_windowed(&content, &[&hunk(500, 2)]);
+        assert!(w.contains("line 500") && !w.contains("line 100\n") && w.contains("not shown"));
+        // a small file that render_file would show whole is still windowed here
+        assert!(render_windowed("a\nb\n", &[&hunk(1, 1)]).contains("    1  a"));
     }
 
     #[test]
@@ -376,32 +398,15 @@ mod tests {
     }
 
     #[test]
-    fn section_respects_budget() {
-        let big: String = (1..=5000).map(|i| format!("line number {i} with some padding\n")).collect();
-        let mut f = FileDiff {
-            path: "a.rs".into(),
-            old_path: None,
-            status: FileStatus::Modified,
-            additions: 1,
-            deletions: 0,
-            binary: false,
-            hunks: vec![hunk(100, 2)],
-            truncated: false,
-            analysis: None,
-            noise_ratio: 0.0,
-            untested: false,
-            note: String::new(),
-            hint: String::new(),
-        };
-        let ctx = FileContext { files: vec![("a.rs".into(), big)] };
-        let s = render_section(&ctx, std::slice::from_ref(&f), 20_000);
-        assert!(s.len() < 21_000 && s.contains("excerpts"), "{}", s.len());
-        assert!(render_section(&FileContext::default(), std::slice::from_ref(&f), 100).is_empty());
+    fn eligibility() {
+        let mut f = fd("a.rs", "high");
+        assert!(eligible(&f));
         f.noise_ratio = 1.0;
         assert!(!eligible(&f));
         f.noise_ratio = 0.0;
         f.status = FileStatus::Deleted;
         assert!(!eligible(&f));
+        assert!(estimate_full_chars(&fd("a.rs", "low")) > 0);
     }
 
     #[tokio::test]
@@ -410,7 +415,7 @@ mod tests {
         let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let c2 = calls.clone();
         // one at a time; the second request is rate limited, so c and d are never asked for
-        let (got, rep) = fetch_paths(paths.clone(), 1, move |p| {
+        let (got, rep, missing) = fetch_paths(paths.clone(), 1, move |p| {
             let n = c2.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             async move {
                 if n == 0 {
@@ -424,11 +429,13 @@ mod tests {
         assert_eq!(got, vec![("a".to_string(), "content of a".to_string())]);
         assert_eq!((rep.fetched, rep.failed), (1, 3));
         assert!(rep.reason.contains("rate limit"), "{}", rep.reason);
+        assert_eq!(missing.len(), 3, "every file without content is reported with a reason: {missing:?}");
         assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 4, "futures are created up front but only the first two ran");
         // ordinary failures do not stop the others
-        let (got, rep) = fetch_paths(paths, 8, |p| async move { if p == "b" { Err(anyhow::anyhow!("404")) } else { Ok(p) } }).await;
+        let (got, rep, missing2) = fetch_paths(paths, 8, |p| async move { if p == "b" { Err(anyhow::anyhow!("404")) } else { Ok(p) } }).await;
         assert_eq!(got.iter().map(|(p, _)| p.as_str()).collect::<Vec<_>>(), ["a", "c", "d"]);
         assert_eq!((rep.fetched, rep.failed, rep.reason.as_str()), (3, 1, "404"));
+        assert_eq!(missing2, vec![("b".to_string(), "404".to_string())]);
     }
 
     #[test]
