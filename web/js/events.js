@@ -8,11 +8,12 @@ import { resetProgress } from './persist.js';
 import { applyHighlight, cy, fit, setUserMoved } from './map.js';
 import { allChanges, closeDiff, diveGroup, exitFocus, markPatternReviewed, markSeen, openCommitDiff, openDiff, selectCommit, selectFile, selectGroup, selectPr, startReview, stepCommit, stepFile, toggleReviewed, toggleSince } from './nav.js';
 import { addFindingNote, closeAsk, explainHunk, findingText, notesMarkdown, openAsk, openFEdit, renderAsk, saveFEdit, saveNote, submitAsk, suggestionText } from './notes.js';
+import { SIDE_TABS } from './panels.js';
 import { goReview, jumpStep, runHint, runReview, selAgents, toggleDismiss } from './review.js';
-import { S, agStatus, bump, viewMode, curPath, inbox, isBb, isCollapsed, legendOpen, model, noteOf, notesNow, setColorBy, setInbox, setLegendOpen, setShowRel, setShowTimeline, setSumOpen, setTheme, showRel, showTimeline, sinceList, sumOpen, theme, ui } from './state.js';
+import { S, agStatus, bump, setTab, viewMode, curPath, inbox, isBb, isCollapsed, legendOpen, model, noteOf, notesNow, setColorBy, setInbox, setLegendOpen, setShowRel, setShowTimeline, setSumOpen, setTheme, showRel, showTimeline, sinceList, sumOpen, theme, ui } from './state.js';
 import { applyTheme, askPermission, hoverHunk, refresh, setHoverHunk, updateToolbar } from './ui.js';
 import { fmtDur, noteCopyText, noteLineUrl } from './util.js';
-import { deleteDraftGo, deleteNoteAction, openDraftDialog, toggleViewedSync } from './draft.js';
+import { deleteDraftGo, deleteNoteAction, hasRemote, makePrivate, modePref, moveToDraft, openDraftDialog, setNoteMode, toggleNoteMode, toggleViewedSync } from './draft.js';
 
 /* ------------------------------------------------------------------ events */
 document.addEventListener('click', (e) => {
@@ -22,7 +23,7 @@ document.addEventListener('click', (e) => {
     const side = tr.classList.contains('del') ? 'o' : 'n';
     const line = side === 'o' ? +tr.dataset.old : +tr.dataset.new;
     const quote = (tr.querySelector('td.tx') || {}).textContent || '';
-    if (line) { ui.noteEdit = { path: ui.diff.path, line, side, commit: ui.diff.commit || null, quote, draft: '' }; bump(); return; }
+    if (line) { ui.noteEdit = { path: ui.diff.path, line, side, commit: ui.diff.commit || null, quote, draft: '', mode: modePref() }; bump(); return; }
   }
   if (ui.pop && !e.target.closest('#pop') && !e.target.closest('[data-act="notesPop"],[data-act="help"],[data-act="statsPop"],[data-act="ciPop"],[data-act="stackPop"]')) { ui.pop = null; bump(); }
   const t = e.target.closest('[data-act]');
@@ -48,7 +49,7 @@ document.addEventListener('click', (e) => {
     case 'stackPop': ui.pop = ui.pop === 'stack' ? null : 'stack'; bump(); break;
     case 'openEditor': openEditor(d.path, d.line ? +d.line : null); break;
     case 'openEditorAt': editorAtCursor(d.path); break;
-    case 'issueCheck': ui.folds.add('issue'); ui.tab = 'overview'; ui.sel = { type: 'pr' }; ui.panelTop = true; if (ui.diff) ui.diff = null; bump(); setTimeout(() => { const el = document.querySelector('details[data-fold="issue"]'); if (el) el.scrollIntoView({ block: 'center' }); }, 30); break;
+    case 'issueCheck': ui.folds.add('issue'); setTab('overview'); ui.sel = { type: 'pr' }; ui.panelTop = true; if (ui.diff) ui.diff = null; bump(); setTimeout(() => { const el = document.querySelector('details[data-fold="issue"]'); if (el) el.scrollIntoView({ block: 'center' }); }, 30); break;
     case 'issueCheckRun': runIssueCheck(); break;
     case 'cacheArm': ui.clearArm = true; bump(); break;
     case 'cacheNo': ui.clearArm = false; bump(); break;
@@ -84,7 +85,13 @@ document.addEventListener('click', (e) => {
     case 'draftDelNo': ui.draftDelArm = false; bump(); break;
     case 'draftDelGo': deleteDraftGo(); break;
     case 'viewedSync': toggleViewedSync(); break;
-    case 'editNote': { const n = notesNow().find((x) => x.id === +d.id); if (n) { ui.noteEdit = { id: n.id, path: n.path, line: n.line, side: n.side, commit: n.commit, quote: n.quote, draft: n.text }; bump(); } break; }
+    case 'editNote': { const n = notesNow().find((x) => x.id === +d.id); if (n) { ui.noteEdit = { id: n.id, path: n.path, line: n.line, side: n.side, commit: n.commit, quote: n.quote, draft: n.text, mode: hasRemote(n) ? 'draft' : 'private' }; bump(); } break; }
+    case 'noteSave': saveNote(); break;
+    case 'noteCancel': ui.noteEdit = null; bump(); break;
+    case 'noteMode': setNoteMode(d.mode); break;
+    case 'noteFile': if (ui.diff && !ui.diff.commit) { ui.noteEdit = { path: ui.diff.path, line: null, side: 'n', commit: null, quote: '', draft: '', mode: modePref() }; bump(); } break;
+    case 'moveDraft': moveToDraft(+d.id); break;
+    case 'makePrivate': makePrivate(+d.id); break;
     case 'noteFinding': { const c = S._cardMap.get(d.k); if (c) addFindingNote(c); break; }
     case 'editFinding': openFEdit(d.k); break;
     case 'saveFEdit': saveFEdit(); break;
@@ -92,7 +99,7 @@ document.addEventListener('click', (e) => {
     case 'rvFilter': ui.rvFilter = d.f; bump(); break;
     case 'runAgent': runReview([d.agent]); break;
     case 'copySug': { const c = S._cardMap.get(d.k); if (c && c.sug) copyText(suggestionText(c)); break; }
-    case 'descCheck': ui.folds.add('desc'); ui.tab = 'overview'; ui.sel = { type: 'pr' }; ui.panelTop = true; bump(); setTimeout(() => { const el = document.querySelector('details[data-fold="desc"]'); if (el) el.scrollIntoView({ block: 'center' }); }, 30); break;
+    case 'descCheck': ui.folds.add('desc'); setTab('overview'); ui.sel = { type: 'pr' }; ui.panelTop = true; bump(); setTimeout(() => { const el = document.querySelector('details[data-fold="desc"]'); if (el) el.scrollIntoView({ block: 'center' }); }, 30); break;
     case 'toggleSince': toggleSince(); break;
     case 'patToggle': ui.patOpen = !ui.patOpen; bump(); break;
     case 'markPattern': markPatternReviewed(d.path); break;
@@ -121,7 +128,7 @@ document.addEventListener('click', (e) => {
     case 'runReview': runReview(); break;
     case 'copyFinding': { const c = S._cardMap.get(d.k); if (c) copyText(findingText(c)); break; }
     case 'dismiss': toggleDismiss(d.k); break;
-    case 'tab': ui.tab = d.tab; bump(); break;
+    case 'tab': setTab(d.tab); bump(); break;
     case 'toggleCollapse': { const m = model(); ui.override.set(d.id, !isCollapsed(m, d.id)); bump(); break; }
     case 'collapseAll': ui.collapseDefault = true; ui.override.clear(); bump(); break;
     case 'expandAll': ui.collapseDefault = false; ui.override.clear(); bump(); setTimeout(() => fit(true), 80); break;
@@ -193,12 +200,21 @@ document.addEventListener('keydown', (e) => {
   if ((e.key === 'Enter' || e.key === ' ') && e.target.getAttribute && e.target.getAttribute('role') === 'button' && e.target.dataset.act && !e.metaKey && !e.ctrlKey) { e.preventDefault(); e.target.click(); return; }
   const tag = (e.target.tagName || '').toLowerCase();
   const typing = tag === 'input' || tag === 'textarea' || tag === 'select' || !!e.target.isContentEditable;
+  if (e.target.getAttribute && e.target.getAttribute('role') === 'tab' && e.target.closest('#panel') && !e.altKey && !e.metaKey && !e.ctrlKey && ['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key)) { // tablist: arrow keys move between the sidebar tabs
+    e.preventDefault();
+    const i = SIDE_TABS.indexOf(e.target.dataset.tab);
+    const j = e.key === 'Home' ? 0 : e.key === 'End' ? SIDE_TABS.length - 1 : (i + (e.key === 'ArrowRight' ? 1 : -1) + SIDE_TABS.length) % SIDE_TABS.length;
+    setTab(SIDE_TABS[j]); ui.panelTop = false; bump();
+    const t = document.querySelector(`#panel [role="tab"][data-tab="${SIDE_TABS[j]}"]`); if (t) t.focus();
+    return;
+  }
   if (e.target.classList && e.target.classList.contains('fe-ta')) {
     if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && !e.isComposing) { e.preventDefault(); saveFEdit(); }
     else if (e.key === 'Escape') { e.preventDefault(); ui.fEdit = null; bump(); }
     return;
   }
   if (e.target.classList && e.target.classList.contains('note-ta')) {
+    if (e.altKey && !e.ctrlKey && !e.metaKey && e.code === 'KeyP') { e.preventDefault(); toggleNoteMode(); return; }
     if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); saveNote(); }
     else if (e.key === 'Escape') { e.preventDefault(); ui.noteEdit = null; bump(); }
     return;
@@ -224,6 +240,7 @@ document.addEventListener('keydown', (e) => {
   if (e.key === 'h' || e.key === 'a') { e.preventDefault(); openAsk(); return; }
   if (e.key === 'g' && !ui.diff) { setView(viewMode() === 'list' ? 'map' : 'list'); return; }
   if ((e.key === 'J' || e.key === 'K') && ui.diff) { e.preventDefault(); hunkStep(e.key === 'J' ? 1 : -1); return; }
+  if (e.key === 'i') { e.preventDefault(); goReview(); return; }
   if (e.key === 'm') { ui.pop = ui.pop === 'notes' ? null : 'notes'; bump(); return; }
   if (e.key === 'd') { toggleSince(); return; }
   if (e.key === 'V') { markPatternReviewed(curPath()); return; }
@@ -301,11 +318,11 @@ export function cursorAnchor() {
   const line = side === 'o' ? +tr.dataset.old : +tr.dataset.new;
   return line ? { tr, side, line } : null;
 }
-// c: private note at the anchor
+// c: comment (draft or private, per the mode) at the anchor
 export function noteAtCursor() {
   const a = cursorAnchor();
   if (!a) { toast('No changed line on screen: scroll to one, or click a line number'); return; }
-  ui.noteEdit = { path: ui.diff.path, line: a.line, side: a.side, commit: null, quote: (a.tr.querySelector('td.tx') || {}).textContent || '', draft: '' };
+  ui.noteEdit = { path: ui.diff.path, line: a.line, side: a.side, commit: null, quote: (a.tr.querySelector('td.tx') || {}).textContent || '', draft: '', mode: modePref() };
   bump();
 }
 // o: open the current file in the editor, at the anchor line in the diff (an old-side line maps to the next new-side line)

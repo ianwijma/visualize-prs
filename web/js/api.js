@@ -239,8 +239,8 @@ export function onState(st) {
     if (lastRev && lastRev.k === k) {
       Object.keys(eff).forEach((a) => {
         if (lastRev.s[a] !== 'running') return;
-        if (eff[a] === 'done') { const c = reviewCounts(st._cards.filter((x) => !ui.dismissed.has(x.key))); toast(`${agName(a)} review finished \u00b7 ${findingsLabel(c, true)} in total`); }
-        else if (eff[a] === 'error') toast(`${agName(a)} review failed`, true);
+        if (eff[a] === 'done') { const c = reviewCounts(st._cards.filter((x) => !ui.dismissed.has(x.key))); const msg = `${agName(a)} review finished \u00b7 ${findingsLabel(c, true)} in total`; toast(msg); announce(msg); }
+        else if (eff[a] === 'error') { toast(`${agName(a)} review failed`, true); announce(`${agName(a)} review failed`); }
       });
     }
     lastRev = { k, s: eff };

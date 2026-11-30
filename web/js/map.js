@@ -134,16 +134,45 @@ export function resetGraph() {
 }
 
 /* radial layouts */
+// Many collapsed groups on one ring make the map huge (47 groups: radius 1750). Above this count they are packed on
+// concentric rings round the root instead, and expanded groups fan out on a ring outside them.
+const RING_PACK_MIN = 9;
+/** Concentric rings for `n` nodes: [{r, m}] from the inside out, filled in proportion to each ring's circumference. */
+export function packRings(n, r0 = 250, gap = 150, arc = 215) {
+  const rings = [];
+  let cap = 0;
+  for (let r = r0; cap < n; r += gap) { const c = Math.max(1, Math.floor((2 * Math.PI * r) / arc)); rings.push({ r, cap: c, m: 0 }); cap += c; }
+  let left = n;
+  rings.forEach((g, i) => { // proportional share, so the outer ring is not left with two lonely nodes
+    const rest = rings.slice(i).reduce((a, x) => a + x.cap, 0);
+    g.m = i === rings.length - 1 ? left : Math.min(g.cap, left, Math.max(1, Math.round((left * g.cap) / rest)));
+    left -= g.m;
+  });
+  return rings.filter((g) => g.m > 0);
+}
 export function layoutOverview(groups, total, ax) {
   const pos = new Map();
   const s = total <= 40 ? 100 : total <= 100 ? 76 : 64;
   const ringGap = total <= 40 ? 70 : 56;
-  const w = groups.map((g) => (g.collapsed ? 2 : Math.pow(Math.max(3, g.files.length), 0.85)));
+  const packed = groups.filter((g) => g.collapsed).length >= RING_PACK_MIN ? groups.filter((g) => g.collapsed) : [];
+  const fan = packed.length ? groups.filter((g) => !g.collapsed) : groups;
+  let inner = 0;
+  if (packed.length) {
+    let idx = 0;
+    packRings(packed.length).forEach((ring, ri) => {
+      const off = -Math.PI / 2 + (ri % 2 ? Math.PI / ring.m : 0); // neighbouring rings are staggered
+      for (let k = 0; k < ring.m; k++) { const ang = off + (k / ring.m) * 2 * Math.PI; pos.set(packed[idx + k].nid, { x: Math.cos(ang) * ring.r, y: Math.sin(ang) * ring.r }); }
+      idx += ring.m; inner = ring.r;
+    });
+  }
+  const fanTotal = packed.length ? fan.reduce((a, g) => a + g.files.length, 0) : total;
+  const w = fan.map((g) => (g.collapsed ? 2 : Math.pow(Math.max(3, g.files.length), 0.85)));
   const W = w.reduce((a, b) => a + b, 0) || 1;
-  const Rg = Math.max(260, (total * s) / (2 * Math.PI * 2.2), (groups.length * 235) / (2 * Math.PI));
+  const Rg = Math.max(260, (fanTotal * s) / (2 * Math.PI * 2.2), (fan.length * 235) / (2 * Math.PI), inner ? inner + 190 : 0);
   let a = -Math.PI / 2;
-  groups.forEach((g, i) => {
-    const span = (2 * Math.PI * w[i]) / W, mid = a + span / 2;
+  fan.forEach((g, i) => {
+    // a single expanded group outside the packed rings gets a quarter turn at most, not the whole circle
+    const span = ((packed.length ? Math.min(1, Math.max(0.25, fan.length / 4)) : 1) * 2 * Math.PI * w[i]) / W, mid = a + span / 2;
     a += span;
     const Rc = g.collapsed ? Rg * 0.88 : Rg; // collapsed groups sit closer to the centre
     pos.set(g.nid, { x: Math.cos(mid) * Rc, y: Math.sin(mid) * Rc });

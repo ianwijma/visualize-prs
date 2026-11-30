@@ -6,7 +6,7 @@ import { announce, toast } from './dom.js';
 import { captureFocus, restoreFocus } from './focus.js';
 import { mockPost } from './mock.js';
 import { MOCK, S, bump, isBb, mkNote, notesNow, prStore, seedNoteSeq, ui } from './state.js';
-import { chipHtml, esc, safeUrl } from './util.js';
+import { chipHtml, esc, ic, safeUrl } from './util.js';
 
 export const VIEWED_KEY = 'vpr-viewed-sync';
 export const hostName = () => (isBb() ? 'Bitbucket' : 'GitHub');
@@ -41,6 +41,7 @@ export const noteWhere = (n) => (n.line ? `${n.path}:L${n.line}${n.side === 'o' 
 
 // the small marker on a note that is part of the draft
 export function draftChip(n) {
+  if (isSending(n)) return chipHtml('<span class="spinner xs"></span>saving draft\u2026', { variant: 'status', tone: '', cls: 'draftchip', title: `Sending this note to your draft review on ${hostName()}` });
   if (hasRemote(n)) {
     const u = n.remote.url ? safeUrl(n.remote.url) : '#';
     const inner = `draft on ${hostName()}`;
@@ -51,6 +52,81 @@ export function draftChip(n) {
   if (n && n.remote_gone) return chipHtml('no longer in the draft', { variant: 'status', tone: 'warn', title: `This note was in your draft on ${hostName()}; the draft was submitted or deleted there. It is only a local note now.` });
   return '';
 }
+/* ---------------------------------------------------------------- comment mode: draft review (default) or private note */
+export const MODE_KEY = 'vpr-note-mode';
+export function modePref() { try { return localStorage.getItem(MODE_KEY) === 'private' ? 'private' : 'draft'; } catch (e) { return modeMem; } }
+let modeMem = 'draft';
+export function setModePref(m) { modeMem = m; try { localStorage.setItem(MODE_KEY, m); } catch (e) { /* no storage: this page session only */ } }
+// what Save does for the composer `e`: always 'private' when drafts are unavailable
+export const effMode = (e) => (draftOn() && e && !e.commit && e.mode !== 'private' ? 'draft' : 'private'); // a note on a single commit is never sent: its lines may not be in the PR diff
+export function setNoteMode(m) {
+  const e = ui.noteEdit; if (!e) return;
+  if (m === 'draft' && !draftOn()) return;
+  e.mode = m; if (!e.id) setModePref(m); // the default only follows a new comment; an existing note keeps its own choice
+  bump();
+}
+export const toggleNoteMode = () => { if (draftOn() && !(ui.noteEdit && ui.noteEdit.commit)) setNoteMode(effMode(ui.noteEdit) === 'draft' ? 'private' : 'draft'); };
+export const draftHint = () => `Only you can see a draft until you submit the review on ${hostName()}.`;
+export const saveLabel = (e) => (effMode(e) === 'draft' ? (isBb() ? 'Save to pending comments' : 'Save to draft review') : 'Save private note');
+// the composer (a line, a file, or an existing note being edited); `where` is "path:line" for the labels
+export function composerHtml(ed, where) {
+  const host = hostName(), d = draft(), on = draftOn() && !ed.commit, m = effMode(ed);
+  const remote = ed.id && hasRemote(notesNow().find((x) => x.id === ed.id));
+  const seg = (id, label, off) => `<button type="button" class="seg${m === id ? ' on' : ''}" role="radio" aria-checked="${m === id}" ${off ? 'aria-disabled="true" disabled' : ''} data-act="noteMode" data-mode="${id}">${label}</button>`;
+  const ctl = remote ? `<span class="chint">This note is a draft comment on ${host}: saving also updates it there.</span>`
+    : `<div class="nmode" role="radiogroup" aria-label="Where this comment goes">${seg('draft', `Draft comment on ${host}`, !on)}${seg('private', 'Private note', false)}</div>${on ? '' : `<span class="chint nmreason">${esc(ed.commit && draftOn() ? 'Notes on a single commit stay private.' : (d && d.reason) || 'Drafts are not available for this PR.')} Saved as a private note.</span>`}`;
+  const lbl = ed.id ? 'Edit note' : ed.line ? 'Comment' : 'File comment';
+  const sub = remote || m === 'draft';
+  return `<div class="callout note editing${sub ? ' isdraft' : ''}"><div class="ch">${ic('note')}<span class="ctag">${lbl} &middot; ${remote || m === 'draft' ? `draft on ${host}` : 'private'}</span><span class="grow"></span></div>${ctl}` +
+    `<textarea class="note-ta" rows="3" aria-label="${m === 'draft' ? 'Draft comment' : 'Private note'} for ${esc(where)}" placeholder="Your comment for ${esc(where)}">${esc(ed.draft || '')}</textarea>` +
+    `<div class="fa"><button class="btn sm primary" data-act="noteSave">${remote ? 'Save and update draft' : saveLabel(ed)}</button><button class="btn sm ghost" data-act="noteCancel">Cancel</button><span class="chint">Enter saves, Shift+Enter newline, Esc cancels${on && !remote ? ', Alt+P switches' : ''}.</span></div>` +
+    (sub ? `<div class="chint nmhint">${esc(draftHint())}</div>` : '') + `</div>`;
+}
+
+/* ---------------------------------------------------------------- per-note send state (memory only) */
+const sendSt = new Map(); // note id -> { sending, error }
+export const isSending = (n) => !!(n && sendSt.get(n.id) && sendSt.get(n.id).sending);
+export const sendError = (n) => { const x = n && sendSt.get(n.id); return x && x.error ? x.error : ''; };
+// "saving draft…" / failure reason + retry / move / make-private actions of one note (`why` = what Retry says)
+export function noteDraftActs(n) {
+  if (!draftOn() || isSending(n) || !n.path) return '';
+  if (hasRemote(n)) return `<button class="btn sm ghost" data-act="makePrivate" data-id="${n.id}" title="Deletes the draft comment on ${hostName()} and keeps this note here as a private note">Make private</button>`;
+  return `<button class="btn sm ghost" data-act="moveDraft" data-id="${n.id}" title="Sends this note to your draft review on ${hostName()} (only you can see it until you submit)">${sendError(n) ? 'Retry as draft' : 'Move to draft review'}</button>`;
+}
+export const noteErrHtml = (n) => (sendError(n) && !hasRemote(n) ? `<div class="errbox sm" role="alert">Not saved to the draft on ${hostName()}: ${esc(sendError(n))}. Kept as a private note.</div>` : '');
+
+// send ONE note to the pending review (creates or reuses it). The note text is never lost: on failure it stays a private note with the reason.
+export async function sendToDraft(n) {
+  if (!n || hasRemote(n) || isSending(n) || !draftOn() || !n.path || !String(n.text || '').trim()) return;
+  const back = captureFocus();
+  sendSt.set(n.id, { sending: true, error: '' });
+  bump();
+  const fail = (msg) => { sendSt.set(n.id, { sending: false, error: msg || 'not saved' }); announce(`Could not save the note to the draft on ${hostName()}: ${msg}. It is kept as a private note.`); };
+  try {
+    const res = await postDraft([{ key: String(n.id), path: n.path, line: n.line || null, side: noteSide(n), body: sendText(n) }]);
+    takeDraft(res.draft);
+    const x = (res.results || []).find((q) => String(q.key) === String(n.id));
+    if (x && x.ok) { n.remote = { id: x.id || null, url: x.url || null }; delete n.remote_gone; sendSt.delete(n.id); announce(`Saved to your draft review on ${hostName()}`); }
+    else fail(x && x.error);
+  } catch (e) { fail(errText(e && e.message, '')); }
+  bump();
+  setTimeout(() => restoreFocus(back), 0);
+}
+export const moveToDraft = (id) => sendToDraft(notesNow().find((x) => x.id === id));
+// delete the remote comment, keep the local note
+export async function makePrivate(id) {
+  const n = notesNow().find((x) => x.id === id);
+  if (!n || !hasRemote(n)) return;
+  const back = captureFocus();
+  try {
+    takeDraft((await postDraftCommentDelete(n.remote.id)).draft);
+    delete n.remote; sendSt.delete(n.id);
+    announce(`Draft comment on ${hostName()} deleted; the note is private now`);
+  } catch (e) { toast(`The draft comment on ${hostName()} was not deleted, so the note stays a draft: ${errText(e && e.message, '')}`, true); }
+  bump();
+  setTimeout(() => restoreFocus(back), 0);
+}
+
 export const remoteTip = (n, what) => (hasRemote(n) ? ` Also ${what} the draft comment on ${hostName()} (only you can see it).` : '');
 
 // state -> notes: comments of the draft that are not known locally appear as notes; known ones whose comment vanished lose the marker
@@ -133,7 +209,7 @@ export const dialogOpen = () => !!(dlg && dlg.open);
 export function openDraftDialog() {
   if (!S || !S.pr || !draftOn()) return;
   const notes = unsentNotes();
-  if (!notes.length) { toast('No notes to save: every note is already in the draft'); return; }
+  if (!notes.length) { toast('No private notes to send: every note is already in the draft'); return; }
   state.rows = notes.map((n) => ({ id: n.id, checked: true, text: sendText(n), orig: sendText(n), where: noteWhere(n), status: null, error: null }));
   state.busy = false; state.done = false; state.error = null; state.opener = captureFocus();
   const d = ensureDialog();
@@ -154,13 +230,13 @@ function render() {
       `<textarea data-i="${i}" rows="3" aria-label="Text of the note for ${esc(r.where)}" ${state.busy || r.status === 'saved' ? 'disabled' : ''}>${esc(r.text)}</textarea>` +
       (r.status === 'failed' ? `<div class="errbox">${esc(r.error || 'failed')}</div>` : '') + `</div>`;
   }).join('');
-  dlg.innerHTML = `<h3 id="draftdlg-title">${bb ? 'Save as pending comments on Bitbucket' : 'Save as draft review on GitHub'}</h3>` +
+  dlg.innerHTML = `<h3 id="draftdlg-title">${bb ? 'Send private notes to Bitbucket as pending comments' : 'Send private notes to the GitHub draft review'}</h3>` +
     `<p class="dd-lead">${bb ? 'These are saved as pending comments only you can see. Nothing is published until you publish them on Bitbucket.' : 'These are saved as a draft only you can see. Nothing is published until you press Submit on GitHub.'}</p>` +
     (state.error ? `<div class="errbox" role="alert">${esc(state.error)}</div>` : '') +
     `<div class="dd-list">${rows}</div>` +
     `<div class="dd-foot"><span class="chint">${state.done ? (left ? `${left} not saved: fix the text or retry.` : `All saved. Open ${host} to review and submit.`) : `${sel} of ${state.rows.length} selected`}</span><span class="grow"></span>` +
     `<button class="btn" data-dl="close">${state.done && !left ? 'Close' : 'Cancel'}</button>` +
-    (state.done && !left ? '' : `<button class="btn primary" data-dl="go" ${state.busy || !sel ? 'disabled' : ''}>${state.busy ? 'Saving...' : state.done ? 'Retry selected' : (bb ? 'Save as pending comments' : 'Save as draft')}</button>`) + `</div>`;
+    (state.done && !left ? '' : `<button class="btn primary" data-dl="go" ${state.busy || !sel ? 'disabled' : ''}>${state.busy ? 'Saving...' : state.done ? 'Retry selected' : (bb ? 'Send as pending comments' : 'Send to draft')}</button>`) + `</div>`;
 }
 function onClick(e) {
   e.stopPropagation();
@@ -210,8 +286,8 @@ export function draftSectionHtml() {
   const n = unsentNotes().length;
   let h = '';
   if (d.available) {
-    h += `<div class="draftbox"><button class="btn sm" data-act="draftOpen" ${n ? '' : 'disabled'} title="Opens a preview first. Nothing is saved until you confirm, and nothing is published by vpr: the draft is visible only to you until you submit it on ${host}.">${isBb() ? 'Save as pending comments on Bitbucket' : 'Save as draft review on GitHub'}</button>` +
-      `<span class="chint">${n ? `${n} note${n === 1 ? '' : 's'} not in the draft yet` : 'every note is already in the draft'}${d.review_url ? ` &middot; <a class="lnk" href="${esc(safeUrl(d.review_url))}" target="_blank" rel="noopener noreferrer">open the draft on ${host}</a>` : ''}</span></div>`;
+    h += `<div class="draftbox"><button class="btn sm" data-act="draftOpen" ${n ? '' : 'disabled'} title="Opens a preview first. Nothing is saved until you confirm, and nothing is published by vpr: the draft is visible only to you until you submit it on ${host}.">${isBb() ? 'Send all private notes to Bitbucket' : 'Send all private notes to GitHub draft'}</button>` +
+      `<span class="chint">${n ? `${n} private note${n === 1 ? '' : 's'} not in the draft yet` : 'no private notes left to send'}${d.review_url ? ` &middot; <a class="lnk" href="${esc(safeUrl(d.review_url))}" target="_blank" rel="noopener noreferrer">open the draft on ${host}</a>` : ''}</span></div>`;
     if (viewedSyncAvailable()) h += `<label class="draftbox chint"><input type="checkbox" data-act="viewedSync" ${viewedSyncOn() ? 'checked' : ''}> Also mark files as viewed on ${host} <span class="kbd">v</span></label>`;
   } else if (d.reason && isBb()) {
     h += `<div class="chint draftbox" title="${esc(d.reason)}">Draft comments on Bitbucket need credentials (BITBUCKET_EMAIL + BITBUCKET_API_TOKEN).</div>`;

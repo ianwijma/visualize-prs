@@ -3,8 +3,9 @@ import { kick, postReview } from './api.js';
 import { $, md, mdi, toast } from './dom.js';
 import { dvFiles, flashLine, openDiff } from './nav.js';
 import { cachedTag, coverageHtml, editBtn, opts } from './extras.js';
+import { noteDraftActs } from './draft.js';
 import { saveFEdit } from './notes.js';
-import { S, agAvail, agLabel, agMark, agStatus, bump, cardsOf, isBb, isDis, model, noteOf, notesNow, openCards, ui } from './state.js';
+import { S, setTab, agAvail, agLabel, agMark, agStatus, bump, cardsOf, isBb, isDis, model, noteOf, notesNow, openCards, ui } from './state.js';
 import { KIND_NOUN, SEV, agName, chipHtml, plural, findingsLabel, kindPos, reviewCounts, basename, costRange, esc, fmtDur, fmtN, ic, ixPair, lineRef, lineText, num, reviewContextNote, sugBlockFor } from './util.js';
 
 export function selAgents() {
@@ -27,8 +28,8 @@ export function agCounts(id, src) {
 }
 export function goReview() {
   if (ui.diff) ui.diff = null;
-  ui.sel = { type: 'pr' }; ui.tab = 'overview'; ui.panelTop = true; bump();
-  setTimeout(() => { const el = document.querySelector('#panel .review'); if (el) { el.scrollIntoView({ block: 'start', behavior: 'smooth' }); el.classList.add('flash2'); setTimeout(() => el.classList.remove('flash2'), 1600); } }, 40);
+  ui.sel = { type: 'pr' }; setTab('review'); ui.panelTop = true; bump();
+  setTimeout(() => { const el = document.querySelector('#panel .review'); const tb = document.querySelector('#panel [role="tab"][data-tab="review"]'); if (tb) tb.focus({ preventScroll: true }); if (el) { el.scrollIntoView({ block: 'start', behavior: 'smooth' }); el.classList.add('flash2'); setTimeout(() => el.classList.remove('flash2'), 1600); } }, 40);
 }
 // n / N: next / previous finding, thread or note, across files in review order
 export function jumpItems(withResolved) {
@@ -217,7 +218,7 @@ export function findingHtml(c, mode) {
   const bodies = spot ? c.members.map((x) => `<div class="fmem"><div class="fmh">${agMark(x.agent)}<span class="sevc sev-${esc(x.severity)}">${esc(x.severity)}</span><span class="ft">${mdi(x.title)}</span></div><div class="fb md">${md(x.body)}</div></div>`).join('') : `<div class="fb md">${md(p.body)}</div>`;
   let rest;
   if (ed) rest = `<div class="fedit"><textarea class="fe-ta" rows="9" spellcheck="false" aria-label="Edit this finding as a private note">${esc(ed.draft)}</textarea><div class="fa"><button class="btn sm" data-act="saveFEdit">Save as note</button><button class="btn sm ghost" data-act="cancelFEdit">Cancel</button><span class="chint">Ctrl+Enter saves, Esc cancels. Saved as a private note at ${esc(lineRef(basename(c.path), c.line, c.end_line))}.</span></div></div>`;
-  else rest = `${spotLine}${sugDiffHtml(c)}${bodies}${alts}<div class="fa">${c.sug ? `<button class="btn sm primary" data-act="copySug" data-k="${esc(c.key)}" title="Markdown comment with a ${isBb() ? 'fenced code block' : 'GitHub suggestion block'}">Copy as suggestion</button>` : `<button class="btn sm" data-act="copyFinding" data-k="${esc(c.key)}">Copy as comment</button>`}${note ? `<button class="btn sm" data-act="openNote" data-k="${esc(c.key)}" title="Open this note in your private notes">Open note</button>` : `<button class="btn sm" data-act="noteFinding" data-k="${esc(c.key)}">Add to notes</button>`}${editBtn(c.path, c.side === 'LEFT' ? null : c.line, { short: true })}<button class="btn sm ghost" data-act="editFinding" data-k="${esc(c.key)}">Edit</button><button class="btn sm ghost" data-act="dismiss" data-k="${esc(c.key)}">${dis ? 'Restore' : 'Dismiss'}</button></div>`;
+  else rest = `${spotLine}${sugDiffHtml(c)}${bodies}${alts}<div class="fa">${c.sug ? `<button class="btn sm primary" data-act="copySug" data-k="${esc(c.key)}" title="Markdown comment with a ${isBb() ? 'fenced code block' : 'GitHub suggestion block'}">Copy as suggestion</button>` : `<button class="btn sm" data-act="copyFinding" data-k="${esc(c.key)}">Copy as comment</button>`}${note ? `<button class="btn sm" data-act="openNote" data-k="${esc(c.key)}" title="Open this note in your notes">Open note</button>${noteDraftActs(note)}` : `<button class="btn sm" data-act="noteFinding" data-k="${esc(c.key)}" title="Saved as a private note: rewrite it, then use Move to draft review">Add to notes</button>`}${editBtn(c.path, c.side === 'LEFT' ? null : c.line, { short: true })}<button class="btn sm ghost" data-act="editFinding" data-k="${esc(c.key)}">Edit</button><button class="btn sm ghost" data-act="dismiss" data-k="${esc(c.key)}">${dis ? 'Restore' : 'Dismiss'}</button></div>`;
   const dismissedView = `<div class="fa"><button class="btn sm ghost" data-act="dismiss" data-k="${esc(c.key)}">Restore</button></div>`;
   // with a suggestion the mini diff comes first (it is the point of the card); the explanation follows
   const sugFirst = c.sug && !ed;

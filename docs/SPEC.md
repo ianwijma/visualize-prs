@@ -718,7 +718,7 @@ exact (error if taken), `--port 0` always random. `vpr digest` is unaffected.
   review chip 6. `ci === null` or `stack` without parent/children draws nothing. CI chip = icon + word (passing / failing / running with a spinner / none), counts in the tooltip,
   click opens a popover with the checks (failing first, links open in a new tab). A CI state change for the same PR is announced in `#live`. The stack chip is `↑ #parent · N ↓`;
   its popover lists parent and children with state, "Open in vpr" (the inbox's `openPr`) and an external link. The issue chip appears only for a finished check with non-met items.
-  The old "AI" chip is "Stats" (popover = the overview's Stats section).
+  The old "AI" chip is "Stats" (popover; round 7 removed the duplicate overview section).
 - **Popovers** (`ui.pop`: notes, stats, ci, stack, help) re-render only when their content key changes, so a poll does not reset a scrolled list.
 - **Open in editor**: shown only when `local.matches` and `editor.available`; `o` (current file; in the diff at the anchor of `c`: hovered line, focused finding, current hunk, first visible changed line;
   an old-side line maps to the next new-side line), buttons in the file panel, diff header, finding cards, notes (popup and inline). The server `warning` is toasted once per PR.
@@ -812,6 +812,18 @@ file note; no `inline` for a general note). **Safety guard**: after the first co
 does not, that comment is deleted at once, the batch stops and the error is "Bitbucket did not keep the comment as a draft; it was removed again" (when the
 deletion fails too, the error names the comment id to delete by hand). Edit: `PUT .../comments/{id}`; delete: `DELETE .../comments/{id}`. Tests use an
 injected transport (`SendFn`).
+
+### Round 7: comments are draft comments by default
+
+- Composer (line click, `c`, "Comment on file"): two-state control "Draft comment on <host>" (default) / "Private note", `Alt+P` flips it, last choice in
+  `localStorage` `vpr-note-mode`. Draft mode: Save stores the note and sends that single note via `POST /api/draft` (no dialog); labels "Save to draft review" /
+  "Save private note", hint "Only you can see a draft until you submit the review on GitHub." Sending shows "saving draft..."; failure keeps a private note with
+  the reason and "Retry as draft". Unavailable drafts (`draft.available === false`) or a single-commit view lock the control on Private note (reason shown).
+- Notes: "Move to draft review" (private) / "Make private" (deletes the remote comment via `/api/draft/comment/delete`, keeps the note). AI findings are added as
+  private notes. The batch dialog is now "Send all private notes to GitHub draft". No code path submits or publishes.
+- Right sidebar tabs (PR panel): Overview, Timeline, AI review (`role=tablist`, arrow keys, `i` jumps to AI review; selected tab in `sessionStorage` `vpr-side-tab`).
+  The AI review tab holds the run controls, estimate, repo rules, coverage, cache labels and findings; its label has an open-findings badge and a spinner while
+  running; a finished review announces through `#live` and does not switch tabs. The overview has no Stats section (the header Stats popover shows the same content).
 
 ### UI (web/js/draft.js)
 

@@ -65,7 +65,7 @@ Several browser tabs can show different PRs at once: `/api/state` and `/api/even
 1. Start on the landing page / inbox (your authored PRs and PRs waiting for your review, with their size) or pass a URL.
 2. Wait for the map: PR, groups, files. It fills in while the analysis runs.
 3. Press **Start review** and walk the files with `j`/`k` (Left/Right do not switch files any more). `v` marks a file reviewed, `e` explains the current
-   hunk, `h` or `a` asks a question about the selection, `?` shows all shortcuts. Click a line number (or press `c`) to add a private note; `n`/`N` jump to the next/previous finding, thread or note;
+   hunk, `h` or `a` asks a question about the selection, `?` shows all shortcuts. Click a line number (or press `c`) to comment: by default the comment is saved to your **draft review** on the host (only you can see it until you submit the review there), or switch the box to **Private note** (`Alt+P`); `i` opens the AI review tab; `n`/`N` jump to the next/previous finding, thread or note;
    `Shift+J`/`Shift+K` jump to the next/previous hunk; `g` switches between the Map and the List (the review order as an outline); `m` opens your notes; `o` opens the file in your editor.
 4. Optionally run the **AI review** with Claude Opus and/or Codex (button, or `--review`). It is private: shown only to you, never posted anywhere.
    Findings can be copied as comment text; where an agent is confident it proposes a replacement, and findings both agents report are marked as agreed.
@@ -74,7 +74,7 @@ Several browser tabs can show different PRs at once: `/api/state` and `/api/even
    Tick **Include repo rules** (or start with `--repo-rules`) to give the reviewers your `AGENTS.md` / `CLAUDE.md` / `CONTRIBUTING.md` from the base commit.
 
 The header is a status bar. Besides the review and mismatch chips it shows **CI** (passing, failing, running or none; click for the list of checks, which updates while it runs), the **stack** a PR belongs to
-(`↑ #123 · 2 ↓`: its parent and the open PRs built on it; click to open one in vpr), and a **Stats** button (lines by kind, tests per code line, largest files, risk mix, comments, PR age, AI cost and the review estimate; also under "Stats" in the overview).
+(`↑ #123 · 2 ↓`: its parent and the open PRs built on it; click to open one in vpr), and a **Stats** button (lines by kind, tests per code line, largest files, risk mix, comments, PR age, AI cost and the review estimate).
 When the PR links an issue, the overview lists it with a **Check against issue** button (one Sonnet call, about $0.02, only when you click): requirements that are missing, partial or unclear first, the ones met collapsed.
 Comment threads show as small icons in the diff gutter and file header; click one to peek. Notes can open the PR on the host at their line ("Open on GitHub at this line"); vpr copies the note so you can paste it as your own comment.
 
@@ -93,7 +93,8 @@ Switching PRs is instant for PRs already opened in this run: each analysed PR (m
 - **Notes and progress** (private notes, reviewed marks, dismissed findings) live in your browser's localStorage, per PR, not on disk elsewhere and never on the server. Reset them with **Reset my progress for this PR**
   (overview or notes popup). Use the same address (default port 7777) so the browser finds them again.
 
-- **Draft review on the host** (optional, explicit): **Save as draft review on GitHub** in the notes popup shows a preview of your notes (editable, one checkbox each) and then saves them as a
+- **Comments** (round 7): the box that opens on a line has two states, **Draft comment on GitHub** (default; Save sends that one comment to your pending review, no extra dialog) and **Private note** (kept in this browser). The choice is remembered (`vpr-note-mode`). If a send fails (e.g. the line is not in the diff) the text stays as a private note with the reason and **Retry as draft**. Each note has **Move to draft review** / **Make private**; AI findings are added as private notes. vpr never submits the review.
+- **Draft review on the host** (optional, explicit): **Send all private notes to GitHub draft** in the notes popup shows a preview of your notes (editable, one checkbox each) and then saves them as a
   *pending* review that only you can see; on Bitbucket (credentials needed, the token needs pull request write access) they become pending comments. vpr never submits or publishes anything: you press Submit on
   GitHub yourself. Notes that are saved carry a "draft on GitHub" marker; editing or deleting such a note updates or deletes its draft comment, and **Delete the draft review** undoes the whole draft. A line comment only
   works on a line that is part of the diff; GitHub's refusal is shown per note. On GitHub, files you marked **viewed** there show as reviewed, and the unchecked option **Also mark files as viewed on GitHub** (off by default)

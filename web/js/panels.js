@@ -1,10 +1,10 @@
 /* Side panel rendering (PR / group / file / commit). */
 import { $, md, mdi } from './dom.js';
 import { allChanges, diveGroup, startReview, stepCommit } from './nav.js';
-import { cacheRowHtml, editBtn, issueSectionHtml, statsBodyHtml, truncNote } from './extras.js';
+import { cacheRowHtml, editBtn, issueSectionHtml, truncNote } from './extras.js';
 import { focusFEdit } from './notes.js';
-import { estText, findingHtml, reviewSection } from './review.js';
-import { S, allCommits, commitCache, commitFiles, disp, estMin, fKind, fRisk, isCollapsed, linkCtx, model, openFindings, reviewedOf, ui, uiv, unresolved } from './state.js';
+import { findingHtml, reviewSection } from './review.js';
+import { S, agStatus, allCommits, openCards, commitCache, commitFiles, disp, estMin, fKind, fRisk, isCollapsed, linkCtx, model, openFindings, reviewedOf, ui, uiv, unresolved } from './state.js';
 import { hasMyProgress, progressStale, resetRowHtml } from './persist.js';
 import { RB, aiText, ago, dirname, dt, esc, fmtMin, ic, isBot, needsClamp, num, pathWbr, plural, statUnknown, worstSev } from './util.js';
 
@@ -51,14 +51,36 @@ export function fileRow(m, f, sha) {
   return `<div class="row" ${RB} data-act="selFile" data-path="${esc(f.path)}" title="${esc(f.path)}"><span class="dot ${esc(fRisk(f))}"></span><span class="nm">${fileMark(f.path)}${esc(disp(f.path))}${d ? ` <small>${esc(d)}</small>` : ''}</span>${sevBadge(openFindings(m, f.path))}${statHtml(sha ? commitStat(sha, f.path) : f)}</div>`;
 }
 
+
+// right-sidebar tabs: Overview, Timeline, AI review (roving tabindex, arrow keys handled in events.js)
+export const SIDE_TABS = ['overview', 'timeline', 'review'];
+export function reviewBadge() {
+  const run = (S.review_agents || []).some((a) => agStatus(a.id) === 'running');
+  const n = openCards().length;
+  return { run, n };
+}
+export function sideTabs(tl) {
+  const { run, n } = reviewBadge();
+  const t = (id, label, extra) => `<button class="tab ${ui.tab === id ? 'on' : ''}" role="tab" id="tab-${id}" aria-selected="${ui.tab === id}" aria-controls="tp-${id}" tabindex="${ui.tab === id ? 0 : -1}" data-act="tab" data-tab="${id}">${label}${extra || ''}</button>`;
+  const rv = (run ? '<span class="spinner xs" role="img" aria-label="review running"></span>' : '') + (n ? `<span class="chip" title="${plural(n, 'open finding')}" aria-label="${plural(n, 'open finding')}">${n}</span>` : '');
+  return `<div class="tabs" role="tablist" aria-label="Pull request details">${t('overview', 'Overview')}${t('timeline', 'Timeline', `<span class="chip">${tl}</span>`)}${t('review', 'AI review', rv)}</div>`;
+}
+const tabPanel = (id, html) => `<div class="tabpanel" role="tabpanel" id="tp-${id}" aria-labelledby="tab-${id}">${html}</div>`;
+// everything about reviews: run controls, estimate, repo rules, coverage, cache labels, findings
+export function reviewTab(m) {
+  return reviewSection(m);
+}
+
 export function prPanel(m) {
   const p = S.pr;
   if (!p) return `<div class="pn"><h2>Loading…</h2><div class="skel"></div><div class="skel" style="width:70%"></div></div>`;
   const nComments = (p.comments || []).length;
   const tl = allCommits().length + nComments;
   let h = `<div class="pn"><h2>${esc(p.title)}</h2><div class="sub"><span>#${esc(p.number)}</span><span>by ${esc(p.author)}</span><span>${ago(p.updated_at)}</span>${(p.reviewers || []).length ? `<span title="Reviewers">reviewers: ${esc(p.reviewers.join(', '))}</span>` : ''}</div>${(p.labels || []).length ? `<div class="chips">${p.labels.map((l) => `<span class="chip label">${esc(l)}</span>`).join('')}</div>` : ''}
-    <div class="tabs" role="tablist" aria-label="Pull request details"><button class="tab ${ui.tab === 'overview' ? 'on' : ''}" role="tab" aria-selected="${ui.tab === 'overview'}" data-act="tab" data-tab="overview">Overview</button><button class="tab ${ui.tab === 'timeline' ? 'on' : ''}" role="tab" aria-selected="${ui.tab === 'timeline'}" data-act="tab" data-tab="timeline">Timeline<span class="chip">${tl}</span></button></div>`;
-  if (ui.tab === 'timeline') return h + timelineTab(m) + '</div>';
+${sideTabs(tl)}`;
+  if (ui.tab === 'timeline') return h + tabPanel('timeline', timelineTab(m)) + '</div>';
+  if (ui.tab === 'review') return h + tabPanel('review', reviewTab(m)) + '</div>';
+  h += '<div class="tabpanel" role="tabpanel" id="tp-overview" aria-labelledby="tab-overview">';
   // overview
   const g = S.graph;
   h += `<h3>AI overview<span class="grow"></span></h3>`;
@@ -84,7 +106,6 @@ export function prPanel(m) {
   }
   if (progressStale()) h += `<div class="stalenote" role="note">Your saved notes or marks were made at an earlier commit of this PR: note anchors may have moved.</div>`;
   if (m.untestedMany) h += `<p class="empty" style="padding:0;margin:8px 0">${plural(m.untestedMany, 'code file')} ${m.untestedMany === 1 ? 'has' : 'have'} no test changes</p>`;
-  h += reviewSection(m);
   h += issueSectionHtml(m);
   if (p.body && p.body.trim()) h += `<details class="fold" ${!g ? 'open' : ''}><summary>PR description</summary><div class="in md">${md(p.body, linkCtx(''))}</div></details>`;
   h += descCheckHtml(m);
@@ -96,7 +117,6 @@ export function prPanel(m) {
     else h += hum.map((c) => commentHtml(c)).join('');
     if (bots.length) h += `<details class="fold" data-fold="bots"${ui.folds.has('bots') ? ' open' : ''}><summary>${bots.length} bot comment${bots.length > 1 ? 's' : ''}</summary><div class="in">${bots.map((c) => commentHtml(c)).join('')}</div></details>`;
   }
-  if (S.stats && S.stats.lines) h += `<details class="fold" data-fold="stats" ${ui.folds.has('stats') ? 'open' : ''}><summary>Stats</summary><div class="in">${statsBodyHtml(m, estText)}</div></details>`;
   h += `<h3>Details<span class="grow"></span></h3><dl class="kvs"><dt>Branch</dt><dd class="mono">${esc(p.base)} &larr; ${esc(p.head)}</dd><dt>Reviewers</dt><dd>${esc((p.reviewers || []).join(', ') || '—')}</dd>${(p.labels || []).length ? `<dt>Labels</dt><dd>${p.labels.map((l) => `<span class="chip label">${esc(l)}</span>`).join(' ')}</dd>` : ''}<dt>Assignees</dt><dd>${esc((p.assignees || []).join(', ') || '—')}</dd><dt>Created</dt><dd>${dt(p.created_at)}</dd><dt>Updated</dt><dd>${dt(p.updated_at)}</dd></dl>`;
   if (hasMyProgress()) h += `<div class="reana resetline">${resetRowHtml()}</div>`;
   if (cacheRowHtml()) h += `<div class="reana resetline">${cacheRowHtml()}</div>`;
@@ -105,7 +125,7 @@ export function prPanel(m) {
     const busyNow = ['fetching', 'categorizing', 'relating'].includes(S.stage);
     h += `<div class="reana">${ui.reanaArm ? `<span>This re-runs the AI analysis${esc(c)}.</span><button class="btn sm" data-act="reanalyzeGo">Re-analyze</button><button class="btn sm ghost" data-act="reanalyzeNo">Cancel</button>` : `<span>Analysis out of date or wrong?</span><button class="btn sm ghost lnkbtn" data-act="reanalyzeArm" ${busyNow ? 'disabled' : ''}>Re-analyze</button>${S.cache && S.cache.enabled ? '<span class="chint">bypasses the cache</span>' : ''}`}</div>`;
   }
-  return h + '</div>';
+  return h + '</div></div>';
 }
 export function descCheckHtml(m) {
   const dc = S.description_check;

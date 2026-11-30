@@ -2,7 +2,7 @@
 import { curPr, ensureCommit, getFile } from './api.js';
 import { $, PURIFY, md, mdi, noRemoteImages, relinkHtml } from './dom.js';
 import { allChanges, closeDiff, dvFiles, flashLine, stepCommit, stepFile, toggleReviewed } from './nav.js';
-import { draftChip, remoteTip } from './draft.js';
+import { composerHtml, draftChip, hasRemote, noteDraftActs, noteErrHtml, remoteTip } from './draft.js';
 import { editBtn } from './extras.js';
 import { explainHunk, focusFEdit, refsHtml } from './notes.js';
 import { commitStat, fileMark, keyList, riskTag, sevBadge, statHtml } from './panels.js';
@@ -37,9 +37,11 @@ export function fileThreadsHtml(path, thr, present) {
     return `<div class="fthr-i">${go}${threadHtml(t)}</div>`;
   }).join('')}</div>`;
 }
-export function noteBox(n) {
-  return `<tr class="note"><td colspan="4"><div class="callout note"><div class="ch">${ic('note')}<span class="ctag">Note &middot; private</span>${draftChip(n)}<span class="grow"></span>${editBtn(n.path, n.side === 'o' ? null : n.line, { short: true })}<button class="btn sm ghost" data-act="editNote" data-id="${n.id}" title="Edit this note.${esc(remoteTip(n, 'updates'))}">Edit</button><button class="btn sm ghost icon" data-act="delNote" data-id="${n.id}" title="Delete.${esc(remoteTip(n, 'deletes'))}" aria-label="Delete note">${ic('x')}</button></div><div class="md">${md(n.text)}</div></div></td></tr>`;
+export function noteCard(n) {
+  const rem = hasRemote(n);
+  return `<div class="callout note${rem ? ' isdraft' : ''}"><div class="ch">${ic('note')}<span class="ctag">${rem ? 'Draft comment' : 'Private note'}${n.line ? '' : ' &middot; file'}</span>${draftChip(n)}<span class="grow"></span>${n.line ? editBtn(n.path, n.side === 'o' ? null : n.line, { short: true }) : ''}${noteDraftActs(n)}<button class="btn sm ghost" data-act="editNote" data-id="${n.id}" title="Edit this note.${esc(remoteTip(n, 'updates'))}">Edit</button><button class="btn sm ghost icon" data-act="delNote" data-id="${n.id}" title="Delete.${esc(remoteTip(n, 'deletes'))}" aria-label="Delete note">${ic('x')}</button></div><div class="md">${md(n.text)}</div>${noteErrHtml(n)}</div>`;
 }
+export const noteBox = (n) => `<tr class="note"><td colspan="4">${noteCard(n)}</td></tr>`;
 export function diffRows(f, fnd, limit, isCommit, sha) {
   const rows = [];
   let count = 0, truncated = 0;
@@ -137,7 +139,7 @@ export function diffRows(f, fnd, limit, isCommit, sha) {
       });
       if (ts.length && peekOpen) rows.push(`<tr class="thr"><td colspan="4">${ts.map((t) => threadHtml(t, `data-path="${esc(f.path)}" data-lk="${esc(tkeys.join(','))}"`)).join('')}</td></tr>`);
       if (nb) nb.forEach((n) => { if (!(ed && ed.id === n.id) && !shownByCard(n)) rows.push(noteBox(n)); });
-      if (ed && ed.line && ed.side + ':' + ed.line === k) rows.push(`<tr class="noteed"><td colspan="4"><div class="callout note editing"><div class="ch">${ic('note')}<span class="ctag">${ed.id ? 'Edit note' : 'Note'} &middot; private</span><span class="chint">Enter saves, Shift+Enter newline, Esc cancels</span></div><textarea class="note-ta" rows="2" aria-label="Private note for ${esc(f.path)}:${esc(ed.line)}" placeholder="Your note for ${esc(f.path)}:${esc(ed.line)}">${esc(ed.draft || '')}</textarea></div></td></tr>`);
+      if (ed && ed.line && ed.side + ':' + ed.line === k) rows.push(`<tr class="noteed"><td colspan="4">${composerHtml(ed, f.path + ':' + ed.line)}</td></tr>`);
     }
   });
   const orphan = (fnd || []).filter((c) => !placed.has(c.key));
@@ -263,7 +265,11 @@ export function renderDiff() {
     }
     const thrAll = isCommit ? [] : (m.threads.get(f.path) || []);
     const fthr = thrAll.length && ui.fileThr.has(f.path) ? fileThreadsHtml(f.path, thrAll, dv && dv.present ? dv.present : new Set()) : '';
-    body = (sumBox ? '' : fl.chips.length ? `<div class="dv-flags">${fl.chips.join('')}</div>` : '') + fthr + sumBox + fl.more + commitBox + main;
+    const fed = ui.noteEdit && !ui.noteEdit.line && ui.noteEdit.path === f.path && !ui.noteEdit.commit && !isCommit ? ui.noteEdit : null;
+    const fnotes = isCommit ? [] : notesNow().filter((n) => n.path === f.path && !n.commit && !n.line && !(fed && fed.id === n.id));
+    const cmtBar = isCommit ? '' : `<div class="dv-hint"><span>Click a line number or press <span class="kbd">c</span> to comment</span><button class="btn sm ghost" data-act="noteFile">Comment on file</button></div>` +
+      (fed ? `<div class="fcomp">${composerHtml(fed, f.path)}</div>` : '') + fnotes.map((n) => `<div class="fcomp">${noteCard(n)}</div>`).join('');
+    body = cmtBar + (sumBox ? '' : fl.chips.length ? `<div class="dv-flags">${fl.chips.join('')}</div>` : '') + fthr + sumBox + fl.more + commitBox + main;
   }
   const nav = (() => {
     if (isCommit) return `<div class="grp">Files in ${esc(c ? c.short_sha : '')}</div>` + paths.map((p) => navRow(m, p, p === d.path, d.commit)).join('');

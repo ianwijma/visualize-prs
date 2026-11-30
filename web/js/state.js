@@ -27,7 +27,7 @@ export function prStore(url) { if (!prStores.has(url)) prStores.set(url, { expla
 
 export function resetUi() {
   Object.assign(ui, {
-    sel: { type: 'pr' }, tab: 'overview', focus: null, diff: null, search: '', commit: null,
+    sel: { type: 'pr' }, tab: readTab(), focus: null, diff: null, search: '', commit: null,
     collapseDefault: null, override: new Map(), dismissed: new Set(), pending: new Map(), rvT0: new Map(), rvSel: null, rvFilter: 'all', fEdit: null,
     drawer: false, panelTop: true, diffLimit: 3000, watchDismissed: null, searchIdx: 0, reviewed: new Set(), seen: new Set(), restored: false, boundUrl: null, jump: null, // reviewed/seen: persisted per PR by persist.js (localStorage, optional)
     sinceMode: false, explain: new Map(), noiseOpen: new Set(), openThreads: new Set(), peek: new Set(), fileThr: new Set(), listFold: new Set(), clampOpen: new Set(), folds: new Set(), noteEdit: null, pop: null, patOpen: false, curHunk: null, resetArm: false, draftDelArm: false, clearArm: false, icBusy: false, patDone: new Set(),
@@ -38,6 +38,10 @@ export function resetUi() {
 resetUi();
 // ui.js registers refresh() here (keeps this module free of imports from the UI layer)
 export const hooks = { refresh: () => {} };
+// right-sidebar tab (overview | timeline | review): remembered for this browser session
+export const TAB_KEY = 'vpr-side-tab';
+export function readTab() { try { const v = sessionStorage.getItem(TAB_KEY); return v === 'timeline' || v === 'review' ? v : 'overview'; } catch (e) { return 'overview'; } }
+export function setTab(t) { ui.tab = t; try { sessionStorage.setItem(TAB_KEY, t); } catch (e) { /* no storage: this page only */ } }
 export const bump = () => { uiv++; hooks.refresh(); };
 
 // derived fields are attached to EVERY new state object (polls and SSE swap S wholesale)

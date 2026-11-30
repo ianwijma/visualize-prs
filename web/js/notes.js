@@ -1,22 +1,24 @@
 /* Private notes, finding notes, explain / ask. */
 import { errText, postAsk } from './api.js';
 import { $, announce, md, toast } from './dom.js';
-import { hasRemote, syncRemoteEdit, deleteNoteAction } from './draft.js';
+import { effMode, hasRemote, sendToDraft, syncRemoteEdit, deleteNoteAction } from './draft.js';
 import { captureFocus, restoreFocus } from './focus.js';
 import { cardRef, cardText, sugBlock } from './review.js';
 import { S, bump, disp, isBb, mkNote, model, notesNow, ui } from './state.js';
 import { esc, lineRef, notesToMarkdown } from './util.js';
 
-/* private notes (client side only, never posted) */
+/* comments: saved locally, and in draft mode also sent to the pending review (never submitted). Private notes stay in this browser. */
 export function saveNote() {
   const e = ui.noteEdit; if (!e) return;
   const text = (e.draft || '').trim();
   const l = notesNow();
-  let remote = null;
-  if (e.id) { const n = l.find((x) => x.id === e.id); if (n) { if (!text) { ui.noteEdit = null; deleteNoteAction(n.id); return; } if (n.text !== text && hasRemote(n)) remote = n; n.text = text; } }
-  else if (text) l.push(mkNote({ path: e.path, line: e.line, side: e.side, commit: e.commit || null, quote: e.quote || '', text }));
+  const draftIt = effMode(e) === 'draft'; // Save = also send this one note to the draft review (the composer is the preview)
+  let remote = null, send = null;
+  if (e.id) { const n = l.find((x) => x.id === e.id); if (n) { if (!text) { ui.noteEdit = null; deleteNoteAction(n.id); return; } if (n.text !== text && hasRemote(n)) remote = n; n.text = text; if (!hasRemote(n) && draftIt) send = n; } }
+  else if (text) { const n = mkNote({ path: e.path, line: e.line || null, side: e.side || 'n', commit: e.commit || null, quote: e.quote || '', text }); l.push(n); if (draftIt && !n.commit) send = n; }
   ui.noteEdit = null; bump();
   if (remote) syncRemoteEdit(remote); // the note is in the user's private draft: update that comment too
+  if (send) sendToDraft(send);
 }
 export function addFindingNote(c) {
   const l = notesNow();

@@ -815,3 +815,24 @@ tr.hasthr.del td.ln + td.ln { padding-left: var(--sp-4); }
 .updabout { margin-top: var(--sp-5); border-top: 1px solid var(--border-soft); padding-top: var(--sp-4); }
 .updabout h4 { margin: 0 0 var(--sp-3); }
 .updrow { display: flex; align-items: center; flex-wrap: wrap; gap: var(--sp-5); font-size: var(--fs-13); }
+
+/* ---- round 7: comment composer (draft review / private note), diff hint, sidebar tabs ---- */
+.callout.note.isdraft { --c: var(--accent); }
+.nmode { display: inline-flex; flex-wrap: wrap; border: 1px solid var(--border); border-radius: var(--r-pill); overflow: hidden; margin: var(--sp-2) 0 var(--sp-3); max-width: 100%; }
+.nmode .seg { background: var(--bg); color: var(--text-dim); border: 0; padding: 0 var(--sp-5); height: 26px; font: var(--fw-600) var(--fs-12) var(--sans); cursor: pointer; }
+.nmode .seg + .seg { border-left: 1px solid var(--border); }
+.nmode .seg:hover:not(:disabled) { color: var(--text); }
+.nmode .seg.on { background: var(--accent-bg); color: var(--accent); }
+.nmode .seg:disabled { cursor: not-allowed; opacity: .55; }
+.nmode .seg:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.callout .nmreason { display: block; margin: 0 0 var(--sp-3); }
+.callout .nmhint { margin-top: var(--sp-3); }
+.dv-hint { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-3) var(--sp-4); max-width: var(--diff-max); margin-bottom: var(--sp-3); font-size: var(--fs-12); color: var(--text-faint); }
+.fcomp { max-width: var(--diff-max); margin-bottom: var(--sp-4); }
+.errbox.sm { margin-top: var(--sp-3); }
+.draftchip .spinner { margin-right: var(--sp-2); }
+.tab { display: inline-flex; align-items: center; gap: var(--sp-2); }
+.tab:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.tab .spinner { margin-left: var(--sp-3); }
+.tabs { flex-wrap: wrap; }
+.tabpanel:focus { outline: none; }
