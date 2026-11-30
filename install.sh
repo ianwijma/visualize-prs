@@ -7,21 +7,25 @@
 #   --pre            also consider pre-releases            (VPR_PRE=1)
 #   --version X.Y.Z  install exactly this version          (VPR_VERSION=X.Y.Z)
 #   --dir PATH       install into PATH, default ~/.local/bin (VPR_INSTALL_DIR=PATH)
+#   --no-modify-path do not add the install directory to your shell's startup file (VPR_NO_MODIFY_PATH=1)
 #
 # It downloads the archive for this platform from the GitHub release, checks it against the release's SHA256SUMS.txt,
-# and puts the `vpr` binary in the install directory. Nothing else is changed. Linux and macOS, plus Git Bash on Windows.
+# and puts the `vpr` binary in the install directory. If that directory is not on your PATH, one line is added to your
+# shell's startup file (~/.bashrc, ~/.zshrc, fish config or ~/.profile); nothing else is changed. Linux and macOS, plus Git Bash on Windows.
 set -euo pipefail
 
 # Everything runs from main, called on the last line, so a download that was cut off halfway runs nothing.
 main() {
   local repo="ianwijma/visualize-prs"
   local pre="${VPR_PRE:-}" version="${VPR_VERSION:-}" dir="${VPR_INSTALL_DIR:-$HOME/.local/bin}"
+  local no_path="${VPR_NO_MODIFY_PATH:-}"
   while [[ $# -gt 0 ]]; do
     case "$1" in
       --pre) pre=1 ;;
       --version) version="${2:?--version needs a value}"; shift ;;
+      --no-modify-path) no_path=1 ;;
       --dir) dir="${2:?--dir needs a value}"; shift ;;
-      -h | --help) sed -n '2,12p' "${BASH_SOURCE[0]:-/dev/null}" 2>/dev/null | sed 's/^# \{0,1\}//'; return 0 ;;
+      -h | --help) sed -n '2,14p' "${BASH_SOURCE[0]:-/dev/null}" 2>/dev/null | sed 's/^# \{0,1\}//'; return 0 ;;
       *) die "unknown option: $1" ;;
     esac
     shift
@@ -88,20 +92,69 @@ main() {
   mv -f "$dir/.$exe.new.$$" "$dir/$exe"
 
   say "Installed vpr ${version} to ${dir}/${exe}"
+  local path_note=""
   case ":${PATH}:" in
     *":${dir}:"*) ;;
-    *) say "Note: ${dir} is not on your PATH. Add it, for example:  export PATH=\"${dir}:\$PATH\"" ;;
+    *)
+      if [[ -n "$no_path" ]]; then
+        path_note="${dir} is not on your PATH. Add it:  export PATH=\"${dir}:\$PATH\""
+      else
+        add_to_path "$dir"
+      fi
+      ;;
   esac
-  local missing=()
-  command -v gh >/dev/null 2>&1 || missing+=("gh (GitHub PRs)")
-  command -v claude >/dev/null 2>&1 || missing+=("claude (the AI analysis)")
-  if [[ ${#missing[@]} -gt 0 ]]; then say "vpr also needs these on your PATH: ${missing[*]}"; fi
+  [[ -z "$path_note" ]] || say "$path_note"
+
+  # The tools vpr drives. It works without the optional ones.
+  local missing=0
+  tool gh required "reads GitHub pull requests with your own login" "https://cli.github.com  (then: gh auth login)"
+  tool claude required "the AI analysis and review, through your Claude login" "https://claude.com/claude-code"
+  tool codex optional "a second AI reviewer next to Claude" "https://github.com/openai/codex"
+  tool git optional "open-in-editor and stack detection from a local checkout" "https://git-scm.com/downloads"
+  if [[ "$missing" -gt 0 ]]; then say "Install the missing tools above, then:"; fi
   say "Run:  vpr <pull request URL>"
 }
 
 say() { printf '%s\n' "$*"; }
 die() { printf 'install.sh: %s\n' "$*" >&2; exit 1; }
 need() { command -v "$1" >/dev/null 2>&1 || die "\`$1\` is required"; }
+
+# tool <name> <required|optional> <what for> <where to get it>: reports a tool that is not installed.
+tool() {
+  command -v "$1" >/dev/null 2>&1 && return 0
+  if [[ "$missing" -eq 0 ]]; then say ""; say "Not found on this machine:"; fi
+  missing=$((missing + 1))
+  say "  $1 ($2): $3"
+  say "      install: $4"
+}
+
+# add_to_path <dir>: appends one PATH line to the startup file of the user's shell, once.
+add_to_path() {
+  local d="$1" shell rc line shown
+  shell="$(basename "${SHELL:-}")"
+  shown="${d/#$HOME/\$HOME}"
+  case "$shell" in
+    zsh) rc="${ZDOTDIR:-$HOME}/.zshrc"; line="export PATH=\"${shown}:\$PATH\"" ;;
+    bash)
+      rc="$HOME/.bashrc"
+      # macOS terminals start bash as a login shell, which reads ~/.bash_profile instead.
+      if [[ "$(uname -s)" == Darwin || ! -f "$rc" ]] && [[ -f "$HOME/.bash_profile" ]]; then rc="$HOME/.bash_profile"; fi
+      line="export PATH=\"${shown}:\$PATH\""
+      ;;
+    fish) rc="${XDG_CONFIG_HOME:-$HOME/.config}/fish/config.fish"; line="fish_add_path \"${shown}\"" ;;
+    *) rc="$HOME/.profile"; line="export PATH=\"${shown}:\$PATH\"" ;;
+  esac
+  if [[ -f "$rc" ]] && grep -qF "$line" "$rc"; then
+    say "${d} is already set up in ${rc}. Open a new terminal to use vpr."
+    return 0
+  fi
+  if mkdir -p "$(dirname "$rc")" && printf '\n# Added by the vpr installer\n%s\n' "$line" >> "$rc"; then
+    say "Added ${d} to your PATH in ${rc}."
+    say "Open a new terminal, or run this now:  ${line/\$HOME/$HOME}"
+  else
+    say "Could not write ${rc}. Add this line to your shell's startup file:  ${line}"
+  fi
+}
 
 fetch() { curl -fsSL --proto '=https' --proto-redir '=https' --retry 2 -o "$2" "$1"; }
 

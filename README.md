@@ -15,7 +15,10 @@ curl -fsSL https://raw.githubusercontent.com/ianwijma/visualize-prs/develop/inst
 ```
 
 This installs the latest release for your platform into `~/.local/bin` after checking its SHA-256 (Linux, macOS, Git Bash on
-Windows). Options go after `bash -s --`: `--pre` (include pre-releases), `--version X.Y.Z`, `--dir PATH`. Run it again to update.
+Windows). If that folder is not on your PATH, the installer adds one line to your shell's startup file (`~/.bashrc`, `~/.zshrc`, fish
+config or `~/.profile`) and tells you; `--no-modify-path` only prints the line. It also lists which of `gh`, `claude`, `codex`
+and `git` are missing, what each is for and where to get it. Other options, after `bash -s --`: `--pre` (include pre-releases),
+`--version X.Y.Z`, `--dir PATH`. Run it again to update.
 
 From source: `cargo install --path .`
 
