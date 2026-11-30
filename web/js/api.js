@@ -4,6 +4,7 @@ import { loadProgress } from './persist.js';
 import { loadSession, renderInbox } from './inbox.js';
 import { resetGraph } from './map.js';
 import { announceCi } from './extras.js';
+import { syncDraftFromState } from './draft.js';
 import { mock, mockBase, mockPost, mockRun, mockSession, mockState } from './mock.js';
 import { closeDiffDom, openDiff } from './nav.js';
 import { MOCK, S, annotate, bump, bumpUiv, commitCache, disp, inbox, model, notesNow, prStore, qs, resetUi, setConnErr, setInbox, setInboxLoading, setMOCK, setS, setSessionData, ui } from './state.js';
@@ -244,12 +245,13 @@ export function onState(st) {
     }
     lastRev = { k, s: eff };
   }
-  st._sig = JSON.stringify([st.stage, st.error, st.pr, st.graph, st.reviews, st.review_agents, st.watch && { ...st.watch, checked_at: undefined }, st.description_check, st.since_review, st.patterns, st.review_context, st.ci, st.stack, st.linked_issues, st.issue_check, st.repo_rules, st.local, st.editor, st.cache, st.truncations, st.stats, st.review_estimate, st.files.map((f) => [f.path, f.status, f.additions, f.deletions, f.analysis, f.binary, f.truncated, f.note, f.noise_ratio, f.untested])]);
+  st._sig = JSON.stringify([st.stage, st.error, st.pr, st.graph, st.reviews, st.review_agents, st.watch && { ...st.watch, checked_at: undefined }, st.description_check, st.since_review, st.patterns, st.review_context, st.ci, st.stack, st.linked_issues, st.issue_check, st.repo_rules, st.local, st.editor, st.cache, st.truncations, st.stats, st.review_estimate, st.draft, st.files.map((f) => [f.path, f.status, f.additions, f.deletions, f.analysis, f.binary, f.truncated, f.note, f.noise_ratio, f.untested, f.viewed_remote])]);
   const sessSig = st.stage + '|' + Object.values(st.reviews || {}).map((r) => r && r.status).join();
   if (lastSessSig !== null && lastSessSig !== sessSig && !MOCK) loadSession(); // the "This session" list shows stage / review status
   lastSessSig = sessSig;
   setS(st);
   bindPr();
+  syncDraftFromState(); // draft comments of the host appear as notes; remote "viewed" marks show as reviewed
   trackRuns(st);
   if (firstState) {
     firstState = false;

@@ -174,6 +174,7 @@ impl Cur {
             noise_ratio: 0.0,
             hint: String::new(),
             untested: false,
+            viewed_remote: None,
             note: if self.excluded { EXCLUDED_NOTE.into() } else { String::new() },
         })
     }

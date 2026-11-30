@@ -2,6 +2,7 @@
 import { curPr, ensureCommit, getFile } from './api.js';
 import { $, PURIFY, md, mdi, noRemoteImages, relinkHtml } from './dom.js';
 import { allChanges, closeDiff, dvFiles, flashLine, stepCommit, stepFile, toggleReviewed } from './nav.js';
+import { draftChip, remoteTip } from './draft.js';
 import { editBtn } from './extras.js';
 import { explainHunk, focusFEdit, refsHtml } from './notes.js';
 import { commitStat, fileMark, keyList, riskTag, sevBadge, statHtml } from './panels.js';
@@ -37,7 +38,7 @@ export function fileThreadsHtml(path, thr, present) {
   }).join('')}</div>`;
 }
 export function noteBox(n) {
-  return `<tr class="note"><td colspan="4"><div class="callout note"><div class="ch">${ic('note')}<span class="ctag">Note &middot; private</span><span class="grow"></span>${editBtn(n.path, n.side === 'o' ? null : n.line, { short: true })}<button class="btn sm ghost" data-act="editNote" data-id="${n.id}">Edit</button><button class="btn sm ghost icon" data-act="delNote" data-id="${n.id}" title="Delete" aria-label="Delete note">${ic('x')}</button></div><div class="md">${md(n.text)}</div></div></td></tr>`;
+  return `<tr class="note"><td colspan="4"><div class="callout note"><div class="ch">${ic('note')}<span class="ctag">Note &middot; private</span>${draftChip(n)}<span class="grow"></span>${editBtn(n.path, n.side === 'o' ? null : n.line, { short: true })}<button class="btn sm ghost" data-act="editNote" data-id="${n.id}" title="Edit this note.${esc(remoteTip(n, 'updates'))}">Edit</button><button class="btn sm ghost icon" data-act="delNote" data-id="${n.id}" title="Delete.${esc(remoteTip(n, 'deletes'))}" aria-label="Delete note">${ic('x')}</button></div><div class="md">${md(n.text)}</div></div></td></tr>`;
 }
 export function diffRows(f, fnd, limit, isCommit, sha) {
   const rows = [];

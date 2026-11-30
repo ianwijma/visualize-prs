@@ -1566,8 +1566,14 @@ pub fn parse_codex_tokens(text: &str) -> Option<u64> {
 /// also when the task is aborted.
 fn scratch_dir() -> std::io::Result<tempfile::TempDir> {
     let base = std::env::var_os("XDG_RUNTIME_DIR").map(std::path::PathBuf::from).filter(|p| p.is_dir()).unwrap_or_else(std::env::temp_dir);
-    use std::os::unix::fs::PermissionsExt as _;
-    tempfile::Builder::new().prefix("vpr-codex-").permissions(std::fs::Permissions::from_mode(0o700)).tempdir_in(base)
+    let mut b = tempfile::Builder::new();
+    b.prefix("vpr-codex-");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        b.permissions(std::fs::Permissions::from_mode(0o700));
+    }
+    b.tempdir_in(base)
 }
 
 /// Kills a whole process group on drop (codex spawns helpers; `kill_on_drop` only reaches the direct child).
@@ -1582,10 +1588,14 @@ impl KillGroup {
 impl Drop for KillGroup {
     fn drop(&mut self) {
         if let Some(pid) = self.0 {
+            #[cfg(unix)]
             // SAFETY: plain kill(2) on the group we created with process_group(0).
             unsafe {
                 libc::kill(-(pid as i32), libc::SIGKILL);
             }
+            // Windows has no process groups here: `kill_on_drop` reaches the direct child only.
+            #[cfg(not(unix))]
+            let _ = pid;
         }
     }
 }
@@ -1656,8 +1666,9 @@ pub async fn codex_call(model: Option<&str>, prompt: &str, schema: &Value, timeo
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .kill_on_drop(true)
-        .process_group(0);
+        .kill_on_drop(true);
+    #[cfg(unix)]
+    cmd.process_group(0);
     crate::provider::harden(&mut cmd);
     let mut child = cmd.spawn().map_err(|e| {
         if e.kind() == std::io::ErrorKind::NotFound {
@@ -1695,9 +1706,19 @@ pub async fn codex_call(model: Option<&str>, prompt: &str, schema: &Value, timeo
 
 /// `which`-style PATH lookup for an executable.
 pub fn on_path(bin: &str) -> bool {
-    use std::os::unix::fs::PermissionsExt;
     std::env::var_os("PATH").is_some_and(|paths| {
-        std::env::split_paths(&paths).any(|d| std::fs::metadata(d.join(bin)).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0))
+        std::env::split_paths(&paths).any(|d| {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::metadata(d.join(bin)).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+            }
+            #[cfg(not(unix))]
+            {
+                // Windows: executables carry an extension (claude.exe, codex.cmd).
+                ["", ".exe", ".cmd", ".bat", ".com"].iter().any(|ext| std::fs::metadata(d.join(format!("{bin}{ext}"))).is_ok_and(|m| m.is_file()))
+            }
+        })
     })
 }
 

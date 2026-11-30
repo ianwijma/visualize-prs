@@ -12,6 +12,7 @@
 
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use std::io::{Read, Write};
+#[cfg(unix)]
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
@@ -38,9 +39,45 @@ pub struct Cache {
     dir: Option<PathBuf>,
 }
 
+#[cfg(unix)]
 fn uid() -> u32 {
     // SAFETY: geteuid has no preconditions.
     unsafe { libc::geteuid() }
+}
+
+/// Windows: the temp folder is already per user (ACLs), so the cache directory is named `vpr-cache-0` and the owner and
+/// mode checks below are skipped.
+#[cfg(not(unix))]
+fn uid() -> u32 {
+    0
+}
+
+#[cfg(unix)]
+fn owned_by_us(m: &std::fs::Metadata) -> bool {
+    m.uid() == uid()
+}
+
+#[cfg(not(unix))]
+fn owned_by_us(_: &std::fs::Metadata) -> bool {
+    true
+}
+
+/// Writable by group or others (never true where there are no Unix modes).
+#[cfg(unix)]
+fn open_to_others(m: &std::fs::Metadata) -> bool {
+    m.mode() & 0o022 != 0
+}
+
+#[cfg(not(unix))]
+fn open_to_others(_: &std::fs::Metadata) -> bool {
+    false
+}
+
+/// What the cache key is scoped by: entries written by another vpr version are never read (their format or prompts may differ).
+const VPR_VERSION: &str = env!("CARGO_PKG_VERSION");
+
+fn scoped(version: &str, key: &str) -> String {
+    format!("vpr {version}|{key}")
 }
 
 /// FNV-1a 64 bit: a stable file-name hash (not security relevant: the key inside the file is compared on read).
@@ -99,11 +136,21 @@ impl Cache {
 
     /// Entry for `key` (any string identifying PR, head sha and models). Never trusts the file: `None` on any problem.
     pub fn get<T: DeserializeOwned>(&self, kind: &str, pr: &str, key: &str) -> Option<(T, String)> {
+        self.get_as(VPR_VERSION, kind, pr, key)
+    }
+
+    fn get_as<T: DeserializeOwned>(&self, version: &str, kind: &str, pr: &str, key: &str) -> Option<(T, String)> {
+        let key = scoped(version, key);
+        let key = key.as_str();
         let dir = self.dir.as_ref()?;
         let path = dir.join(file_name(kind, pr, key));
-        let mut f = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(&path).ok()?;
+        let mut opts = std::fs::OpenOptions::new();
+        opts.read(true);
+        #[cfg(unix)]
+        opts.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+        let mut f = opts.open(&path).ok()?;
         let meta = f.metadata().ok()?;
-        if !meta.is_file() || meta.uid() != uid() || meta.len() > MAX_FILE_BYTES || meta.mode() & 0o022 != 0 {
+        if !meta.is_file() || !owned_by_us(&meta) || meta.len() > MAX_FILE_BYTES || open_to_others(&meta) {
             return None;
         }
         if let Ok(modified) = meta.modified() {
@@ -122,6 +169,12 @@ impl Cache {
 
     /// Store an entry (atomically). Errors are returned for logging only; a failed save never fails the caller.
     pub fn put<T: Serialize>(&self, kind: &str, pr: &str, key: &str, data: &T, saved_at: &str) -> std::io::Result<()> {
+        self.put_as(VPR_VERSION, kind, pr, key, data, saved_at)
+    }
+
+    fn put_as<T: Serialize>(&self, version: &str, kind: &str, pr: &str, key: &str, data: &T, saved_at: &str) -> std::io::Result<()> {
+        let key = scoped(version, key);
+        let key = key.as_str();
         let Some(dir) = &self.dir else { return Ok(()) };
         let env = Envelope { v: VERSION, kind: kind.to_string(), key: key.to_string(), saved_at: saved_at.to_string(), data };
         let bytes = serde_json::to_vec(&env).map_err(std::io::Error::other)?;
@@ -165,7 +218,7 @@ impl Cache {
             }
             let Ok(meta) = std::fs::symlink_metadata(e.path()) else { continue };
             let old = meta.modified().ok().and_then(|m| SystemTime::now().duration_since(m).ok()).is_some_and(|a| a > max_age);
-            if old && meta.is_file() && meta.uid() == uid() && std::fs::remove_file(e.path()).is_ok() {
+            if old && meta.is_file() && owned_by_us(&meta) && std::fs::remove_file(e.path()).is_ok() {
                 n += 1;
             }
         }
@@ -174,7 +227,7 @@ impl Cache {
 }
 
 fn is_our_file(p: &Path) -> bool {
-    std::fs::symlink_metadata(p).is_ok_and(|m| m.is_file() && m.uid() == uid())
+    std::fs::symlink_metadata(p).is_ok_and(|m| m.is_file() && owned_by_us(&m))
 }
 
 /// Create (0700) or verify the cache directory: a directory, not a symlink, owned by us, not open to group or others.
@@ -188,16 +241,21 @@ fn ensure_dir(dir: &Path) -> std::io::Result<()> {
             if !m.is_dir() {
                 return Err(bad("is not a directory"));
             }
-            if m.uid() != uid() {
+            if !owned_by_us(&m) {
                 return Err(bad("is owned by another user"));
             }
+            #[cfg(unix)]
             if m.mode() & 0o077 != 0 {
                 // Ours but too open: tighten it rather than trusting what others may have put there.
                 std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
             }
         }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            std::fs::DirBuilder::new().mode(0o700).create(dir)?;
+            #[allow(unused_mut)]
+            let mut b = std::fs::DirBuilder::new();
+            #[cfg(unix)]
+            b.mode(0o700);
+            b.create(dir)?;
             // Re-check what we created (a race could have put something else there).
             return ensure_dir_existing(dir);
         }
@@ -208,13 +266,17 @@ fn ensure_dir(dir: &Path) -> std::io::Result<()> {
 
 fn ensure_dir_existing(dir: &Path) -> std::io::Result<()> {
     let m = std::fs::symlink_metadata(dir)?;
-    if m.file_type().is_symlink() || !m.is_dir() || m.uid() != uid() || m.mode() & 0o077 != 0 {
+    #[cfg(unix)]
+    let too_open = m.mode() & 0o077 != 0;
+    #[cfg(not(unix))]
+    let too_open = false;
+    if m.file_type().is_symlink() || !m.is_dir() || !owned_by_us(&m) || too_open {
         return Err(std::io::Error::other(format!("{}: unsafe after creation", dir.display())));
     }
     Ok(())
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 
@@ -251,21 +313,22 @@ mod tests {
         let dir = base.path().join(format!("vpr-cache-{}", uid()));
         let pr = "https://github.com/o/r/pull/1";
         c.put("analysis", pr, "k", &Data { a: 1 }, "t").unwrap();
-        let path = dir.join(file_name("analysis", pr, "k"));
+        let sk = scoped(VPR_VERSION, "k");
+        let path = dir.join(file_name("analysis", pr, &sk));
         // garbage
         std::fs::write(&path, b"{not json").unwrap();
         assert!(c.get::<Data>("analysis", pr, "k").is_none());
         // unknown field
-        std::fs::write(&path, br#"{"v":1,"kind":"analysis","key":"k","saved_at":"t","data":{"a":1},"extra":1}"#).unwrap();
+        std::fs::write(&path, format!(r#"{{"v":1,"kind":"analysis","key":"{sk}","saved_at":"t","data":{{"a":1}},"extra":1}}"#)).unwrap();
         assert!(c.get::<Data>("analysis", pr, "k").is_none());
         // wrong shape of data
-        std::fs::write(&path, br#"{"v":1,"kind":"analysis","key":"k","saved_at":"t","data":{"a":"x"}}"#).unwrap();
+        std::fs::write(&path, format!(r#"{{"v":1,"kind":"analysis","key":"{sk}","saved_at":"t","data":{{"a":"x"}}}}"#)).unwrap();
         assert!(c.get::<Data>("analysis", pr, "k").is_none());
         // wrong version
-        std::fs::write(&path, br#"{"v":2,"kind":"analysis","key":"k","saved_at":"t","data":{"a":1}}"#).unwrap();
+        std::fs::write(&path, format!(r#"{{"v":2,"kind":"analysis","key":"{sk}","saved_at":"t","data":{{"a":1}}}}"#)).unwrap();
         assert!(c.get::<Data>("analysis", pr, "k").is_none());
         // good again
-        std::fs::write(&path, br#"{"v":1,"kind":"analysis","key":"k","saved_at":"t","data":{"a":1}}"#).unwrap();
+        std::fs::write(&path, format!(r#"{{"v":1,"kind":"analysis","key":"{sk}","saved_at":"t","data":{{"a":1}}}}"#)).unwrap();
         assert!(c.get::<Data>("analysis", pr, "k").is_some());
         // a group- or world-writable file is not trusted
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o666)).unwrap();
@@ -284,8 +347,9 @@ mod tests {
         let dir = base.path().join(format!("vpr-cache-{}", uid()));
         let pr = "https://github.com/o/r/pull/1";
         let outside = base.path().join("outside.json");
-        std::fs::write(&outside, br#"{"v":1,"kind":"analysis","key":"k","saved_at":"t","data":{"a":1}}"#).unwrap();
-        std::os::unix::fs::symlink(&outside, dir.join(file_name("analysis", pr, "k"))).unwrap();
+        let sk = scoped(VPR_VERSION, "k");
+        std::fs::write(&outside, format!(r#"{{"v":1,"kind":"analysis","key":"{sk}","saved_at":"t","data":{{"a":1}}}}"#)).unwrap();
+        std::os::unix::fs::symlink(&outside, dir.join(file_name("analysis", pr, &sk))).unwrap();
         assert!(c.get::<Data>("analysis", pr, "k").is_none(), "a symlinked entry is ignored");
         // writing replaces the link itself (rename), never writes through it
         c.put("analysis", pr, "k", &Data { a: 5 }, "t").unwrap();
@@ -337,5 +401,18 @@ mod tests {
         assert_eq!(c.clear(None), 0);
         assert_eq!(Cache::disabled().clear(None), 0);
         assert!(Cache::disabled().get::<Data>("a", "b", "c").is_none());
+    }
+
+    #[test]
+    fn entries_of_another_vpr_version_are_never_read() {
+        let base = tmp();
+        let c = Cache::open_in(base.path());
+        let pr = "https://github.com/o/r/pull/1";
+        c.put_as("0.0.1", "analysis", pr, "k", &Data { a: 1 }, "t").unwrap();
+        assert!(c.get_as::<Data>("0.0.1", "analysis", pr, "k").is_some());
+        assert!(c.get::<Data>("analysis", pr, "k").is_none(), "an entry from another version is invisible");
+        c.put("analysis", pr, "k", &Data { a: 2 }, "t").unwrap();
+        assert_eq!(c.get::<Data>("analysis", pr, "k").unwrap().0.a, 2);
+        assert_eq!(c.get_as::<Data>("0.0.1", "analysis", pr, "k").unwrap().0.a, 1, "both live side by side until they age out");
     }
 }

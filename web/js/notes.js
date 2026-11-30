@@ -1,6 +1,7 @@
 /* Private notes, finding notes, explain / ask. */
 import { errText, postAsk } from './api.js';
 import { $, announce, md, toast } from './dom.js';
+import { hasRemote, syncRemoteEdit, deleteNoteAction } from './draft.js';
 import { captureFocus, restoreFocus } from './focus.js';
 import { cardRef, cardText, sugBlock } from './review.js';
 import { S, bump, disp, isBb, mkNote, model, notesNow, ui } from './state.js';
@@ -11,9 +12,11 @@ export function saveNote() {
   const e = ui.noteEdit; if (!e) return;
   const text = (e.draft || '').trim();
   const l = notesNow();
-  if (e.id) { const n = l.find((x) => x.id === e.id); if (n) { if (text) n.text = text; else l.splice(l.indexOf(n), 1); } }
+  let remote = null;
+  if (e.id) { const n = l.find((x) => x.id === e.id); if (n) { if (!text) { ui.noteEdit = null; deleteNoteAction(n.id); return; } if (n.text !== text && hasRemote(n)) remote = n; n.text = text; } }
   else if (text) l.push(mkNote({ path: e.path, line: e.line, side: e.side, commit: e.commit || null, quote: e.quote || '', text }));
   ui.noteEdit = null; bump();
+  if (remote) syncRemoteEdit(remote); // the note is in the user's private draft: update that comment too
 }
 export function addFindingNote(c) {
   const l = notesNow();
@@ -110,7 +113,7 @@ export function saveFEdit() {
   ui.fEdit = null;
   if (c && text) {
     const l = notesNow(), ex = l.find((n) => n.src === c.key);
-    if (ex) { ex.text = text; toast('Note updated'); }
+    if (ex) { const ch = ex.text !== text; ex.text = text; toast('Note updated'); if (ch && hasRemote(ex)) syncRemoteEdit(ex); }
     else { l.push(mkNote({ path: c.path, line: c.line || null, end_line: c.end_line || null, side: c.side === 'LEFT' ? 'o' : 'n', text, src: c.key })); toast('Saved as note'); }
   }
   bump();

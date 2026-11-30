@@ -145,11 +145,32 @@ export function mockPost(kind, body) {
   }
   if (kind === 'issue-check') { mock.ic = { t0: performance.now(), fresh: !!body.fresh }; return Promise.resolve({ status: 'running' }); }
   if (kind === 'cache-clear') { mock.cleared = true; return Promise.resolve({ removed: 3 }); }
+  if (kind === 'draft') { // private draft review: ?draft=github (default) | none (unavailable) | fail (every note fails); remote ids are kept in mock.draft
+    const dr = mock.draft || (mock.draft = { comments: [], seq: 1 });
+    const results = (body.notes || []).map((n) => {
+      if (q1('draft', 'github') === 'fail' || !n.path) return { key: n.key, ok: false, id: null, url: null, error: 'Line could not be resolved to a part of the diff' };
+      const id = 'PRRC_mock' + dr.seq++;
+      dr.comments.push({ id, path: n.path, line: n.line || undefined, side: n.line ? n.side : undefined, body: n.body, url: `https://github.com/acme/web-platform/pull/1#discussion_r${dr.seq}` });
+      return { key: n.key, ok: true, id, url: dr.comments[dr.comments.length - 1].url, error: null };
+    });
+    return new Promise((res) => setTimeout(() => res({ results, draft: mockDraft() }), 400));
+  }
+  if (kind === 'draft-edit') { const c = ((mock.draft || {}).comments || []).find((x) => x.id === body.id); if (c) c.body = body.body; return Promise.resolve({ draft: mockDraft() }); }
+  if (kind === 'draft-comment-delete') { if (mock.draft) mock.draft.comments = mock.draft.comments.filter((x) => x.id !== body.id); return Promise.resolve({ draft: mockDraft() }); }
+  if (kind === 'draft-delete') { if (mock.draft) mock.draft.comments = []; return Promise.resolve({ draft: mockDraft() }); }
+  if (kind === 'viewed') return Promise.resolve({ ok: true });
   return Promise.resolve({});
+}
+export function mockDraft() {
+  const k = q1('draft', 'github'), cs = (mock.draft && mock.draft.comments) || [];
+  if (k === 'none') return { available: false, reason: 'Bitbucket needs credentials to save draft comments: set BITBUCKET_EMAIL + BITBUCKET_API_TOKEN', comments: [], viewed_sync: 'unavailable' };
+  return { available: true, ...(cs.length ? { review_url: 'https://github.com/acme/web-platform/pull/1#pullrequestreview-1' } : {}), comments: cs.map((c) => ({ ...c })), viewed_sync: q1('viewed', 'on') === 'none' ? 'unavailable' : 'available' };
 }
 export function mockExtras(st) {
   if (!st.pr) return;
   mock.cur = st;
+  st.draft = mockDraft();
+  st.files.forEach((f, i) => { f.viewed_remote = st.draft.viewed_sync === 'available' ? (i === 0 ? 'viewed' : i === 1 ? 'dismissed' : 'unviewed') : null; });
   st.files.forEach((f) => { // short-text rules of the v0.5 backend
     const a = f.analysis; if (!a) return;
     if (a.risk === 'low') a.risk_reason = '';

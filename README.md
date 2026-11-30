@@ -14,6 +14,26 @@ until a reboot (see [Cache](#cache-notes-and-progress)); nothing else is written
 cargo install --path .
 ```
 
+Prebuilt binaries (Linux x64 and arm64 musl, macOS Intel and Apple silicon, Windows x64) are on the
+[releases page](https://github.com/ianwijma/visualize-prs/releases): `vpr-<version>-<target>.tar.gz` (`.zip` on Windows) with a
+`SHA256SUMS.txt`. Once installed, vpr tells you when a newer release exists (a thin banner; "Upgrade" downloads it, verifies the
+SHA-256 and replaces the program; restart vpr afterwards), or run `vpr upgrade [--pre]` in a terminal. The check is one request to
+the GitHub API at startup (generic `User-Agent: vpr`, no token, at most every 6 hours; `--no-update-check` or `check_updates = false`
+turns it off). Cached AI results are cleared by an upgrade; browser notes are kept.
+
+### Settings file
+
+App-level settings live in `$XDG_CONFIG_HOME/vpr/config.toml` (else `~/.config/vpr/config.toml`; `%APPDATA%\vpr\config.toml` on
+Windows). The file is only created when you change a setting in the page ("Include pre-releases" in the update banner or the help
+popover, `?`):
+
+```toml
+allow_prereleases = false   # offer release candidates as updates
+check_updates = true        # look for a newer vpr at startup
+```
+
+A broken file gives a warning and the defaults; unknown keys are kept.
+
 ## Usage
 
 ```
@@ -64,6 +84,12 @@ Switching PRs is instant for PRs already opened in this run: each analysed PR (m
   `--no-cache` turns it off. To clear it: **Clear cached results** in the PR overview (this PR) or delete the folder.
 - **Notes and progress** (private notes, reviewed marks, dismissed findings) live in your browser's localStorage, per PR, not on disk elsewhere and never on the server. Reset them with **Reset my progress for this PR**
   (overview or notes popup). Use the same address (default port 7777) so the browser finds them again.
+
+- **Draft review on the host** (optional, explicit): **Save as draft review on GitHub** in the notes popup shows a preview of your notes (editable, one checkbox each) and then saves them as a
+  *pending* review that only you can see; on Bitbucket (credentials needed, the token needs pull request write access) they become pending comments. vpr never submits or publishes anything: you press Submit on
+  GitHub yourself. Notes that are saved carry a "draft on GitHub" marker; editing or deleting such a note updates or deletes its draft comment, and **Delete the draft review** undoes the whole draft. A line comment only
+  works on a line that is part of the diff; GitHub's refusal is shown per note. On GitHub, files you marked **viewed** there show as reviewed, and the unchecked option **Also mark files as viewed on GitHub** (off by default)
+  makes `v` set the mark there too. Contract: `docs/SPEC.md`, "v0.6 draft review contract".
 
 Typical time and cost (Haiku + Sonnet, via your `claude` login):
 

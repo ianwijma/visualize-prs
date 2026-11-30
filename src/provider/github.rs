@@ -4,7 +4,7 @@ use super::{args, run, run_timeout, s, u, Fetched, HeadCheck, DIFF_TIMEOUT};
 use crate::diff::parse_unified;
 use crate::model::*;
 use crate::url::PrRef;
-use anyhow::{anyhow, Context, Result};
+use anyhow::{anyhow, bail, Context, Result};
 use serde_json::Value;
 
 const VIEW_FIELDS: &str = "number,title,body,author,state,isDraft,baseRefName,headRefName,labels,reviewRequests,reviews,assignees,additions,deletions,changedFiles,createdAt,updatedAt,url,commits,files,comments,headRefOid,baseRefOid,headRepository,headRepositoryOwner,statusCheckRollup";
@@ -730,4 +730,304 @@ pub async fn fetch_file(r: &PrRef, sha: &str, path: &str) -> Result<String> {
     let (owner, repo, _) = parts(r);
     let ep = format!("repos/{owner}/{repo}/contents/{}?ref={sha}", super::bitbucket::pct_path(path));
     super::run_capped("gh", args!["api", "-H", "Accept: application/vnd.github.raw", ep], None, std::time::Duration::from_secs(30), super::MAX_FILE_OUT).await
+}
+
+// ---------------------------------------------------------------------------------------------
+// Private draft review (a PENDING review only the viewer can see) and per-file "viewed" marks.
+// Hard rule: nothing here publishes. `addPullRequestReview` is never given an `event`, and
+// `submitPullRequestReview` is never called. User text always travels as a GraphQL variable (`-f`).
+// ---------------------------------------------------------------------------------------------
+
+const DRAFT_READ_QUERY: &str = "query($owner:String!,$repo:String!,$n:Int!,$cursor:String){repository(owner:$owner,name:$repo){pullRequest(number:$n){id \
+reviews(states:PENDING,first:1){nodes{id url body state viewerDidAuthor comments(first:100){nodes{id path line originalLine subjectType body url}}}} \
+files(first:100,after:$cursor){pageInfo{hasNextPage endCursor}nodes{path viewerViewedState}}}}}";
+
+const PENDING_QUERY: &str = "query($owner:String!,$repo:String!,$n:Int!){repository(owner:$owner,name:$repo){pullRequest(number:$n){id \
+reviews(states:PENDING,first:1){nodes{id url body state viewerDidAuthor comments(first:100){nodes{id path line originalLine subjectType body url}}}}}}}";
+
+/// Everything read about the viewer's draft in one pass.
+#[derive(Debug, Default)]
+pub struct DraftRead {
+    pub pr_id: String,
+    /// The viewer's PENDING review (id, body), if any.
+    pub review: Option<(String, String)>,
+    pub draft: Draft,
+    /// `path -> "viewed" | "unviewed" | "dismissed"`
+    pub viewed: std::collections::HashMap<String, String>,
+}
+
+/// Run `gh api graphql`: the query and every variable are separate arguments, never interpolated. `strs` are passed raw
+/// (`-f`, so a leading `@` is not a file reference), `ints` typed (`-F`).
+async fn gql(query: &str, strs: &[(&str, &str)], ints: &[(&str, i64)]) -> Result<Value> {
+    let mut a: Vec<String> = vec!["api".into(), "graphql".into(), "-f".into(), format!("query={query}")];
+    for (k, v) in strs {
+        a.extend(["-f".into(), format!("{k}={v}")]);
+    }
+    for (k, v) in ints {
+        a.extend(["-F".into(), format!("{k}={v}")]);
+    }
+    let out = run("gh", a, None).await?;
+    let v = parse_json(&out, "graphql")?;
+    if let Some(errs) = v["errors"].as_array().filter(|e| !e.is_empty()) {
+        let msg: Vec<String> = errs.iter().filter_map(|e| e["message"].as_str().map(String::from)).collect();
+        return Err(anyhow!("{}", msg.join("; ")));
+    }
+    Ok(v)
+}
+
+fn viewed_word(state: &str) -> Option<&'static str> {
+    match state {
+        "VIEWED" => Some("viewed"),
+        "UNVIEWED" => Some("unviewed"),
+        "DISMISSED" => Some("dismissed"),
+        _ => None,
+    }
+}
+
+fn map_draft_comment(c: &Value) -> Option<DraftComment> {
+    let id = c["id"].as_str()?.to_string();
+    let file_level = c["subjectType"].as_str() == Some("FILE");
+    let line = if file_level { None } else { c["line"].as_u64().or_else(|| c["originalLine"].as_u64()).map(|n| n as u32) };
+    Some(DraftComment {
+        id,
+        path: c["path"].as_str().map(String::from),
+        line,
+        side: None, // GitHub's comment object does not carry the diff side
+        body: s(c, &["body"]),
+        url: c["url"].as_str().filter(|u| u.starts_with("https://")).map(String::from),
+    })
+}
+
+/// The viewer's PENDING review (id, body, url, comments) out of a `reviews(states:PENDING)` answer. Only a review that is
+/// PENDING and authored by the viewer counts.
+fn pending_of(pr: &Value) -> Option<(String, String, String, Vec<DraftComment>)> {
+    let r = pr["reviews"]["nodes"].as_array()?.iter().find(|r| r["state"].as_str() == Some("PENDING") && r["viewerDidAuthor"].as_bool().unwrap_or(true))?;
+    let comments = r["comments"]["nodes"].as_array().map(|a| a.iter().filter_map(map_draft_comment).collect()).unwrap_or_default();
+    Some((r["id"].as_str()?.to_string(), s(r, &["body"]), s(r, &["url"]), comments))
+}
+
+/// Map one page of [`DRAFT_READ_QUERY`] (pure; the first page carries the review).
+pub fn map_draft_read(v: &Value) -> DraftRead {
+    let pr = &v["data"]["repository"]["pullRequest"];
+    let mut out = DraftRead { pr_id: s(pr, &["id"]), ..Default::default() };
+    out.draft.available = !out.pr_id.is_empty();
+    out.draft.viewed_sync = "available".into();
+    if let Some((id, body, url, comments)) = pending_of(pr) {
+        out.draft.review_url = Some(url).filter(|u| u.starts_with("https://"));
+        out.draft.body = Some(body.clone()).filter(|b| !b.is_empty());
+        out.draft.comments = comments;
+        out.review = Some((id, body));
+    }
+    if let Some(files) = pr["files"]["nodes"].as_array() {
+        for f in files {
+            if let (Some(p), Some(w)) = (f["path"].as_str(), viewed_word(f["viewerViewedState"].as_str().unwrap_or(""))) {
+                out.viewed.insert(p.to_string(), w.to_string());
+            }
+        }
+    }
+    out
+}
+
+/// Read the draft and the viewed marks (read-only). Errors become `available: false` with the reason.
+pub async fn draft_read(r: &PrRef) -> DraftRead {
+    let (owner, repo, n) = parts(r);
+    let n: i64 = n.parse().unwrap_or(0);
+    let mut out: Option<DraftRead> = None;
+    let mut cursor: Option<String> = None;
+    for _ in 0..30 {
+        let mut strs: Vec<(&str, &str)> = vec![("owner", &owner), ("repo", &repo)];
+        if let Some(c) = &cursor {
+            strs.push(("cursor", c));
+        }
+        let v = match gql(DRAFT_READ_QUERY, &strs, &[("n", n)]).await {
+            Ok(v) => v,
+            Err(e) => {
+                let reason = format!("could not read the draft review: {e:#}");
+                return DraftRead { draft: Draft { reason: Some(reason), ..Draft::default() }, ..Default::default() };
+            }
+        };
+        let page = map_draft_read(&v);
+        let more = v["data"]["repository"]["pullRequest"]["files"]["pageInfo"]["hasNextPage"].as_bool().unwrap_or(false);
+        cursor = v["data"]["repository"]["pullRequest"]["files"]["pageInfo"]["endCursor"].as_str().map(String::from);
+        match out.as_mut() {
+            None => out = Some(page),
+            Some(o) => o.viewed.extend(page.viewed),
+        }
+        if !more || cursor.is_none() {
+            break;
+        }
+    }
+    out.unwrap_or_default()
+}
+
+async fn pending_review(r: &PrRef) -> Result<(String, Option<(String, String, String, Vec<DraftComment>)>)> {
+    let (owner, repo, n) = parts(r);
+    let v = gql(PENDING_QUERY, &[("owner", &owner), ("repo", &repo)], &[("n", n.parse().unwrap_or(0))]).await?;
+    let pr = &v["data"]["repository"]["pullRequest"];
+    let id = s(pr, &["id"]);
+    if id.is_empty() {
+        bail!("GitHub did not return the pull request");
+    }
+    Ok((id, pending_of(pr)))
+}
+
+const ADD_REVIEW: &str = "mutation($pr:ID!){addPullRequestReview(input:{pullRequestId:$pr}){pullRequestReview{id url state}}}";
+const ADD_THREAD: &str = "mutation($review:ID!,$path:String!,$line:Int!,$side:DiffSide!,$body:String!){addPullRequestReviewThread(input:{pullRequestReviewId:$review,path:$path,line:$line,side:$side,body:$body}){thread{comments(first:1){nodes{id url}}}}}";
+const ADD_FILE_THREAD: &str = "mutation($review:ID!,$path:String!,$body:String!){addPullRequestReviewThread(input:{pullRequestReviewId:$review,path:$path,subjectType:FILE,body:$body}){thread{comments(first:1){nodes{id url}}}}}";
+const UPDATE_REVIEW: &str = "mutation($review:ID!,$body:String!){updatePullRequestReview(input:{pullRequestReviewId:$review,body:$body}){pullRequestReview{id}}}";
+const UPDATE_COMMENT: &str = "mutation($id:ID!,$body:String!){updatePullRequestReviewComment(input:{pullRequestReviewCommentId:$id,body:$body}){pullRequestReviewComment{id}}}";
+const DELETE_COMMENT: &str = "mutation($id:ID!){deletePullRequestReviewComment(input:{id:$id}){pullRequestReviewComment{id}}}";
+const DELETE_REVIEW: &str = "mutation($id:ID!){deletePullRequestReview(input:{pullRequestReviewId:$id}){pullRequestReview{id}}}";
+const MARK_VIEWED: &str = "mutation($pr:ID!,$path:String!){markFileAsViewed(input:{pullRequestId:$pr,path:$path}){clientMutationId}}";
+const UNMARK_VIEWED: &str = "mutation($pr:ID!,$path:String!){unmarkFileAsViewed(input:{pullRequestId:$pr,path:$path}){clientMutationId}}";
+
+fn side_of(n: &NoteIn) -> &'static str {
+    if n.side.as_deref().is_some_and(|s| s.eq_ignore_ascii_case("LEFT")) {
+        "LEFT"
+    } else {
+        "RIGHT"
+    }
+}
+
+/// Add the notes to the viewer's draft review (created, never submitted, when there is none). A note GitHub rejects
+/// (e.g. a line that is not part of the diff) fails alone; the others continue.
+pub async fn draft_add(r: &PrRef, notes: &[NoteIn]) -> Result<Vec<NoteResult>> {
+    let (pr_id, pending) = pending_review(r).await?;
+    let (review_id, mut review_body) = match pending {
+        Some((id, body, _, _)) => (id, body),
+        None => {
+            let v = gql(ADD_REVIEW, &[("pr", &pr_id)], &[]).await?;
+            let rv = &v["data"]["addPullRequestReview"]["pullRequestReview"];
+            // Safety: without an `event` the review must come back PENDING. Anything else would mean it was published.
+            if rv["state"].as_str() != Some("PENDING") || rv["id"].as_str().is_none() {
+                bail!("GitHub did not create a pending review (state {:?}); nothing more was sent", rv["state"].as_str());
+            }
+            (s(rv, &["id"]), String::new())
+        }
+    };
+    let mut results = Vec::new();
+    let mut body_notes: Vec<usize> = Vec::new();
+    for (i, n) in notes.iter().enumerate() {
+        let res = match (n.path.as_deref().filter(|p| !p.is_empty()), n.line) {
+            (Some(p), Some(line)) => gql(ADD_THREAD, &[("review", &review_id), ("path", p), ("side", side_of(n)), ("body", &n.body)], &[("line", line as i64)]).await,
+            (Some(p), None) => gql(ADD_FILE_THREAD, &[("review", &review_id), ("path", p), ("body", &n.body)], &[]).await,
+            (None, _) => {
+                body_notes.push(i);
+                results.push(NoteResult { key: n.key.clone(), ok: true, ..Default::default() });
+                continue;
+            }
+        };
+        results.push(match res {
+            Ok(v) => {
+                let c = &v["data"]["addPullRequestReviewThread"]["thread"]["comments"]["nodes"][0];
+                match c["id"].as_str() {
+                    Some(id) => NoteResult { key: n.key.clone(), ok: true, id: Some(id.to_string()), url: c["url"].as_str().map(String::from), error: None },
+                    None => NoteResult { key: n.key.clone(), ok: false, error: Some("GitHub did not accept the comment (is the line part of the diff?)".into()), ..Default::default() },
+                }
+            }
+            Err(e) => NoteResult { key: n.key.clone(), ok: false, error: Some(format!("{e:#}")), ..Default::default() },
+        });
+    }
+    if !body_notes.is_empty() {
+        for i in &body_notes {
+            if !review_body.trim().is_empty() {
+                review_body.push_str("\n\n");
+            }
+            review_body.push_str(notes[*i].body.trim());
+        }
+        if let Err(e) = gql(UPDATE_REVIEW, &[("review", &review_id), ("body", &review_body)], &[]).await {
+            for i in &body_notes {
+                results[*i] = NoteResult { key: notes[*i].key.clone(), ok: false, error: Some(format!("could not add to the review text: {e:#}")), ..Default::default() };
+            }
+        }
+    }
+    Ok(results)
+}
+
+/// The comment must be in the viewer's own pending review: an id of a published comment is refused.
+async fn require_draft_comment(r: &PrRef, id: &str) -> Result<()> {
+    let (_, pending) = pending_review(r).await?;
+    if pending.is_some_and(|(_, _, _, c)| c.iter().any(|c| c.id == id)) {
+        Ok(())
+    } else {
+        bail!("that comment is not part of your draft review (it may already be deleted or published)")
+    }
+}
+
+pub async fn draft_edit(r: &PrRef, id: &str, body: &str) -> Result<()> {
+    require_draft_comment(r, id).await?;
+    gql(UPDATE_COMMENT, &[("id", id), ("body", body)], &[]).await.map(|_| ())
+}
+
+pub async fn draft_delete_comment(r: &PrRef, id: &str) -> Result<()> {
+    require_draft_comment(r, id).await?;
+    gql(DELETE_COMMENT, &[("id", id)], &[]).await.map(|_| ())
+}
+
+/// Delete the viewer's PENDING review with all its comments (a submitted review is never touched).
+pub async fn draft_delete(r: &PrRef) -> Result<()> {
+    let (_, pending) = pending_review(r).await?;
+    let Some((id, _, _, _)) = pending else { return Ok(()) };
+    gql(DELETE_REVIEW, &[("id", &id)], &[]).await.map(|_| ())
+}
+
+pub async fn set_viewed(r: &PrRef, path: &str, viewed: bool) -> Result<()> {
+    super::check_repo_path(path)?;
+    let (pr_id, _) = pending_review(r).await?;
+    gql(if viewed { MARK_VIEWED } else { UNMARK_VIEWED }, &[("pr", &pr_id), ("path", path)], &[]).await.map(|_| ())
+}
+
+#[cfg(test)]
+mod draft_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn maps_pending_review_and_viewed_states() {
+        let v = json!({"data": {"repository": {"pullRequest": {
+            "id": "PR_1",
+            "reviews": {"nodes": [{"id": "R_1", "url": "https://github.com/o/r/pull/5#pullrequestreview-1", "body": "hello", "state": "PENDING", "viewerDidAuthor": true,
+                "comments": {"nodes": [
+                    {"id": "C_1", "path": "a.rs", "line": 12, "originalLine": 10, "subjectType": "LINE", "body": "x", "url": "https://github.com/o/r/pull/5#discussion_r1"},
+                    {"id": "C_2", "path": "b.rs", "line": null, "originalLine": 3, "subjectType": "LINE", "body": "outdated", "url": "javascript:x"},
+                    {"id": "C_3", "path": "c.rs", "line": null, "originalLine": null, "subjectType": "FILE", "body": "file note"}]}}]},
+            "files": {"pageInfo": {"hasNextPage": false}, "nodes": [
+                {"path": "a.rs", "viewerViewedState": "VIEWED"}, {"path": "b.rs", "viewerViewedState": "DISMISSED"}, {"path": "c.rs", "viewerViewedState": "UNVIEWED"}]}}}}});
+        let d = map_draft_read(&v);
+        assert!(d.draft.available);
+        assert_eq!(d.draft.viewed_sync, "available");
+        assert_eq!(d.review.as_ref().unwrap().0, "R_1");
+        assert_eq!(d.draft.body.as_deref(), Some("hello"));
+        assert_eq!(d.draft.comments.len(), 3);
+        assert_eq!((d.draft.comments[0].line, d.draft.comments[0].path.as_deref()), (Some(12), Some("a.rs")));
+        assert_eq!(d.draft.comments[1].line, Some(3), "outdated comment keeps its original line");
+        assert_eq!(d.draft.comments[1].url, None, "only https links are exposed");
+        assert_eq!(d.draft.comments[2].line, None, "file-level comment has no line");
+        assert_eq!(d.viewed["a.rs"], "viewed");
+        assert_eq!(d.viewed["b.rs"], "dismissed");
+        assert_eq!(d.viewed["c.rs"], "unviewed");
+    }
+
+    #[test]
+    fn only_a_pending_review_of_the_viewer_counts() {
+        let submitted = json!({"data": {"repository": {"pullRequest": {"id": "PR_1", "reviews": {"nodes": [{"id": "R", "state": "COMMENTED", "viewerDidAuthor": true, "comments": {"nodes": []}}]}}}}});
+        assert!(map_draft_read(&submitted).review.is_none());
+        let other = json!({"data": {"repository": {"pullRequest": {"id": "PR_1", "reviews": {"nodes": [{"id": "R", "state": "PENDING", "viewerDidAuthor": false, "comments": {"nodes": []}}]}}}}});
+        assert!(map_draft_read(&other).review.is_none());
+        let none = json!({"data": {"repository": {"pullRequest": null}}});
+        assert!(!map_draft_read(&none).draft.available);
+    }
+
+    #[test]
+    fn mutations_never_publish_and_take_text_as_variables() {
+        for m in [ADD_REVIEW, ADD_THREAD, ADD_FILE_THREAD, UPDATE_REVIEW, UPDATE_COMMENT, DELETE_COMMENT, DELETE_REVIEW, MARK_VIEWED, UNMARK_VIEWED] {
+            assert!(!m.contains("submitPullRequestReview"), "{m}");
+            assert!(!m.contains("event:"), "a review created with an event would be published: {m}");
+            assert!(!m.contains("body:\""), "user text must be a variable: {m}");
+        }
+        assert!(DRAFT_READ_QUERY.contains("states:PENDING") && DRAFT_READ_QUERY.contains("viewerViewedState"));
+        let n = NoteIn { side: Some("left".into()), ..Default::default() };
+        assert_eq!(side_of(&n), "LEFT");
+        assert_eq!(side_of(&NoteIn { side: Some("junk".into()), ..Default::default() }), "RIGHT");
+    }
 }

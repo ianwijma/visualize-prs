@@ -1,6 +1,7 @@
 /* Selection / diff navigation actions. */
 import { ensureCommit } from './api.js';
 import { $, toast } from './dom.js';
+import { syncViewed } from './draft.js';
 import { centerOn } from './map.js';
 import { allCommits, bump, commitFiles, isCollapsed, model, sinceList, ui, viewMode } from './state.js';
 
@@ -58,6 +59,7 @@ export function markSeen(path) { if (path && model().byPath.has(path)) ui.seen.a
 export function toggleReviewed(path) {
   if (!path || !model().byPath.has(path)) return;
   if (ui.reviewed.has(path)) ui.reviewed.delete(path); else ui.reviewed.add(path);
+  syncViewed(path, ui.reviewed.has(path)); // only when "Also mark files as viewed" is on (default off)
   bump();
 }
 export function startReview() {

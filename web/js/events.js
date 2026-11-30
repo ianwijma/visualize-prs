@@ -12,6 +12,7 @@ import { goReview, jumpStep, runHint, runReview, selAgents, toggleDismiss } from
 import { S, agStatus, bump, viewMode, curPath, inbox, isBb, isCollapsed, legendOpen, model, noteOf, notesNow, setColorBy, setInbox, setLegendOpen, setShowRel, setShowTimeline, setSumOpen, setTheme, showRel, showTimeline, sinceList, sumOpen, theme, ui } from './state.js';
 import { applyTheme, askPermission, hoverHunk, refresh, setHoverHunk, updateToolbar } from './ui.js';
 import { fmtDur, noteCopyText, noteLineUrl } from './util.js';
+import { deleteDraftGo, deleteNoteAction, openDraftDialog, toggleViewedSync } from './draft.js';
 
 /* ------------------------------------------------------------------ events */
 document.addEventListener('click', (e) => {
@@ -77,7 +78,12 @@ document.addEventListener('click', (e) => {
     case 'threadLine': { const k = d.lk; ui.peek.add(d.path + '|' + k); bump(); setTimeout(() => { const tr = document.querySelector(`#diffview tr[data-${k[0] === 'L' ? 'old' : 'new'}="${CSS.escape(k.slice(1))}"]`); if (tr) { tr.scrollIntoView({ block: 'center' }); tr.classList.add('flash'); setTimeout(() => tr.classList.remove('flash'), 2000); } }, 30); break; }
     case 'clampToggle': { if (ui.clampOpen.has(d.k)) ui.clampOpen.delete(d.k); else ui.clampOpen.add(d.k); bump(); break; }
     case 'copyNotes': copyText(notesMarkdown()); break;
-    case 'delNote': { const l = notesNow(); const i = l.findIndex((n) => n.id === +d.id); if (i >= 0) l.splice(i, 1); if (ui.noteEdit && ui.noteEdit.id === +d.id) ui.noteEdit = null; bump(); break; }
+    case 'delNote': deleteNoteAction(+d.id); break; // also deletes the draft comment when the note has one
+    case 'draftOpen': openDraftDialog(); break;
+    case 'draftDelArm': ui.draftDelArm = true; bump(); break;
+    case 'draftDelNo': ui.draftDelArm = false; bump(); break;
+    case 'draftDelGo': deleteDraftGo(); break;
+    case 'viewedSync': toggleViewedSync(); break;
     case 'editNote': { const n = notesNow().find((x) => x.id === +d.id); if (n) { ui.noteEdit = { id: n.id, path: n.path, line: n.line, side: n.side, commit: n.commit, quote: n.quote, draft: n.text }; bump(); } break; }
     case 'noteFinding': { const c = S._cardMap.get(d.k); if (c) addFindingNote(c); break; }
     case 'editFinding': openFEdit(d.k); break;

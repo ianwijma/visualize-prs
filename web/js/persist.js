@@ -1,6 +1,7 @@
 /* Per-PR progress in localStorage (key vpr-progress:<normalised PR url>): private notes (incl. edited finding text), reviewed marks,
    dismissed findings, pattern-reviewed marks. Everything is in try/catch: without storage the page behaves as before (memory only). */
 import { toast } from './dom.js';
+import { draftDeleteHtml } from './draft.js';
 import { S, bump, notesNow, prStore, seedNoteSeq, ui } from './state.js';
 import { hasProgress, packProgress, progressKey, unpackProgress } from './util.js';
 
@@ -63,7 +64,8 @@ export function resetProgress() {
 export function resetRowHtml() {
   const n = notesNow().length, r = ui.reviewed.size, d = ui.dismissed.size;
   const what = [n ? `${n} note${n === 1 ? '' : 's'}` : '', r ? `${r} reviewed mark${r === 1 ? '' : 's'}` : '', d ? `${d} dismissed finding${d === 1 ? '' : 's'}` : ''].filter(Boolean).join(', ') || 'your progress';
-  return ui.resetArm
+  const reset = ui.resetArm
     ? `<span>This removes ${what} from this browser.</span><button class="btn sm" data-act="resetGo">Reset</button><button class="btn sm ghost" data-act="resetNo">Cancel</button>`
     : `<button class="btn sm ghost lnkbtn" data-act="resetArm" title="Deletes your private notes, reviewed marks and dismissed findings for this PR from this browser">Reset my progress for this PR</button>`;
+  return reset + (draftDeleteHtml() ? ` ${draftDeleteHtml()}` : '');
 }

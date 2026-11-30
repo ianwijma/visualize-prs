@@ -4,3 +4,4 @@ web/dev/real-state-big.json
 web/dev/real-state-move.json
 web/dev/real-state-review.json
 *.pid
+dist/

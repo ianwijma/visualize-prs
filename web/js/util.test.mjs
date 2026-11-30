@@ -214,3 +214,12 @@ test('aiText drops placeholder AI text', async () => {
   assert.equal(aiText(' Renames the helper. '), 'Renames the helper.');
   assert.equal(aiText(null), '');
 });
+
+test('saved progress keeps the link of a note to its private draft comment', () => {
+  const note = { id: 1, path: 'a.rs', line: 3, side: 'n', commit: null, quote: '', text: 'x', remote: { id: 'PRRC_1', url: 'https://github.com/o/r/pull/1#discussion_r1' }, from_draft: true };
+  const back = unpackProgress(packProgress({ head: 'h', notes: [note, { id: 2, path: 'b.rs', line: null, side: 'n', text: 'y', remote: { id: 5 } }, { id: 3, path: 'c.rs', side: 'n', text: 'z', remote_gone: true }] }));
+  assert.deepEqual(back.notes[0].remote, { id: 'PRRC_1', url: 'https://github.com/o/r/pull/1#discussion_r1' });
+  assert.equal(back.notes[0].from_draft, true);
+  assert.equal(back.notes[1].remote, undefined, 'a remote id must be a non-empty string');
+  assert.equal(back.notes[2].remote_gone, true);
+});

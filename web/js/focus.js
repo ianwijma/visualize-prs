@@ -1,6 +1,6 @@
 /* Keyboard focus survives re-renders: most actions rebuild panel / header / diff via innerHTML, which drops focus to <body>.
    captureFocus() describes the focused control (container + data-act + identifying data-*), restoreFocus() finds its twin afterwards. */
-const ROOTS = ['header', 'banner', 'timeline', 'toolbar', 'crumbs', 'legend', 'listview', 'panel', 'diffview', 'pop', 'drawer', 'ask'];
+const ROOTS = ['updatebar', 'header', 'banner', 'timeline', 'toolbar', 'crumbs', 'legend', 'listview', 'panel', 'diffview', 'pop', 'drawer', 'ask'];
 const KEYS = ['path', 'id', 'k', 'tab', 'sha', 'f', 'agent', 'hi', 'key', 'd', 'nid', 'lk', 'url', 'gid'];
 const qv = (v) => String(v).replace(/["\\]/g, '\\$&');
 const idle = () => { const a = document.activeElement; return !a || a === document.body || a === document.documentElement || !document.contains(a); };

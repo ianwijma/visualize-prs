@@ -210,6 +210,8 @@ pub struct FileDiff {
     /// Share (0..1) of changed lines that sit in noisy hunks.
     pub noise_ratio: f64,
     pub untested: bool,
+    /// The viewer's "viewed" mark on the host: "viewed" | "unviewed" | "dismissed" (changed since viewed) | null (unknown; additive).
+    pub viewed_remote: Option<String>,
     /// Why the hunks are missing (e.g. a file the host left out of its diff); omitted when empty (additive).
     #[serde(skip_serializing_if = "String::is_empty")]
     pub note: String,
@@ -512,6 +514,71 @@ pub struct State {
     pub cache: CacheInfo,
     /// Everything the per-file summaries shortened or split (reviewer truncations live in `reviews[agent].coverage`; additive).
     pub truncations: Vec<Truncation>,
+    /// The viewer's private draft review on the host (additive; `available: false` until read or when unsupported).
+    pub draft: Draft,
+    /// App-level settings from `config.toml` (additive).
+    pub config: crate::config::Config,
+    /// A newer vpr that can be installed, or the one just installed (null when none or the check failed; additive).
+    pub update: Option<crate::update::UpdateInfo>,
+}
+
+/// One comment of the viewer's private draft review (GitHub PENDING review / Bitbucket `pending` comments).
+#[derive(Serialize, Clone, Debug, PartialEq, Default)]
+pub struct DraftComment {
+    pub id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub line: Option<u32>,
+    /// "LEFT" | "RIGHT" when known.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub side: Option<String>,
+    pub body: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+}
+
+/// The viewer's private draft on the PR. Only the viewer can see it; vpr never publishes it.
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub struct Draft {
+    pub available: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub review_url: Option<String>,
+    /// Text already in the draft review's body (GitHub).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub body: Option<String>,
+    pub comments: Vec<DraftComment>,
+    /// "available" | "unavailable": whether per-file viewed marks can be synced with the host.
+    pub viewed_sync: String,
+}
+
+impl Default for Draft {
+    fn default() -> Self {
+        Draft { available: false, reason: None, review_url: None, body: None, comments: Vec::new(), viewed_sync: "unavailable".into() }
+    }
+}
+
+/// A note the user wants saved into the draft (`POST /api/draft`).
+#[derive(Deserialize, Clone, Debug, Default)]
+pub struct NoteIn {
+    pub key: String,
+    pub path: Option<String>,
+    pub line: Option<u32>,
+    pub side: Option<String>,
+    pub body: String,
+}
+
+/// Outcome of one note of a draft batch.
+#[derive(Serialize, Clone, Debug, PartialEq, Default)]
+pub struct NoteResult {
+    pub key: String,
+    pub ok: bool,
+    /// Remote comment id; null when the note went into the review body (GitHub, no file).
+    pub id: Option<String>,
+    pub url: Option<String>,
+    pub error: Option<String>,
 }
 
 #[derive(Serialize, Clone, Debug, PartialEq)]

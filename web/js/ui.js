@@ -6,12 +6,14 @@ import { captureFocus, restoreFocus } from './focus.js';
 import { ciChip, editBtn, ciPopHtml, editorName, editorReady, issueChip, stackChip, stackPopHtml, statsBodyHtml } from './extras.js';
 import { renderInbox } from './inbox.js';
 import { renderList } from './list.js';
+import { draftChip, draftSectionHtml, remoteTip } from './draft.js';
 import { hasMyProgress, progressStale, resetRowHtml, saveProgress, staleNotes } from './persist.js';
 import { applyHighlight, buildStyle, centerOn, cy, fit, initCy, updateGraph } from './map.js';
 import { allChanges, exitFocus, toggleSince } from './nav.js';
 import { renderAsk, sortedNotes } from './notes.js';
 import { renderPanel } from './panels.js';
 import { estText, reviewChip } from './review.js';
+import { aboutHtml, renderUpdate } from './update.js';
 import { S, allCommits, bumpUiv, colorBy, connErr, estMin, fKind, fRisk, inbox, isBb, isCollapsed, legendOpen, model, notesNow, searchSet, showRel, showTimeline, theme, ui, uiv, unresolved, viewMode } from './state.js';
 import { KINDS, RB, REL_KINDS, SEV, ago, chipHtml, esc, fmtMin, fmtN, ic, noteLineUrl, num, safeUrl, plural } from './util.js';
 
@@ -103,10 +105,11 @@ export function notesPopHtml() {
   const host = bb ? 'Bitbucket' : 'GitHub';
   const noteHtml = (n) => {
     const url = S.pr ? noteLineUrl(n, { prUrl: S.pr.url, bitbucket: bb }) : '';
-    return `<div class="pnote" data-nid="${n.id}"><div class="pt"><button class="lnk" data-act="openDiffLine" data-path="${esc(n.path)}" data-line="${esc(n.line || '')}" data-side="${esc(n.side || '')}">${esc(n.path)}${n.line ? ':L' + esc(n.line) + (n.side === 'o' ? ' (old)' : '') : ''}</button>${editBtn(n.path, n.side === 'o' ? null : n.line, { short: true })}${stale.has(n.id) ? '<span class="chip status warn" title="Written against an older commit of this PR: the line may have moved">older commit</span>' : ''}<span class="grow"></span><button class="btn sm ghost" data-act="copyNote" data-id="${n.id}" title="Copy this note's text">${ic('copy')} Copy</button><button class="btn sm ghost icon" data-act="delNote" data-id="${n.id}" title="Delete note" aria-label="Delete note">${ic('x')}</button></div>${n.quote ? `<code class="q">${esc(n.quote.trim().slice(0, 160))}</code>` : ''}<div class="md">${md(n.text)}</div>${url ? `<div class="pn-acts"><a class="lnk postlnk" href="${esc(url)}" target="_blank" rel="noopener noreferrer" data-act="postNote" data-id="${n.id}" title="Opens the PR's changed files in a new tab and copies this note, so you can paste it as your own comment">${ic('external')} Open on ${host} at this ${n.line ? 'line' : 'file'}</a><span class="chint">also copies the note</span></div>` : ''}</div>`;
+    return `<div class="pnote" data-nid="${n.id}"><div class="pt"><button class="lnk" data-act="openDiffLine" data-path="${esc(n.path)}" data-line="${esc(n.line || '')}" data-side="${esc(n.side || '')}">${esc(n.path)}${n.line ? ':L' + esc(n.line) + (n.side === 'o' ? ' (old)' : '') : ''}</button>${editBtn(n.path, n.side === 'o' ? null : n.line, { short: true })}${stale.has(n.id) ? '<span class="chip status warn" title="Written against an older commit of this PR: the line may have moved">older commit</span>' : ''}${draftChip(n)}<span class="grow"></span><button class="btn sm ghost" data-act="copyNote" data-id="${n.id}" title="Copy this note's text">${ic('copy')} Copy</button><button class="btn sm ghost icon" data-act="delNote" data-id="${n.id}" title="Delete note.${esc(remoteTip(n, 'deletes'))}" aria-label="Delete note">${ic('x')}</button></div>${n.quote ? `<code class="q">${esc(n.quote.trim().slice(0, 160))}</code>` : ''}<div class="md">${md(n.text)}</div>${url ? `<div class="pn-acts"><a class="lnk postlnk" href="${esc(url)}" target="_blank" rel="noopener noreferrer" data-act="postNote" data-id="${n.id}" title="Opens the PR's changed files in a new tab and copies this note, so you can paste it as your own comment">${ic('external')} Open on ${host} at this ${n.line ? 'line' : 'file'}</a><span class="chint">also copies the note</span></div>` : ''}</div>`;
   };
-  return `<div class="ph"><b>Private notes</b><span class="chip status warn">never posted</span><span class="grow"></span><button class="btn sm primary" data-act="copyNotes" ${l.length ? '' : 'disabled'}>Copy all as Markdown</button></div>` +
+  return `<div class="ph"><b>Private notes</b><span class="chip status warn" title="vpr never posts anything. Saving notes as a draft on the host is an explicit action that only creates content visible to you.">never published</span><span class="grow"></span><button class="btn sm primary" data-act="copyNotes" ${l.length ? '' : 'disabled'}>Copy all as Markdown</button></div>` +
     (progressStale() ? `<div class="stalenote" role="note">Some of this was saved at an earlier commit of the PR (or before it changed): note anchors may have moved. Check the line before you post.</div>` : '') +
+    draftSectionHtml() +
     (l.length ? `<div class="pl">${sortedNotes().map(noteHtml).join('')}</div>` : '<div class="empty">No notes yet. Click a line number in the diff, or press c, to add one.</div>') +
     (hasMyProgress() ? `<div class="resetline">${resetRowHtml()}</div>` : '') +
     `<div class="chint pn-store">Notes and progress are kept in this browser only (localStorage), per PR.</div>`;
@@ -138,7 +141,7 @@ export function renderPop() {
     const row = hk;
     el.innerHTML = `<div class="ph"><b>Keyboard shortcuts</b><span class="grow"></span><button class="btn sm ghost" data-act="closePop">Close <span class="kbd">Esc</span></button></div>
       <div class="hkgrid"><div><h4>Map and list</h4>${row('j / k', 'next / previous file')}${row('Enter', 'open diff / dive into group')}${row('g', 'switch Map / List')}${row('Up / Down', 'move through the List')}${row('f', 'fit the map to the screen')}${row('r', 'show / hide relationship edges')}${row('/', 'search files')}${row('v', 'mark file reviewed')}${row('Shift+V', 'mark all identical files reviewed')}${row('d', 'only files changed since your review')}${row('[ / ]', 'previous / next commit')}${row('h or a', 'ask a question about the selection')}${editorReady() ? row('o', `open the selected file in ${esc(editorName())}`) : ''}${row('m', 'private notes (copy, open on the host)')}${row('?', 'this help')}${row('Esc', 'back / close')}</div>
-      <div><h4>Diff view</h4>${row('j / k', 'next / previous file')}${row('Space etc.', 'Space, PgUp / PgDn, arrows, Home / End scroll the diff')}${row('Shift+J / Shift+K', 'next / previous hunk (skips collapsed noise)')}${row('n / N', 'next / previous finding, open thread or note')}${editorReady() ? row('o', `open in ${esc(editorName())} at the line c would use`) : ''}${row('e', 'explain the hovered hunk')}${row('c', 'add a private note: hovered line, else the focused finding, else the current hunk, else the first changed line on screen')}${row('line no.', 'click a line number to add a private note')}${row('m', 'private notes (copy, open on the host)')}${row('v', 'toggle reviewed')}${row('Shift+V', 'mark identical files reviewed')}${row('[ / ]', 'previous / next commit')}${row('h or a', 'ask about this file')}${row('Esc', 'back to map')}</div></div>${editorReady() ? '' : '<div class="chint pn-store"><b>Open in editor</b> (o) appears when vpr runs inside a checkout of the PR\'s repository, or with <code>--repo PATH</code>, and finds an editor (<code>--editor NAME</code> or <code>VPR_EDITOR</code>).</div>'}`;
+      <div><h4>Diff view</h4>${row('j / k', 'next / previous file')}${row('Space etc.', 'Space, PgUp / PgDn, arrows, Home / End scroll the diff')}${row('Shift+J / Shift+K', 'next / previous hunk (skips collapsed noise)')}${row('n / N', 'next / previous finding, open thread or note')}${editorReady() ? row('o', `open in ${esc(editorName())} at the line c would use`) : ''}${row('e', 'explain the hovered hunk')}${row('c', 'add a private note: hovered line, else the focused finding, else the current hunk, else the first changed line on screen')}${row('line no.', 'click a line number to add a private note')}${row('m', 'private notes (copy, open on the host)')}${row('v', 'toggle reviewed')}${row('Shift+V', 'mark identical files reviewed')}${row('[ / ]', 'previous / next commit')}${row('h or a', 'ask about this file')}${row('Esc', 'back to map')}</div></div>${editorReady() ? '' : '<div class="chint pn-store"><b>Open in editor</b> (o) appears when vpr runs inside a checkout of the PR\'s repository, or with <code>--repo PATH</code>, and finds an editor (<code>--editor NAME</code> or <code>VPR_EDITOR</code>).</div>'}${aboutHtml()}`;
   }
 }
 
@@ -283,6 +286,7 @@ export function refresh() {
   initCy();
   renderHeader();
   renderBanner();
+  renderUpdate();
   renderTimelineStrip();
   const hasGraph = (S.files || []).length > 0;
   const list = viewMode() === 'list';

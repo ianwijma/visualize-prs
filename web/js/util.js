@@ -267,6 +267,9 @@ export function unpackProgress(text) {
     if (Number.isFinite(+n.end_line) && +n.end_line > 0) o.end_line = +n.end_line;
     if (typeof n.src === 'string') o.src = n.src;
     if (typeof n.head === 'string') o.head = n.head;
+    if (n.remote && typeof n.remote.id === 'string' && n.remote.id) o.remote = { id: n.remote.id, url: typeof n.remote.url === 'string' ? n.remote.url : null }; // comment in the user's private draft on the host
+    if (n.remote_gone === true) o.remote_gone = true;
+    if (n.from_draft === true) o.from_draft = true;
     return o;
   });
   return { head: typeof j.head === 'string' ? j.head : null, notes, reviewed: strs(j.reviewed), dismissed: strs(j.dismissed), patDone: strs(j.patDone) };

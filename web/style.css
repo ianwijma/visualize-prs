@@ -784,3 +784,34 @@ tr.hasthr.del td.ln + td.ln { padding-left: var(--sp-4); }
 .rrules input { margin: 0; accent-color: var(--accent-strong); }
 .edbtn .ic { width: 12px; height: 12px; }
 @media (max-width: 1100px) { .dv-head .edbtn .lbl { display: none; } }
+
+/* private draft review on the host (notes panel + preview dialog) */
+.draftbox { display: flex; align-items: center; flex-wrap: wrap; gap: var(--sp-3) var(--sp-4); margin: var(--sp-3) 0; }
+.draftchip { text-decoration: none; }
+#draftdlg { width: min(720px, calc(100vw - 28px)); max-height: calc(100vh - 60px); color: var(--text); background: var(--bg-elev); border: 1px solid var(--border); border-radius: var(--r-lg); box-shadow: var(--shadow-2); padding: var(--sp-5) var(--sp-6) var(--sp-6); overflow-y: auto; }
+#draftdlg::backdrop { background: rgba(0, 0, 0, .45); }
+#draftdlg h3 { margin: 0 0 var(--sp-2); font-size: var(--fs-15, 15px); }
+#draftdlg .dd-lead { margin: 0 0 var(--sp-4); color: var(--text-dim); }
+#draftdlg .dd-list { display: flex; flex-direction: column; gap: var(--sp-4); }
+#draftdlg .dd-row { border-top: 1px solid var(--border-soft); padding-top: var(--sp-3); }
+#draftdlg .dd-row.saved { opacity: .7; }
+#draftdlg .dd-h { display: flex; align-items: center; gap: var(--sp-3); margin-bottom: var(--sp-2); font-size: var(--fs-12, 12px); }
+#draftdlg textarea { width: 100%; box-sizing: border-box; resize: vertical; font: inherit; font-size: var(--fs-13); color: var(--text); background: var(--bg-elev2); border: 1px solid var(--border); border-radius: var(--r-sm); padding: var(--sp-3); }
+#draftdlg .dd-foot { display: flex; align-items: center; gap: var(--sp-4); margin-top: var(--sp-5); }
+
+/* app updates: banner above the header, confirm dialog, About block in the help popover */
+#updatebar:empty { display: none; }
+.updbar { flex-wrap: wrap; }
+.updbar .updpre, .updabout .updpre { display: inline-flex; align-items: center; gap: var(--sp-3); font-size: var(--fs-12); color: var(--text-dim); font-weight: var(--fw-400); white-space: nowrap; }
+.updbar .btn.icon { font-size: var(--fs-16); }
+#updlg[hidden] { display: none; }
+.updscrim { position: fixed; inset: 0; background: rgba(0, 0, 0, .55); z-index: 90; }
+.updbox { position: fixed; z-index: 91; top: 18vh; left: 50%; transform: translateX(-50%); width: min(480px, calc(100vw - 28px)); background: var(--bg-elev); border: 1px solid var(--border); border-radius: var(--r-lg); box-shadow: var(--shadow-2); padding: var(--sp-6) var(--sp-7); }
+.updbox h2 { font-size: var(--fs-16); font-weight: var(--fw-600); margin: 0 0 var(--sp-4); }
+.updbox ul { margin: 0; padding-left: 18px; font-size: var(--fs-13); color: var(--text-dim); }
+.updbox li { margin: var(--sp-2) 0; }
+.updbox li b { color: var(--text); }
+.updact { display: flex; justify-content: flex-end; gap: var(--sp-4); margin-top: var(--sp-6); }
+.updabout { margin-top: var(--sp-5); border-top: 1px solid var(--border-soft); padding-top: var(--sp-4); }
+.updabout h4 { margin: 0 0 var(--sp-3); }
+.updrow { display: flex; align-items: center; flex-wrap: wrap; gap: var(--sp-5); font-size: var(--fs-13); }

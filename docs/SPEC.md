@@ -740,3 +740,87 @@ exact (error if taken), `--port 0` always random. `vpr digest` is unaffected.
 | `POST /api/cache/clear` | `{pr?}` -> `{removed}` |
 | `POST /api/open-editor` | `{pr?, path, line?}` |
 | state | `ci`, `stack`, `linked_issues`, `issue_check`, `repo_rules`, `local`, `editor`, `cache`, `truncations`, `stats.*` (see 9), `reviews[a].coverage/.cache/.repo_rules`, `review_estimate[a].passes` |
+
+## Config and updates (v0.5.0)
+
+- Config file `config.toml` (see README): `allow_prereleases` (false), `check_updates` (true). `POST /api/config` `{allow_prereleases?, check_updates?}`
+  -> `{config, update}` (500 `{error}` if the file cannot be written). State: `config: {allow_prereleases, check_updates}`.
+- State `update: { current, latest, prerelease, notes_url, can_self_update, reason?, installed? } | null`. Null when nothing newer exists
+  for this build's target, the check failed, or it has not finished. `installed` is set after a successful `POST /api/update`.
+- `GET /api/update` -> `{update, config, checked, current}`. `POST /api/update/check` -> `{update, current}` (forces a check; 502 `{error}`).
+  `POST /api/update` (no body) -> `{ok, version, restart_required: true, cache_cleared}`; 409 nothing on offer / already running / already
+  installed, 403 the program's directory is not writable, 502 download, checksum, unpack or version-test failure (installed binary untouched).
+- Assets: `vpr-<version>-<target>.tar.gz` (`.zip` on Windows) holding `vpr`/`vpr.exe`, `README.md`, optional `LICENSE*`, plus `SHA256SUMS.txt`
+  (`sha256sum` format) on tag `v<version>` under `https://github.com/ianwijma/visualize-prs/releases/download/`. Installed copies depend on these names.
+- Flags: `--no-update-check`, `--version`; subcommand `vpr upgrade [--pre]`. Cache keys include the vpr version.
+
+## v0.6 draft review contract
+
+Hard rule: vpr **never publishes**. It only creates content that is visible to the user alone (a PENDING review on GitHub, `pending: true`
+comments on Bitbucket); the user submits or publishes it on the host's site. `submitPullRequestReview` is never called. Every write comes from
+an explicit request after a preview in the UI; the only follow-ups are the direct consequence of the user editing or deleting a note that already
+has a remote comment. User text always travels as a GraphQL variable (`-f`) or in a JSON body, never inside a query string.
+
+### State (additive, always present)
+
+```jsonc
+"draft": {
+  "available": true,                 // false when unsupported or unreadable (then `reason` says why)
+  "reason": "...",                   // only when not available
+  "review_url": "https://...",       // the draft review on the host, when there is one
+  "body": "...",                     // text already in the draft review's body (GitHub)
+  "comments": [{ "id": "PRRC_...", "path": "a.rs", "line": 12, "side": "RIGHT", "body": "...", "url": "https://..." }],  // path/line/side/url omitted when unknown
+  "viewed_sync": "available" | "unavailable"
+}
+"files[].viewed_remote": "viewed" | "unviewed" | "dismissed" | null   // the user's own mark on the host; dismissed = changed since viewed
+```
+
+Read after the PR is fetched (a side task, never delaying the analysis) and again after every draft write.
+GitHub: one GraphQL query: `pullRequest.reviews(states: PENDING, first: 1)` (only the viewer's own pending review is returned; also checked with
+`viewerDidAuthor`) with its comments (`id path line originalLine subjectType body url`; a FILE comment has no line; GitHub's comment object has no diff
+side, so `side` is omitted for read-back comments), and `pullRequest.files { path viewerViewedState }` (paginated). Bitbucket: with credentials,
+`GET /2.0/user` and the PR's comments, keeping `pending == true`, not deleted, written by the current user; `viewed_sync` is always `unavailable`
+(no public API). Without credentials: `available: false` with a reason, no request.
+
+### Endpoints (JSON bodies; `pr` selects the PR like everywhere else; errors are `{"error": "..."}`: 400 bad request, 404 unknown PR/file, 409 PR not loaded, 502 host failure)
+
+| | |
+|---|---|
+| `POST /api/draft` | `{pr?, notes: [{key, path?, line?, side?: "LEFT"\|"RIGHT", body}]}` -> `{results: [{key, ok, id?, url?, error?}], draft}`. Creates the draft when there is none (reuses the pending review otherwise) and adds the notes. 1..200 notes, text 1..60000 chars. One rejected note (e.g. a line that is not part of the diff) fails alone with its reason; the others continue. |
+| `POST /api/draft/comment` | `{pr?, id, body}` edit a drafted comment -> `{draft}` |
+| `POST /api/draft/comment/delete` | `{pr?, id}` -> `{draft}` |
+| `POST /api/draft/delete` | `{pr?}` undo everything: deletes the user's PENDING review / pending comments -> `{draft}` |
+| `POST /api/viewed` | `{pr?, path, viewed: bool}` -> `{ok: true}` (GitHub `markFileAsViewed` / `unmarkFileAsViewed`; 409 on Bitbucket) |
+
+Writes are serialised (one at a time), and the state lock is never held while a network call runs. Edit and delete first check that the id is part of
+the user's own draft (a published comment id is refused).
+
+### GitHub mutations (names confirmed against the live schema by introspection)
+
+`addPullRequestReview(input: {pullRequestId})` with **no** `event` (the review must come back `state: PENDING`, else the batch stops);
+`addPullRequestReviewThread(input: {pullRequestReviewId, path, line, side, body})`, file-level with `subjectType: FILE` instead of `line`/`side`;
+`updatePullRequestReview(input: {pullRequestReviewId, body})` (a note without a file is appended to the review body);
+`updatePullRequestReviewComment(input: {pullRequestReviewCommentId, body})`; `deletePullRequestReviewComment(input: {id})`;
+`deletePullRequestReview(input: {pullRequestReviewId})` (only the pending review found by the read); `markFileAsViewed` / `unmarkFileAsViewed(input: {pullRequestId, path})`.
+
+### Bitbucket
+
+`POST .../pullrequests/{id}/comments` with `{"content":{"raw":...},"inline":{"path":...,"to":line},"pending":true}` (`from` for removed lines; only `path` for a
+file note; no `inline` for a general note). **Safety guard**: after the first comment of a batch that was created, the answer must say `"pending": true`; if it
+does not, that comment is deleted at once, the batch stops and the error is "Bitbucket did not keep the comment as a draft; it was removed again" (when the
+deletion fails too, the error names the comment id to delete by hand). Edit: `PUT .../comments/{id}`; delete: `DELETE .../comments/{id}`. Tests use an
+injected transport (`SendFn`).
+
+### UI (web/js/draft.js)
+
+- Notes panel: "Save as draft review on GitHub" / "Save as pending comments on Bitbucket" opens a modal `<dialog>` preview: every unsent note with file:line, an
+  editable textarea, a checkbox, the sentence "These are saved as a draft only you can see. Nothing is published until you press Submit on GitHub.", per-note
+  result (saved / failed + reason; failed ones can be retried). Saved notes get `note.remote = {id, url}`, show a "draft on GitHub" chip with a link and are not
+  sent again. Editing or deleting such a note updates or deletes the remote comment (tooltips say so); a failed delete keeps the note.
+- On load, draft comments with a file that are not known locally (matched by remote id) appear as notes (`from_draft`); a note whose comment is gone from the
+  draft loses the marker (`remote_gone`, "no longer in the draft").
+- "Delete the draft review" (two-step) sits next to "Reset my progress for this PR".
+- Viewed: `viewed_remote == "viewed"` shows as reviewed when there is no local mark (once per file per page session; `dismissed`/`unviewed` do not mark). The
+  toggle "Also mark files as viewed on GitHub" (off by default, `localStorage` `vpr-viewed-sync`, hidden when `viewed_sync` is unavailable) makes `v` also call
+  `POST /api/viewed`; a failure is a toast and the local mark stays.
+- Mock: `?mock=1&draft=github|none|fail&viewed=on|none` (the first file is `viewed`, the second `dismissed`).

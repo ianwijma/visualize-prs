@@ -1,6 +1,7 @@
 mod ai;
 mod brevity;
 mod cache;
+mod config;
 mod context;
 mod analyze;
 mod app;
@@ -13,6 +14,7 @@ mod provider;
 mod review_plan;
 mod server;
 mod stats;
+mod update;
 mod url;
 
 use anyhow::{anyhow, Result};
@@ -44,6 +46,9 @@ struct Args {
     /// Start the AI review automatically once the graph is ready (`--opus` is an alias).
     #[arg(long, visible_alias = "opus")]
     review: bool,
+    /// Do not look for a newer vpr at startup (also: `check_updates = false` in the config file).
+    #[arg(long)]
+    no_update_check: bool,
     #[command(flatten)]
     tuning: Tuning,
     #[command(subcommand)]
@@ -81,6 +86,15 @@ struct Tuning {
 enum Cmd {
     /// Analyse a PR without a server and print a compact digest for agents (progress on stderr, digest on stdout).
     Digest(DigestArgs),
+    /// Download the newest release for this machine, verify its checksum and replace this vpr with it.
+    Upgrade(UpgradeArgs),
+}
+
+#[derive(clap::Args, Debug)]
+struct UpgradeArgs {
+    /// Also consider pre-releases (release candidates).
+    #[arg(long)]
+    pre: bool,
 }
 
 #[derive(Clone, Copy, ValueEnum, Debug, PartialEq, Eq)]
@@ -319,11 +333,39 @@ async fn run_digest(d: DigestArgs) -> Result<()> {
     Ok(())
 }
 
+/// Resolves on SIGTERM or SIGHUP (never on Windows, where only Ctrl+C is handled).
+#[cfg(unix)]
+async fn terminated() -> &'static str {
+    use tokio::signal::unix::{signal, SignalKind};
+    let (Ok(mut sigterm), Ok(mut sighup)) = (signal(SignalKind::terminate()), signal(SignalKind::hangup())) else {
+        return std::future::pending().await;
+    };
+    tokio::select! {
+        _ = sigterm.recv() => "SIGTERM",
+        _ = sighup.recv() => "SIGHUP",
+    }
+}
+
+#[cfg(not(unix))]
+async fn terminated() -> &'static str {
+    std::future::pending().await
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
     let args = Args::parse();
-    if let Some(Cmd::Digest(d)) = args.cmd {
-        return run_digest(d).await;
+    update::cleanup_old();
+    match args.cmd {
+        Some(Cmd::Digest(d)) => return run_digest(d).await,
+        Some(Cmd::Upgrade(u)) => {
+            if let Err(e) = update::upgrade_cli(u.pre).await {
+                eprintln!("vpr: {e:#}");
+                eprintln!("vpr: to upgrade by hand, download the release for your system from https://github.com/{}/releases and replace this program.", update::REPO);
+                std::process::exit(1);
+            }
+            return Ok(());
+        }
+        None => {}
     }
 
     // Validate the URL before binding anything.
@@ -363,17 +405,17 @@ async fn main() -> Result<()> {
     if let Some(u) = &args.url {
         shared.open(u, false)?;
     }
+    if !args.no_update_check {
+        update::spawn_startup_check(shared.clone());
+    }
     if !args.no_open {
         open_browser(&page);
     }
 
-    let mut sigterm = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
-    let mut sighup = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::hangup())?;
     tokio::select! {
         r = axum::serve(listener, router) => { r?; }
         _ = tokio::signal::ctrl_c() => { eprintln!("\nvpr: bye"); }
-        _ = sigterm.recv() => { eprintln!("vpr: SIGTERM, shutting down"); }
-        _ = sighup.recv() => { eprintln!("vpr: SIGHUP, shutting down"); }
+        why = terminated() => { eprintln!("vpr: {why}, shutting down"); }
     }
     shared.shutdown();
     // Give the aborted tasks a moment to drop (kill_on_drop reaps the `claude` children).

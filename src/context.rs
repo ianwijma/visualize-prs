@@ -378,6 +378,7 @@ mod tests {
             analysis: Some(crate::model::Analysis { risk: risk.into(), kind: "logic".into(), ..Default::default() }),
             noise_ratio: 0.0,
             untested: false,
+            viewed_remote: None,
             note: String::new(),
             hint: String::new(),
         }

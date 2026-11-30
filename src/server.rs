@@ -1,6 +1,7 @@
 //! axum routes and the embedded frontend.
 
-use crate::app::{EditorError, FileError, ReviewError, ReviewOpts, Shared, TargetError};
+use crate::app::{DraftError, EditorError, FileError, ReviewError, ReviewOpts, Shared, TargetError};
+use crate::model::NoteIn;
 use axum::body::Bytes;
 use axum::extract::Query;
 use axum::extract::{Path, State};
@@ -115,12 +116,20 @@ pub fn router(app: App, port: u16) -> Router {
         .route("/api/review", post(review))
         .route("/api/open", post(open))
         .route("/api/issue-check", post(issue_check))
+        .route("/api/draft", post(draft_add))
+        .route("/api/draft/comment", post(draft_edit))
+        .route("/api/draft/comment/delete", post(draft_delete_comment))
+        .route("/api/draft/delete", post(draft_delete))
+        .route("/api/viewed", post(set_viewed))
         .route("/api/cache/clear", post(cache_clear))
         .route("/api/open-editor", post(open_editor))
         .route("/api/ask", post(ask))
         .route("/api/inbox", get(inbox))
         .route("/api/session", get(session))
         .route("/api/commit/{sha}", get(commit))
+        .route("/api/config", post(config))
+        .route("/api/update", get(update_status).post(update_install))
+        .route("/api/update/check", post(update_check))
         .with_state(app)
         .layer(middleware::from_fn_with_state(Guard::new(port), guard))
 }
@@ -259,6 +268,89 @@ async fn issue_check(State(app): State<App>, body: Bytes) -> Response {
     }
 }
 
+fn draft_error(e: DraftError) -> Response {
+    let (code, m) = match e {
+        DraftError::BadRequest(m) => (StatusCode::BAD_REQUEST, m),
+        DraftError::NotFound(m) => (StatusCode::NOT_FOUND, m),
+        DraftError::Conflict(m) => (StatusCode::CONFLICT, m),
+        DraftError::Failed(m) => (StatusCode::BAD_GATEWAY, m),
+    };
+    (code, Json(json!({"error": m}))).into_response()
+}
+
+#[derive(Deserialize)]
+struct DraftReq {
+    pr: Option<String>,
+    notes: Vec<NoteIn>,
+}
+
+/// `POST /api/draft {pr?, notes}`: save notes into the user's private draft review (never published by vpr).
+/// -> `{results: [{key, ok, id?, url?, error?}], draft}`.
+async fn draft_add(State(app): State<App>, Json(req): Json<DraftReq>) -> Response {
+    match app.draft_add(req.pr.as_deref(), req.notes).await {
+        Ok((results, draft)) => Json(json!({"results": results, "draft": draft})).into_response(),
+        Err(e) => draft_error(e),
+    }
+}
+
+#[derive(Deserialize)]
+struct DraftEditReq {
+    pr: Option<String>,
+    id: String,
+    body: String,
+}
+
+/// `POST /api/draft/comment {pr?, id, body}`: edit a drafted comment.
+async fn draft_edit(State(app): State<App>, Json(req): Json<DraftEditReq>) -> Response {
+    match app.draft_edit(req.pr.as_deref(), &req.id, &req.body).await {
+        Ok(draft) => Json(json!({"draft": draft})).into_response(),
+        Err(e) => draft_error(e),
+    }
+}
+
+#[derive(Deserialize)]
+struct DraftIdReq {
+    pr: Option<String>,
+    id: String,
+}
+
+/// `POST /api/draft/comment/delete {pr?, id}`: remove one drafted comment.
+async fn draft_delete_comment(State(app): State<App>, Json(req): Json<DraftIdReq>) -> Response {
+    match app.draft_delete_comment(req.pr.as_deref(), &req.id).await {
+        Ok(draft) => Json(json!({"draft": draft})).into_response(),
+        Err(e) => draft_error(e),
+    }
+}
+
+#[derive(Deserialize, Default)]
+struct DraftPrReq {
+    pr: Option<String>,
+}
+
+/// `POST /api/draft/delete {pr?}`: undo everything (delete the pending review).
+async fn draft_delete(State(app): State<App>, body: Bytes) -> Response {
+    let req: DraftPrReq = serde_json::from_slice(&body).unwrap_or_default();
+    match app.draft_delete(req.pr.as_deref()).await {
+        Ok(draft) => Json(json!({"draft": draft})).into_response(),
+        Err(e) => draft_error(e),
+    }
+}
+
+#[derive(Deserialize)]
+struct ViewedReq {
+    pr: Option<String>,
+    path: String,
+    viewed: bool,
+}
+
+/// `POST /api/viewed {pr?, path, viewed}`: set the user's "viewed" mark of a file on GitHub.
+async fn set_viewed(State(app): State<App>, Json(req): Json<ViewedReq>) -> Response {
+    match app.set_viewed(req.pr.as_deref(), &req.path, req.viewed).await {
+        Ok(()) => Json(json!({"ok": true})).into_response(),
+        Err(e) => draft_error(e),
+    }
+}
+
 #[derive(Deserialize, Default)]
 struct CacheClearReq {
     pr: Option<String>,
@@ -330,6 +422,59 @@ async fn inbox(State(app): State<App>) -> Response {
 
 async fn session(State(app): State<App>) -> Response {
     Json(app.session()).into_response()
+}
+
+/// `POST /api/config {allow_prereleases?, check_updates?}`: change app-level settings (written to `config.toml`).
+async fn config(State(app): State<App>, Json(patch): Json<crate::config::ConfigPatch>) -> Response {
+    match crate::config::global().set(patch) {
+        Ok(cfg) => {
+            crate::update::recompute();
+            // Turning the check on after startup: look now (the page polls `GET /api/update`).
+            if patch.check_updates == Some(true) && !crate::update::checked() {
+                crate::update::spawn_startup_check(app.clone());
+            }
+            app.poke();
+            Json(json!({"config": cfg, "update": crate::update::info()})).into_response()
+        }
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error": e}))).into_response(),
+    }
+}
+
+/// `GET /api/update`: `{update, config, checked, current}`; the page polls it for a few seconds after load.
+async fn update_status() -> Response {
+    Json(json!({"update": crate::update::info(), "config": crate::config::current(), "checked": crate::update::checked(), "current": crate::update::current_version().to_string()})).into_response()
+}
+
+/// `POST /api/update/check`: look for a newer version now (ignores the 6 hour memory and `check_updates`).
+async fn update_check(State(app): State<App>) -> Response {
+    match crate::update::refresh(&app.cache(), true).await {
+        Ok(()) => {
+            app.poke();
+            Json(json!({"update": crate::update::info(), "current": crate::update::current_version().to_string()})).into_response()
+        }
+        Err(e) => (StatusCode::BAD_GATEWAY, Json(json!({"error": format!("could not look for a new version: {e:#}")}))).into_response(),
+    }
+}
+
+/// `POST /api/update`: install the offered version, then clear the AI results cache. The page tells the user to restart vpr.
+async fn update_install(State(app): State<App>) -> Response {
+    use crate::update::InstallError;
+    match crate::update::install().await {
+        Ok(version) => {
+            // Results written by the old version are never read by the new one anyway (the cache key has the version).
+            let cleared = app.clear_cache(None).unwrap_or(0);
+            app.poke();
+            Json(json!({"ok": true, "version": version, "restart_required": true, "cache_cleared": cleared})).into_response()
+        }
+        Err(e) => {
+            let code = match &e {
+                InstallError::NoUpdate(_) | InstallError::Busy => StatusCode::CONFLICT,
+                InstallError::Cannot(_) => StatusCode::FORBIDDEN,
+                InstallError::Failed(_) => StatusCode::BAD_GATEWAY,
+            };
+            (code, Json(json!({"error": e.to_string()}))).into_response()
+        }
+    }
 }
 
 #[derive(Deserialize)]

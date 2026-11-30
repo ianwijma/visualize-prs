@@ -840,14 +840,17 @@ fn is_symlink(p: &Path) -> bool {
 /// `target` (it is refused, and a rename would replace the link itself, not what it points to).
 fn write_atomic(target: &Path, text: &str) -> std::io::Result<()> {
     use std::io::Write as _;
-    use std::os::unix::fs::PermissionsExt as _;
     if is_symlink(target) {
         return Err(std::io::Error::other(format!("refusing to write through a symlink: {}", target.display())));
     }
     let dir = target.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
     let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
     tmp.write_all(text.as_bytes())?;
-    tmp.as_file().set_permissions(std::fs::Permissions::from_mode(0o644))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        tmp.as_file().set_permissions(std::fs::Permissions::from_mode(0o644))?;
+    }
     tmp.persist(target).map_err(|e| e.error)?;
     Ok(())
 }
@@ -1040,6 +1043,7 @@ mod tests {
             }),
             noise_ratio: 0.0,
             untested: false,
+            viewed_remote: None,
             note: String::new(),
             hint: String::new(),
         }

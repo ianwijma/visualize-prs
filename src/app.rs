@@ -408,6 +408,23 @@ pub enum ReviewError {
     Conflict(String),
 }
 
+/// Errors of the draft endpoints (mapped to 400/404/409/502 by the server).
+#[derive(Debug)]
+pub enum DraftError {
+    BadRequest(String),
+    NotFound(String),
+    Conflict(String),
+    Failed(String),
+}
+
+/// Store a freshly read draft and the host's viewed marks in the state.
+fn apply_draft(s: &mut State, d: provider::DraftRead) {
+    s.draft = d.draft;
+    for f in s.files.iter_mut() {
+        f.viewed_remote = d.viewed.get(&f.path).cloned();
+    }
+}
+
 pub struct Shared {
     inner: RwLock<AppState>,
     tx: watch::Sender<u64>,
@@ -479,7 +496,19 @@ impl Shared {
         st.stats.detail = stats::compute(&st);
         st.cache.enabled = self.cache.enabled();
         st.editor = local::editor_info(&self.editor);
+        st.config = crate::config::current();
+        st.update = crate::update::info();
         Ok(st)
+    }
+
+    /// The temp-folder cache (shared handle).
+    pub fn cache(&self) -> Cache {
+        self.cache.clone()
+    }
+
+    /// Wake every page: something outside any PR changed (an update was found).
+    pub fn poke(&self) {
+        self.tx.send_modify(|v| *v += 1);
     }
 
     /// The active PR's state.
@@ -757,6 +786,15 @@ impl Shared {
                     s.stack = ex.stack;
                     s.linked_issues = ex.linked_issues;
                 });
+                Side::Other
+            });
+        }
+        // the viewer's private draft review and viewed marks (read-only)
+        {
+            let (me, r2) = (self.clone(), r.clone());
+            side.spawn(async move {
+                let d = provider::draft_read(&r2).await;
+                me.update(sid, |s| apply_draft(s, d));
                 Side::Other
             });
         }
@@ -1239,6 +1277,103 @@ impl Shared {
             return Err(FileError::Binary);
         }
         Ok(cap_file(path, content))
+    }
+
+    // ------------------------------------------------------------ private draft review and viewed marks
+    //
+    // Nothing here publishes: a GitHub PENDING review / Bitbucket `pending` comments are visible to the user alone and
+    // are submitted on the host's site. Every write comes from an explicit request; the state lock is never held
+    // while a network call runs.
+
+    /// (slot id, PR ref) of the targeted PR, for the draft endpoints.
+    fn draft_target(&self, pr: Option<&str>) -> Result<(u64, PrRef), DraftError> {
+        let g = self.inner.read();
+        let slot = g.target(pr).map_err(|e| match e {
+            TargetError::NoPr => DraftError::Conflict(e.to_string()),
+            TargetError::Unknown(_) => DraftError::NotFound(e.to_string()),
+        })?;
+        if slot.state.pr.is_none() {
+            return Err(DraftError::Conflict("the PR is not loaded yet".into()));
+        }
+        Ok((slot.id, slot.pr_ref.clone()))
+    }
+
+    /// Re-read the draft after a write and publish it in the state (returns it for the response).
+    async fn refresh_draft(&self, sid: u64, r: &PrRef) -> Draft {
+        let d = provider::draft_read(r).await;
+        let draft = d.draft.clone();
+        self.update(sid, |s| apply_draft(s, d));
+        draft
+    }
+
+    /// `POST /api/draft`: add the notes to the private draft (created when missing). One failing note fails alone.
+    pub async fn draft_add(self: &Arc<Self>, pr: Option<&str>, notes: Vec<NoteIn>) -> Result<(Vec<NoteResult>, Draft), DraftError> {
+        if notes.is_empty() {
+            return Err(DraftError::BadRequest("no notes to save".into()));
+        }
+        if notes.len() > 200 {
+            return Err(DraftError::BadRequest("at most 200 notes per request".into()));
+        }
+        if let Some(n) = notes.iter().find(|n| n.body.trim().is_empty() || n.body.len() > 60_000) {
+            return Err(DraftError::BadRequest(format!("note {:?} is empty or longer than 60000 characters", n.key)));
+        }
+        let (sid, r) = self.draft_target(pr)?;
+        let _w = provider::WRITE_LOCK.lock().await;
+        let results = provider::draft_add(&r, &notes).await.map_err(|e| DraftError::Failed(format!("{e:#}")))?;
+        let draft = self.refresh_draft(sid, &r).await;
+        Ok((results, draft))
+    }
+
+    pub async fn draft_edit(self: &Arc<Self>, pr: Option<&str>, id: &str, body: &str) -> Result<Draft, DraftError> {
+        if id.is_empty() || body.trim().is_empty() || body.len() > 60_000 {
+            return Err(DraftError::BadRequest("id and a non-empty body (up to 60000 characters) are required".into()));
+        }
+        let (sid, r) = self.draft_target(pr)?;
+        let _w = provider::WRITE_LOCK.lock().await;
+        provider::draft_edit(&r, id, body).await.map_err(|e| DraftError::Failed(format!("{e:#}")))?;
+        Ok(self.refresh_draft(sid, &r).await)
+    }
+
+    pub async fn draft_delete_comment(self: &Arc<Self>, pr: Option<&str>, id: &str) -> Result<Draft, DraftError> {
+        if id.is_empty() {
+            return Err(DraftError::BadRequest("id is required".into()));
+        }
+        let (sid, r) = self.draft_target(pr)?;
+        let _w = provider::WRITE_LOCK.lock().await;
+        provider::draft_delete_comment(&r, id).await.map_err(|e| DraftError::Failed(format!("{e:#}")))?;
+        Ok(self.refresh_draft(sid, &r).await)
+    }
+
+    /// Undo: delete the whole draft (only a PENDING review / pending comments of the user).
+    pub async fn draft_delete(self: &Arc<Self>, pr: Option<&str>) -> Result<Draft, DraftError> {
+        let (sid, r) = self.draft_target(pr)?;
+        let _w = provider::WRITE_LOCK.lock().await;
+        provider::draft_delete(&r).await.map_err(|e| DraftError::Failed(format!("{e:#}")))?;
+        Ok(self.refresh_draft(sid, &r).await)
+    }
+
+    /// `POST /api/viewed`: set the user's "viewed" mark of one file on the host (GitHub only).
+    pub async fn set_viewed(self: &Arc<Self>, pr: Option<&str>, path: &str, viewed: bool) -> Result<(), DraftError> {
+        let (sid, r) = {
+            let (sid, r) = self.draft_target(pr)?;
+            let known = self.inner.read().slot_by_id_ref(sid).is_some_and(|s| s.state.files.iter().any(|f| f.path == path));
+            if !known {
+                return Err(DraftError::NotFound(format!("not a file of this PR: {path}")));
+            }
+            if matches!(r, PrRef::Bitbucket { .. }) {
+                return Err(DraftError::Conflict("Bitbucket has no API for viewed marks".into()));
+            }
+            (sid, r)
+        };
+        provider::set_viewed(&r, path, viewed).await.map_err(|e| DraftError::Failed(format!("{e:#}")))?;
+        let word = if viewed { "viewed" } else { "unviewed" };
+        self.update_with(sid, |s| {
+            if let Some(f) = s.files.iter_mut().find(|f| f.path == path) {
+                f.viewed_remote = Some(word.into());
+            }
+            false
+        });
+        Ok(())
     }
 
     // ------------------------------------------------------------ AI review
@@ -2397,6 +2532,7 @@ mod tests {
             analysis: None,
             noise_ratio: 0.0,
             untested: false,
+            viewed_remote: None,
             note: String::new(),
             hint: String::new(),
         };
@@ -2534,6 +2670,7 @@ mod tests {
                 analysis: None,
                 noise_ratio: 0.0,
                 untested: false,
+                viewed_remote: None,
                 note: String::new(),
                 hint: String::new(),
             }];
@@ -2569,6 +2706,7 @@ mod tests {
             analysis: Some(Analysis { category: "Core".into(), summary: "Does a thing.".into(), kind: "code".into(), risk: "medium".into(), risk_reason: "Because.".into(), key_changes: vec!["x".into()], needs_file: false }),
             noise_ratio: 0.0,
             untested: false,
+            viewed_remote: None,
             note: String::new(),
             hint: String::new(),
         }
@@ -2727,6 +2865,39 @@ mod tests {
         let junk = sh.cache.get::<CachedReview>("review", &pr_key, &key);
         assert!(junk.is_some());
         let _ = id;
+    }
+
+    #[tokio::test]
+    async fn draft_endpoints_validate_before_any_network_call() {
+        let sh = test_shared();
+        let note = |b: &str| NoteIn { key: "1".into(), path: Some("a.rs".into()), line: Some(1), side: None, body: b.into() };
+        assert!(matches!(sh.draft_add(None, vec![]).await, Err(DraftError::BadRequest(_))), "no notes");
+        assert!(matches!(sh.draft_add(None, vec![note("  ")]).await, Err(DraftError::BadRequest(_))), "empty text");
+        assert!(matches!(sh.draft_add(Some("https://github.com/o/r/pull/9"), vec![note("x")]).await, Err(DraftError::NotFound(_))));
+        assert!(matches!(sh.draft_add(None, vec![note("x")]).await, Err(DraftError::Conflict(_))), "nothing loaded");
+        let a = add(&sh, 1);
+        assert!(matches!(sh.draft_delete(None).await, Err(DraftError::Conflict(_))), "PR not loaded yet");
+        sh.update(a, |s| s.pr = Some(Pr::default()));
+        assert!(matches!(sh.draft_edit(None, "", "x").await, Err(DraftError::BadRequest(_))));
+        assert!(matches!(sh.draft_delete_comment(None, "").await, Err(DraftError::BadRequest(_))));
+        assert!(matches!(sh.set_viewed(None, "nope.rs", true).await, Err(DraftError::NotFound(_))), "not a file of the PR");
+    }
+
+    #[test]
+    fn a_read_draft_lands_in_the_state_and_marks_files() {
+        let mut s = State::default();
+        let f = |p: &str| FileDiff { path: p.into(), ..crate::diff::parse_unified("diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1 +1 @@\n-a\n+b\n").remove(0) };
+        s.files = vec![f("a.rs"), f("b.rs")];
+        let mut viewed = std::collections::HashMap::new();
+        viewed.insert("a.rs".to_string(), "viewed".to_string());
+        let draft = Draft { available: true, viewed_sync: "available".into(), ..Draft::default() };
+        apply_draft(&mut s, provider::DraftRead { draft, viewed });
+        assert!(s.draft.available);
+        assert_eq!(s.files[0].viewed_remote.as_deref(), Some("viewed"));
+        assert_eq!(s.files[1].viewed_remote, None);
+        let j = serde_json::to_value(&s.draft).unwrap();
+        assert_eq!(j["viewed_sync"], "available");
+        assert!(j.get("reason").is_none() && j["comments"].as_array().unwrap().is_empty());
     }
 
     #[test]

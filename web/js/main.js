@@ -6,6 +6,7 @@ import { loadInbox } from './inbox.js';
 import { cy } from './map.js';
 import { diveGroup, openDiff, selectCommit, selectFile } from './nav.js';
 import { MOCK, S, allCommits, bump, hooks, legendOpen, model, qs, setShowTimeline, theme, ui } from './state.js';
+import { startUpdates } from './update.js';
 import { applyTheme, buildToolbar, fitMeta, refresh, renderLegend } from './ui.js';
 
 hooks.refresh = refresh; // state.js bump() -> ui.js refresh()
@@ -18,6 +19,7 @@ if (qs.get('timeline') === '1') setShowTimeline(true);
 probeMock().then(() => {
   if (MOCK === 'watch') setShowTimeline(true);
   startSse();
+  startUpdates();
   return poll();
 }).then(() => {
   if (qs.get('commit') && S && S.pr) {

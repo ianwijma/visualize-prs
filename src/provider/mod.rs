@@ -56,6 +56,62 @@ pub async fn extras(r: &PrRef, pr: &Pr) -> Extras {
     }
 }
 
+// ---- private draft review and "viewed" marks (see github.rs / bitbucket.rs; nothing here ever publishes) ----
+
+/// The viewer's draft plus the host's per-file viewed marks (`path -> viewed|unviewed|dismissed`; empty when unsupported).
+pub struct DraftRead {
+    pub draft: crate::model::Draft,
+    pub viewed: std::collections::HashMap<String, String>,
+}
+
+/// Draft writes are serialised: GitHub allows one pending review per user per PR, so two parallel batches must not race to create it.
+pub static WRITE_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+pub async fn draft_read(r: &PrRef) -> DraftRead {
+    match r {
+        PrRef::GitHub { .. } => {
+            let d = github::draft_read(r).await;
+            DraftRead { draft: d.draft, viewed: d.viewed }
+        }
+        PrRef::Bitbucket { .. } => DraftRead { draft: bitbucket::draft_read(r).await, viewed: Default::default() },
+    }
+}
+
+pub async fn draft_add(r: &PrRef, notes: &[crate::model::NoteIn]) -> Result<Vec<crate::model::NoteResult>> {
+    match r {
+        PrRef::GitHub { .. } => github::draft_add(r, notes).await,
+        PrRef::Bitbucket { .. } => bitbucket::draft_add(r, notes).await,
+    }
+}
+
+pub async fn draft_edit(r: &PrRef, id: &str, body: &str) -> Result<()> {
+    match r {
+        PrRef::GitHub { .. } => github::draft_edit(r, id, body).await,
+        PrRef::Bitbucket { .. } => bitbucket::draft_edit(r, id, body).await,
+    }
+}
+
+pub async fn draft_delete_comment(r: &PrRef, id: &str) -> Result<()> {
+    match r {
+        PrRef::GitHub { .. } => github::draft_delete_comment(r, id).await,
+        PrRef::Bitbucket { .. } => bitbucket::draft_delete_comment(r, id).await,
+    }
+}
+
+pub async fn draft_delete(r: &PrRef) -> Result<()> {
+    match r {
+        PrRef::GitHub { .. } => github::draft_delete(r).await,
+        PrRef::Bitbucket { .. } => bitbucket::draft_delete(r).await,
+    }
+}
+
+pub async fn set_viewed(r: &PrRef, path: &str, viewed: bool) -> Result<()> {
+    match r {
+        PrRef::GitHub { .. } => github::set_viewed(r, path, viewed).await,
+        PrRef::Bitbucket { .. } => bail!("Bitbucket has no API for viewed marks"),
+    }
+}
+
 /// An issue's title and body (for the on-demand issue check). `repo` is `owner/repo`.
 pub async fn fetch_issue(r: &PrRef, issue: &IssueRef) -> Result<crate::ai::IssueDoc> {
     match r {

@@ -513,6 +513,7 @@ pub fn files_from_diffstat(values: &[Value]) -> Vec<FileDiff> {
                 noise_ratio: 0.0,
                 hint: String::new(),
                 untested: false,
+                viewed_remote: None,
                 note: if unknown { "line counts unavailable (the diffstat left them out)".into() } else { String::new() },
             })
         })
@@ -959,6 +960,235 @@ pub async fn inbox() -> Inbox {
         Err(e) => out.errors.push(format!("Bitbucket: {e}")),
     }
     out
+}
+
+// ---------------------------------------------------------------------------------------------
+// Private draft comments: `pending: true` comments, visible only to their author until published on Bitbucket.
+// vpr never publishes. The `pending` flag's behaviour is undocumented, so the first comment of every batch is
+// checked and removed again when Bitbucket did not keep it as a draft.
+// ---------------------------------------------------------------------------------------------
+
+type SendFut = Pin<Box<dyn Future<Output = Result<String>> + Send>>;
+/// One HTTP write: (method, url, JSON body) -> response body or error. Injectable for tests.
+pub type SendFn = Arc<dyn Fn(&'static str, String, Option<String>) -> SendFut + Send + Sync>;
+
+/// curl config text for a quoted value: also escapes the control characters curl's config parser understands.
+fn cfg_quote_full(v: &str) -> String {
+    cfg_quote(v).replace('\n', "\\n").replace('\r', "\\r").replace('\t', "\\t")
+}
+
+/// The real write transport: `curl -X <method>`; the JSON body travels in the config on stdin (next to the credentials).
+async fn curl_send(method: &'static str, url: String, body: Option<String>) -> Result<String> {
+    let mut cfg = auth_config();
+    let authed = !cfg.is_empty();
+    if let Some(b) = &body {
+        cfg.push_str(&format!("data-raw = \"{}\"\n", cfg_quote_full(b)));
+    }
+    let t0 = std::time::Instant::now();
+    let mut a = args!["-sS", "-g", "--path-as-is", "--proto", "=https", "--max-time", CALL_TIMEOUT.as_secs(), "--connect-timeout", "10", "-K", "-", "-X", method, "-H", "Accept: application/json", "-w", "\n%{http_code}"];
+    if body.is_some() {
+        a.extend(args!["-H", "Content-Type: application/json"]);
+    }
+    a.push(url.clone());
+    let out = super::run_capped("curl", a, Some(cfg), CALL_TIMEOUT + Duration::from_secs(10), super::MAX_FILE_OUT).await;
+    let res = out.and_then(|out| {
+        let (b, code) = split_status(&out);
+        match code {
+            200..=299 => Ok(b.to_string()),
+            _ => Err(anyhow::Error::new(HttpError { code, url: url.clone(), body: b.chars().take(2000).collect(), authed })),
+        }
+    });
+    if debug_enabled() {
+        let code = match &res {
+            Ok(_) => "ok".to_string(),
+            Err(e) => http_error(e).map(|h| h.code.to_string()).unwrap_or_else(|| format!("error: {e:#}")),
+        };
+        eprintln!("vpr: [bb] {method} {url} -> {code} ({:.1}s)", t0.elapsed().as_secs_f64());
+    }
+    res
+}
+
+pub fn live_sender() -> SendFn {
+    Arc::new(|m, u, b| Box::pin(curl_send(m, u, b)))
+}
+
+/// Add a hint to a permission error: writing comments needs a token scope the read-only setup may lack.
+fn write_error(e: anyhow::Error) -> anyhow::Error {
+    match http_error(&e).map(|h| h.code) {
+        Some(401) | Some(403) => anyhow!("{e:#}\n(saving comments needs write access: the token needs the pullrequest write scope)"),
+        _ => e,
+    }
+}
+
+fn pr_base(r: &PrRef) -> String {
+    let (ws, repo, id) = parts(r);
+    format!("{API}/2.0/repositories/{ws}/{repo}/pullrequests/{id}")
+}
+
+fn comment_json(n: &NoteIn) -> Value {
+    let mut v = serde_json::json!({"content": {"raw": n.body}, "pending": true});
+    if let Some(p) = n.path.as_deref().filter(|p| !p.is_empty()) {
+        let mut inline = serde_json::json!({"path": p});
+        if let Some(line) = n.line {
+            // `to` is the line in the new file, `from` the line in the old one (removed lines)
+            let key = if n.side.as_deref().is_some_and(|s| s.eq_ignore_ascii_case("LEFT")) { "from" } else { "to" };
+            inline[key] = line.into();
+        }
+        v["inline"] = inline;
+    }
+    v
+}
+
+fn map_draft_comment(c: &Value) -> Option<DraftComment> {
+    let id = c["id"].as_u64()?.to_string();
+    let (to, from) = (c["inline"]["to"].as_u64(), c["inline"]["from"].as_u64());
+    Some(DraftComment {
+        id,
+        path: c["inline"]["path"].as_str().map(String::from),
+        line: to.or(from).map(|n| n as u32),
+        side: c["inline"]["path"].as_str().map(|_| if to.is_none() && from.is_some() { "LEFT".to_string() } else { "RIGHT".to_string() }),
+        body: s(c, &["content", "raw"]),
+        url: c["links"]["html"]["href"].as_str().filter(|u| u.starts_with("https://")).map(String::from),
+    })
+}
+
+/// The current user's pending, not deleted comments out of a comment listing.
+pub fn pending_of(values: &[Value], me_uuid: &str) -> Vec<DraftComment> {
+    values
+        .iter()
+        .filter(|c| c["pending"].as_bool() == Some(true) && !c["deleted"].as_bool().unwrap_or(false))
+        .filter(|c| !me_uuid.is_empty() && s(c, &["user", "uuid"]) == me_uuid)
+        .filter_map(map_draft_comment)
+        .collect()
+}
+
+pub fn unavailable_reason() -> &'static str {
+    "Bitbucket needs credentials to save draft comments: set BITBUCKET_EMAIL + BITBUCKET_API_TOKEN (the token needs the pullrequest write scope)"
+}
+
+async fn my_uuid(c: &Client) -> Result<String> {
+    let v = c.json(&format!("{API}/2.0/user")).await?;
+    let u = s(&v, &["uuid"]);
+    if u.is_empty() {
+        bail!("Bitbucket did not say who you are");
+    }
+    Ok(u)
+}
+
+async fn pending_comments(c: &Client, r: &PrRef) -> Result<Vec<DraftComment>> {
+    let url = format!("{}/comments?pagelen=100", pr_base(r));
+    let (me, all) = tokio::join!(my_uuid(c), c.paged(&url));
+    Ok(pending_of(&all?, &me?))
+}
+
+/// Read the viewer's pending comments. Without credentials: unavailable with the reason.
+pub async fn draft_read(r: &PrRef) -> Draft {
+    if !has_credentials() {
+        return Draft { reason: Some(unavailable_reason().into()), ..Draft::default() };
+    }
+    draft_read_with(&Client::quiet(), r).await
+}
+
+pub async fn draft_read_with(c: &Client, r: &PrRef) -> Draft {
+    if !c.authed {
+        return Draft { reason: Some(unavailable_reason().into()), ..Draft::default() };
+    }
+    match pending_comments(c, r).await {
+        Ok(comments) => Draft { available: true, comments, viewed_sync: "unavailable".into(), ..Draft::default() },
+        Err(e) => Draft { reason: Some(format!("could not read your draft comments: {e:#}")), ..Draft::default() },
+    }
+}
+
+/// Create the notes as pending comments. After the first comment that was created, the answer must say `"pending": true`;
+/// otherwise that comment is deleted again, the batch stops and an error is returned.
+pub async fn draft_add_with(send: &SendFn, r: &PrRef, notes: &[NoteIn]) -> Result<Vec<NoteResult>> {
+    let base = pr_base(r);
+    let mut results = Vec::new();
+    let mut checked = false;
+    for n in notes {
+        let body = comment_json(n).to_string();
+        match send("POST", format!("{base}/comments"), Some(body)).await {
+            Ok(text) => {
+                let v: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+                let id = v["id"].as_u64();
+                if !checked {
+                    checked = true;
+                    if v["pending"].as_bool() != Some(true) {
+                        let mut msg = "Bitbucket did not keep the comment as a draft; it was removed again".to_string();
+                        match id {
+                            Some(id) => {
+                                if let Err(e) = send("DELETE", format!("{base}/comments/{id}"), None).await {
+                                    msg = format!(
+                                        "Bitbucket did not keep the comment as a draft, and removing it failed ({e:#}). \
+                                         The comment may be visible to others: delete comment {id} on Bitbucket yourself."
+                                    );
+                                }
+                            }
+                            None => msg = "Bitbucket did not keep the comment as a draft and gave no id to remove it; check the pull request on Bitbucket and delete it if it is there".into(),
+                        }
+                        bail!("{msg}");
+                    }
+                }
+                results.push(match id {
+                    Some(id) => NoteResult { key: n.key.clone(), ok: true, id: Some(id.to_string()), url: v["links"]["html"]["href"].as_str().map(String::from), error: None },
+                    None => NoteResult { key: n.key.clone(), ok: false, error: Some("Bitbucket answered without a comment id".into()), ..Default::default() },
+                });
+            }
+            Err(e) => results.push(NoteResult { key: n.key.clone(), ok: false, error: Some(format!("{:#}", write_error(e))), ..Default::default() }),
+        }
+    }
+    Ok(results)
+}
+
+pub async fn draft_add(r: &PrRef, notes: &[NoteIn]) -> Result<Vec<NoteResult>> {
+    if !has_credentials() {
+        bail!("{}", unavailable_reason());
+    }
+    draft_add_with(&live_sender(), r, notes).await
+}
+
+async fn require_pending(c: &Client, r: &PrRef, id: &str) -> Result<()> {
+    if pending_comments(c, r).await?.iter().any(|d| d.id == id) {
+        Ok(())
+    } else {
+        bail!("that comment is not one of your draft comments (it may already be deleted or published)")
+    }
+}
+
+fn need_credentials() -> Result<()> {
+    if has_credentials() {
+        Ok(())
+    } else {
+        bail!("{}", unavailable_reason())
+    }
+}
+
+pub async fn draft_edit(r: &PrRef, id: &str, body: &str) -> Result<()> {
+    need_credentials()?;
+    require_pending(&Client::quiet(), r, id).await?;
+    let b = serde_json::json!({"content": {"raw": body}}).to_string();
+    let text = live_sender()("PUT", format!("{}/comments/{id}", pr_base(r)), Some(b)).await.map_err(write_error)?;
+    if serde_json::from_str::<Value>(&text).ok().is_some_and(|v| v["pending"].as_bool() == Some(false)) {
+        bail!("Bitbucket now reports that comment as published; check it on Bitbucket");
+    }
+    Ok(())
+}
+
+pub async fn draft_delete_comment(r: &PrRef, id: &str) -> Result<()> {
+    need_credentials()?;
+    require_pending(&Client::quiet(), r, id).await?;
+    live_sender()("DELETE", format!("{}/comments/{id}", pr_base(r)), None).await.map(|_| ()).map_err(write_error)
+}
+
+/// Delete every pending comment of the current user (nothing else).
+pub async fn draft_delete(r: &PrRef) -> Result<()> {
+    need_credentials()?;
+    let send = live_sender();
+    let all = pending_comments(&Client::quiet(), r).await?;
+    for d in all {
+        send("DELETE", format!("{}/comments/{}", pr_base(r), d.id), None).await.map_err(write_error)?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -1433,5 +1663,121 @@ mod tests {
         let r = PrRef::Bitbucket { workspace: "ws".into(), repo: "r".into(), id: 1 };
         let e = extras(&r, &Pr::default()).await;
         assert!(e.ci.is_none() && e.stack.is_none() && e.linked_issues.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod draft_tests {
+    use super::*;
+    use serde_json::json;
+    use std::sync::Mutex;
+
+    fn rf() -> PrRef {
+        crate::url::parse("https://bitbucket.org/ws/repo/pull-requests/7").unwrap()
+    }
+    fn note(k: &str, path: Option<&str>, line: Option<u32>, side: Option<&str>) -> NoteIn {
+        NoteIn { key: k.into(), path: path.map(String::from), line, side: side.map(String::from), body: format!("body {k}") }
+    }
+
+    type SendLog = Arc<Mutex<Vec<(String, String, Option<String>)>>>;
+
+    /// A sender that records (method, url, body) and answers from `script(method, url, call index)`.
+    fn sender(script: impl Fn(&str, &str, usize) -> Result<String> + Send + Sync + 'static) -> (SendFn, SendLog) {
+        let log: SendLog = Arc::default();
+        let l2 = log.clone();
+        let f: SendFn = Arc::new(move |m, u, b| {
+            let n = {
+                let mut l = l2.lock().unwrap();
+                l.push((m.to_string(), u.clone(), b));
+                l.len() - 1
+            };
+            let r = script(m, &u, n);
+            Box::pin(async move { r })
+        });
+        (f, log)
+    }
+
+    #[test]
+    fn builds_pending_comment_bodies() {
+        let v = comment_json(&note("a", Some("src/a.rs"), Some(5), None));
+        assert_eq!(v["pending"], json!(true));
+        assert_eq!(v["inline"], json!({"path": "src/a.rs", "to": 5}));
+        let v = comment_json(&note("b", Some("src/a.rs"), Some(9), Some("LEFT")));
+        assert_eq!(v["inline"], json!({"path": "src/a.rs", "from": 9}));
+        let v = comment_json(&note("c", Some("src/a.rs"), None, None));
+        assert_eq!(v["inline"], json!({"path": "src/a.rs"}));
+        let v = comment_json(&note("d", None, None, None));
+        assert!(v.get("inline").is_none());
+        assert_eq!(v["content"]["raw"], "body d");
+    }
+
+    #[tokio::test]
+    async fn keeps_pending_comments_and_checks_only_the_first() {
+        let (send, log) = sender(|_, _, n| Ok(json!({"id": 100 + n, "pending": true, "links": {"html": {"href": "https://bitbucket.org/c"}}}).to_string()));
+        let res = draft_add_with(&send, &rf(), &[note("a", Some("a.rs"), Some(1), None), note("b", None, None, None)]).await.unwrap();
+        assert_eq!(res.len(), 2);
+        assert!(res.iter().all(|r| r.ok));
+        assert_eq!(res[0].id.as_deref(), Some("100"));
+        let l = log.lock().unwrap();
+        assert!(l.iter().all(|(m, u, _)| m == "POST" && u.ends_with("/pullrequests/7/comments")));
+    }
+
+    #[tokio::test]
+    async fn a_comment_that_is_not_a_draft_is_deleted_and_the_batch_stops() {
+        // the first answer says pending: false (or omits the flag) -> delete it, send nothing else
+        for first in [json!({"id": 55, "pending": false}), json!({"id": 55})] {
+            let (send, log) = sender(move |_, _, _| Ok(first.to_string()));
+            let e = draft_add_with(&send, &rf(), &[note("a", None, None, None), note("b", None, None, None)]).await.unwrap_err();
+            assert!(e.to_string().contains("did not keep the comment as a draft; it was removed again"), "{e}");
+            let l = log.lock().unwrap();
+            assert_eq!(l.len(), 2, "one POST, one DELETE, nothing more: {l:?}");
+            assert_eq!((l[1].0.as_str(), l[1].1.as_str()), ("DELETE", "https://api.bitbucket.org/2.0/repositories/ws/repo/pullrequests/7/comments/55"));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_failed_cleanup_is_reported_loudly() {
+        let (send, _) = sender(|m, _, _| if m == "DELETE" { Err(anyhow!("boom")) } else { Ok(json!({"id": 9, "pending": false}).to_string()) });
+        let e = draft_add_with(&send, &rf(), &[note("a", None, None, None)]).await.unwrap_err();
+        assert!(e.to_string().contains("delete comment 9 on Bitbucket yourself"), "{e}");
+    }
+
+    #[tokio::test]
+    async fn one_failed_note_does_not_fail_the_batch() {
+        let (send, _) = sender(|_, _, n| if n == 1 { Err(anyhow!("HTTP 400")) } else { Ok(json!({"id": n, "pending": true}).to_string()) });
+        let res = draft_add_with(&send, &rf(), &[note("a", None, None, None), note("b", None, None, None), note("c", None, None, None)]).await.unwrap();
+        assert_eq!(res.iter().map(|r| r.ok).collect::<Vec<_>>(), vec![true, false, true]);
+        assert!(res[1].error.as_deref().unwrap().contains("HTTP 400"));
+    }
+
+    #[test]
+    fn reads_back_only_my_pending_comments() {
+        let v = vec![
+            json!({"id": 1, "pending": true, "user": {"uuid": "{me}"}, "content": {"raw": "mine"}, "inline": {"path": "a.rs", "to": 4}, "links": {"html": {"href": "https://bitbucket.org/x"}}}),
+            json!({"id": 2, "pending": true, "user": {"uuid": "{other}"}, "content": {"raw": "theirs"}}),
+            json!({"id": 3, "pending": false, "user": {"uuid": "{me}"}, "content": {"raw": "published"}}),
+            json!({"id": 4, "pending": true, "deleted": true, "user": {"uuid": "{me}"}, "content": {"raw": ""}}),
+            json!({"id": 5, "pending": true, "user": {"uuid": "{me}"}, "content": {"raw": "old line"}, "inline": {"path": "b.rs", "from": 8, "to": null}}),
+        ];
+        let d = pending_of(&v, "{me}");
+        assert_eq!(d.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(), vec!["1", "5"]);
+        assert_eq!((d[0].line, d[0].side.as_deref()), (Some(4), Some("RIGHT")));
+        assert_eq!((d[1].line, d[1].side.as_deref()), (Some(8), Some("LEFT")));
+        assert!(pending_of(&v, "").is_empty());
+    }
+
+    #[test]
+    fn config_quoting_of_a_json_body() {
+        let body = comment_json(&NoteIn { key: "k".into(), body: "line1\n\"q\" \\ tab\t".into(), ..Default::default() }).to_string();
+        assert!(!cfg_quote_full(&body).contains('\n'));
+        assert!(cfg_quote_full("a\nb").contains("\\n"));
+    }
+
+    #[tokio::test]
+    async fn without_credentials_the_draft_is_unavailable() {
+        let c = Client::with_transport(Arc::new(|_, _, _| Box::pin(async { Err(anyhow!("no request expected")) })), false);
+        let d = draft_read_with(&c, &rf()).await;
+        assert!(!d.available && d.reason.unwrap().contains("credentials"));
+        assert_eq!(d.viewed_sync, "unavailable");
     }
 }
