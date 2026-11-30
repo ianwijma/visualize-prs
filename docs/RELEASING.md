@@ -37,10 +37,10 @@ shutdown is handled on Windows, `claude` and `codex` must be `.exe` files on `PA
 4. **Dry run** is ticked by default: everything runs except the push and the GitHub Release; the archives are kept as a workflow
    artifact. Untick it to release for real.
 5. **Prerelease identifier** (default `rc`) is only for prereleases (`beta` -> `1.3.0-beta.0`).
-6. Wait for **Plan release**, then read the run summary: current and new version, latest release and tag, files, blockers (tag or
-   release already exists, a stable version not newer than the latest release), changes since the last release.
-7. Click **Review deployments**, tick `release`, **Approve and deploy** (or **Reject**).
-8. Check the new release. The workflow does not touch anything in a dry run, but it still waits for the same approval.
+6. Starting the run is the approval: there is no second confirmation. **Plan release** stops the run on blockers (tag or release
+   already exists, a stable version not newer than the latest release); its summary shows the current and new version and the
+   changes since the last release. To stop a run, cancel it before **Commit and tag** has pushed.
+7. Check the new release.
 
 ### What the jobs do
 
@@ -68,8 +68,8 @@ shutdown is handled on Windows, `claude` and `codex` must be `.exe` files on `PA
 ## One-time setup
 
 1. The workflow must be on the default branch before **Run workflow** appears.
-2. **Settings -> Environments -> New environment** named `release`: tick **Required reviewers** (yourself; leave **Prevent self-review**
-   off), and under **Deployment branches and tags** allow `develop`. Without reviewers there is no approval gate.
+2. **Settings -> Environments -> New environment** named `release`; under **Deployment branches and tags** allow `develop`. It has no
+   required reviewers on purpose. To get an approval step back, tick **Required reviewers** there.
 3. Optional: repository variable `RELEASE_ACTORS` (space- or comma-separated logins) to allow others (they need write access).
 4. If `develop` is protected against direct pushes, add **GitHub Actions** to the bypass list; the version job pushes the release commit.
 5. Workflow permissions can stay on the read-only default; each job asks for what it needs. No secrets are used (builds are unsigned:

@@ -7,8 +7,9 @@ run-name: Release ${{ inputs.version_bump }} ${{ inputs.release_type }}${{ input
 #
 # 1. `plan` runs the tests and clippy, works out the new version and writes a summary of what is released now and what
 #    this run will release. It fails on blockers (e.g. the tag already exists). Nothing is changed yet.
-# 2. `version` waits for approval on the `release` environment. Read the summary, then approve or reject under
-#    "Review deployments". Once approved, it commits the new version to the default branch and pushes the `vX.Y.Z` tag.
+# 2. `version` commits the new version to the default branch and pushes the `vX.Y.Z` tag. Starting the run is the
+#    approval; the `release` environment only limits releases to the default branch (add required reviewers to it if
+#    an approval step is wanted).
 # 3. `package` checks out that tag and builds vpr for each target (Linux x64 and arm64 musl, macOS Intel and Apple
 #    silicon, Windows x64) into vpr-<version>-<target>.tar.gz (.zip on Windows).
 # 4. `release` collects the archives, writes SHA256SUMS.txt and creates the GitHub Release with them attached.
@@ -152,8 +153,7 @@ jobs:
     needs: plan
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    # The approval gate: give this environment required reviewers so the run waits here until someone has checked the
-    # plan summary and approved it.
+    # No required reviewers: starting the run is the approval. The environment limits releases to the default branch.
     environment: release
     permissions:
       contents: write
