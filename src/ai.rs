@@ -276,7 +276,7 @@ pub const HAIKU_FORMAT: &str = "\n\nRespond with ONLY a JSON object, no prose an
 {\"files\":[{\"path\":string,\"category\":string,\"summary\":string,\"kind\":\"code\"|\"test\"|\"docs\"|\"config\"|\"asset\"|\"generated\"|\"other\",\
 \"risk\":\"low\"|\"medium\"|\"high\",\"risk_reason\":string,\"key_changes\":[string],\"needs_file\":boolean}]}";
 
-pub const HAIKU_TIMEOUT: Duration = Duration::from_secs(45);
+pub const HAIKU_TIMEOUT: Duration = Duration::from_secs(90);
 pub const SONNET_SUMMARY_TIMEOUT: Duration = Duration::from_secs(240);
 
 /// A diff of at most this many characters (with context lines) goes to Haiku whole.
@@ -284,8 +284,7 @@ pub const HAIKU_DIFF_CHARS: usize = 12_000;
 /// Haiku handles diffs up to this size well when rendered as changed lines only (noise hunks summarised);
 /// anything bigger goes to Sonnet instead of being cut.
 pub const SUMMARY_HAIKU_MAX_CHARS: usize = 40_000;
-/// Sonnet gets the full diff (with context) up to this size, else the changed lines only up to `SUMMARY_SONNET_MAX_CHARS`.
-pub const SUMMARY_SONNET_FULL_CHARS: usize = 150_000;
+/// Sonnet gets the full diff (with context) up to this size; a bigger diff is chunked.
 pub const SUMMARY_SONNET_MAX_CHARS: usize = 400_000;
 /// A file whose compact diff is still bigger is split into hunk chunks of about this size (each one a Sonnet call).
 pub const SUMMARY_CHUNK_CHARS: usize = 100_000;
@@ -317,12 +316,12 @@ pub fn plan_file(f: &FileDiff) -> Plan {
     }
     let compact = diff::render_with(f, usize::MAX, false, Some(0), true).0.len();
     let p = |sonnet, compact_, chunked| Plan { sonnet, compact: compact_, chunked, full_chars: full, compact_chars: compact };
-    if compact <= SUMMARY_HAIKU_MAX_CHARS {
-        p(false, true, false)
-    } else if full <= SUMMARY_SONNET_FULL_CHARS {
+    // Nothing is shortened while it fits: Haiku reads the whole diff up to `SUMMARY_HAIKU_MAX_CHARS`, Sonnet up to
+    // `SUMMARY_SONNET_MAX_CHARS`; only a diff beyond that is split into chunks of changed lines.
+    if full <= SUMMARY_HAIKU_MAX_CHARS {
+        p(false, false, false)
+    } else if full <= SUMMARY_SONNET_MAX_CHARS {
         p(true, false, false)
-    } else if compact <= SUMMARY_SONNET_MAX_CHARS {
-        p(true, true, false)
     } else {
         p(true, true, true)
     }
@@ -2746,21 +2745,15 @@ mod tests {
         let small = file_with_hunks(1, 40);
         let p = plan_file(&small);
         assert_eq!((p.sonnet, p.compact, p.chunked), (false, false, false));
-        // 12k < full, compact <= 40k: Haiku on changed lines only
-        let mut m = String::from("diff --git a/m.rs b/m.rs\n--- a/m.rs\n+++ b/m.rs\n");
-        for h in 0..6 {
-            m.push_str(&format!("@@ -{0},31 +{0},31 @@\n", h * 100 + 1));
-            m.push_str(&" context line that is quite long to make the hunk bigger and bigger and bigger and bigger\n".repeat(30));
-            m.push_str(&format!("-old {h}\n+new {h}\n"));
-        }
-        let mf = diff::parse_unified(&m).remove(0);
-        let p = plan_file(&mf);
-        assert!(p.full_chars > HAIKU_DIFF_CHARS && p.compact_chars < HAIKU_DIFF_CHARS);
-        assert_eq!((p.sonnet, p.compact, p.chunked), (false, true, false), "Haiku, changed lines only");
+        // 12k < full <= 40k: still Haiku, still the whole diff
+        let mid = file_with_hunks(1, 400);
+        let p = plan_file(&mid);
+        assert!(p.full_chars > HAIKU_DIFF_CHARS && p.full_chars <= SUMMARY_HAIKU_MAX_CHARS, "{}", p.full_chars);
+        assert_eq!((p.sonnet, p.compact, p.chunked), (false, false, false));
         // beyond what Haiku handles: Sonnet with the full diff (no cut)
         let big = file_with_hunks(1, 1500); // ~90k chars
         let p = plan_file(&big);
-        assert!(p.full_chars > SUMMARY_HAIKU_MAX_CHARS && p.full_chars <= SUMMARY_SONNET_FULL_CHARS, "{}", p.full_chars);
+        assert!(p.full_chars > SUMMARY_HAIKU_MAX_CHARS && p.full_chars <= SUMMARY_SONNET_MAX_CHARS, "{}", p.full_chars);
         assert_eq!((p.sonnet, p.compact, p.chunked), (true, false, false));
         // enormous: Sonnet over chunks of whole hunks, every hunk in exactly one chunk
         let huge = file_with_hunks(30, 1000); // ~1.7M chars

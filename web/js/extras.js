@@ -175,7 +175,7 @@ export function truncNote(list, lead) {
   if (!list.length) return '';
   const files = new Set(list.map((t) => t.path)).size;
   const head = list.slice(0, 3), rest = list.slice(3);
-  return `<div class="truncnote" role="note"><b>${esc(lead)} ${plural(files, 'file')}</b><ul>${head.map(truncLine).join('')}</ul>${rest.length ? `<details class="fold"><summary>${rest.length} more</summary><ul>${rest.map(truncLine).join('')}</ul></details>` : ''}</div>`;
+  return `<details class="fold truncnote"><summary>${esc(lead)} ${plural(files, 'file')}</summary><ul>${[...head, ...rest].map(truncLine).join('')}</ul></details>`;
 }
 export function coverageText(cv) {
   if (!cv || !(num(cv.passes) > 0)) return '';
