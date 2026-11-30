@@ -1,11 +1,12 @@
 /* Side panel rendering (PR / group / file / commit). */
 import { $, md, mdi } from './dom.js';
 import { allChanges, diveGroup, startReview, stepCommit } from './nav.js';
+import { cacheRowHtml, editBtn, issueSectionHtml, statsBodyHtml, truncNote } from './extras.js';
 import { focusFEdit } from './notes.js';
-import { findingHtml, reviewSection } from './review.js';
+import { estText, findingHtml, reviewSection } from './review.js';
 import { S, allCommits, commitCache, commitFiles, disp, estMin, fKind, fRisk, isCollapsed, linkCtx, model, openFindings, reviewedOf, ui, uiv, unresolved } from './state.js';
 import { hasMyProgress, progressStale, resetRowHtml } from './persist.js';
-import { RB, ago, dirname, dt, esc, fmtMin, ic, isBot, needsClamp, num, pathWbr, plural, statUnknown, worstSev } from './util.js';
+import { RB, aiText, ago, dirname, dt, esc, fmtMin, ic, isBot, needsClamp, num, pathWbr, plural, statUnknown, worstSev } from './util.js';
 
 /* ------------------------------------------------------------------ rendering: panel */
 // long AI text is clamped to a few lines with a More / Less toggle (remembered for the session)
@@ -72,6 +73,7 @@ export function prPanel(m) {
   else if (S.stage === 'error') h += `<p class="pending">No AI overview available.</p>`;
   else if (S.stage === 'ready') h += `<p class="pending">AI overview unavailable (see warning).</p>`;
   else h += `<div class="skel"></div><div class="skel" style="width:85%"></div><div class="skel" style="width:60%"></div><p class="pending">${esc((S.progress && S.progress.message) || 'Analyzing…')}</p>`;
+  h += truncNote(S.truncations, 'AI summaries were shortened for');
   if (m.groups.length) {
     const nv = m.order.filter((x) => ui.reviewed.has(x)).length;
     const nextP = m.order.find((x) => !ui.reviewed.has(x));
@@ -83,6 +85,7 @@ export function prPanel(m) {
   if (progressStale()) h += `<div class="stalenote" role="note">Your saved notes or marks were made at an earlier commit of this PR: note anchors may have moved.</div>`;
   if (m.untestedMany) h += `<p class="empty" style="padding:0;margin:8px 0">${plural(m.untestedMany, 'code file')} ${m.untestedMany === 1 ? 'has' : 'have'} no test changes</p>`;
   h += reviewSection(m);
+  h += issueSectionHtml(m);
   if (p.body && p.body.trim()) h += `<details class="fold" ${!g ? 'open' : ''}><summary>PR description</summary><div class="in md">${md(p.body, linkCtx(''))}</div></details>`;
   h += descCheckHtml(m);
   const gen = (p.comments || []);
@@ -93,12 +96,14 @@ export function prPanel(m) {
     else h += hum.map((c) => commentHtml(c)).join('');
     if (bots.length) h += `<details class="fold" data-fold="bots"${ui.folds.has('bots') ? ' open' : ''}><summary>${bots.length} bot comment${bots.length > 1 ? 's' : ''}</summary><div class="in">${bots.map((c) => commentHtml(c)).join('')}</div></details>`;
   }
+  if (S.stats && S.stats.lines) h += `<details class="fold" data-fold="stats" ${ui.folds.has('stats') ? 'open' : ''}><summary>Stats</summary><div class="in">${statsBodyHtml(m, estText)}</div></details>`;
   h += `<h3>Details<span class="grow"></span></h3><dl class="kvs"><dt>Branch</dt><dd class="mono">${esc(p.base)} &larr; ${esc(p.head)}</dd><dt>Reviewers</dt><dd>${esc((p.reviewers || []).join(', ') || '—')}</dd>${(p.labels || []).length ? `<dt>Labels</dt><dd>${p.labels.map((l) => `<span class="chip label">${esc(l)}</span>`).join(' ')}</dd>` : ''}<dt>Assignees</dt><dd>${esc((p.assignees || []).join(', ') || '—')}</dd><dt>Created</dt><dd>${dt(p.created_at)}</dd><dt>Updated</dt><dd>${dt(p.updated_at)}</dd></dl>`;
   if (hasMyProgress()) h += `<div class="reana resetline">${resetRowHtml()}</div>`;
+  if (cacheRowHtml()) h += `<div class="reana resetline">${cacheRowHtml()}</div>`;
   { // re-analyze: reachable without a banner; second click confirms (no modal)
     const c = S.stats && num(S.stats.cost_usd) > 0 ? ' (~$' + num(S.stats.cost_usd).toFixed(2) + ')' : '';
     const busyNow = ['fetching', 'categorizing', 'relating'].includes(S.stage);
-    h += `<div class="reana">${ui.reanaArm ? `<span>This re-runs the AI analysis${esc(c)}.</span><button class="btn sm" data-act="reanalyzeGo">Re-analyze</button><button class="btn sm ghost" data-act="reanalyzeNo">Cancel</button>` : `<span>Analysis out of date or wrong?</span><button class="btn sm ghost lnkbtn" data-act="reanalyzeArm" ${busyNow ? 'disabled' : ''}>Re-analyze</button>`}</div>`;
+    h += `<div class="reana">${ui.reanaArm ? `<span>This re-runs the AI analysis${esc(c)}.</span><button class="btn sm" data-act="reanalyzeGo">Re-analyze</button><button class="btn sm ghost" data-act="reanalyzeNo">Cancel</button>` : `<span>Analysis out of date or wrong?</span><button class="btn sm ghost lnkbtn" data-act="reanalyzeArm" ${busyNow ? 'disabled' : ''}>Re-analyze</button>${S.cache && S.cache.enabled ? '<span class="chint">bypasses the cache</span>' : ''}`}</div>`;
   }
   return h + '</div>';
 }
@@ -162,17 +167,18 @@ export function filePanel(m, f) {
   return `<div class="pn"><div class="crumbline"><button class="lnk" data-act="selPr">${ic('arrow-left')} PR</button>${g ? `${ic('chevron-right', 'sep')}<button class="lnk" data-act="selGroup" data-id="${esc(g.id)}">${g.n}. ${esc(g.title)}</button>` : ''}</div>
     <div class="path">${f.old_path ? `<span class="old">${pathWbr(f.old_path)}</span>` : ''}${pathWbr(f.path)}</div>
     <div class="sub"><span class="chip ${f.status === 'added' ? 'ok' : f.status === 'deleted' ? 'danger' : f.status === 'renamed' ? 'accent' : ''}">${esc(f.status)}</span>${statHtml(f)}<span>${esc(fKind(f))}</span>${a && a.category ? `<span class="chip">${esc(a.category)}</span>` : ''}${f.binary ? '<span class="chip">binary</span>' : ''}</div>
-    <div class="actions"><button class="btn primary" data-act="viewDiff" data-path="${esc(f.path)}">View diff <span class="kbd">Enter</span></button>${cs && cs.includes(f.path) ? `<button class="btn" data-act="viewCommitDiff" data-path="${esc(f.path)}">This commit's change</button>` : ''}</div>
+    <div class="actions"><button class="btn primary" data-act="viewDiff" data-path="${esc(f.path)}">View diff <span class="kbd">Enter</span></button>${editBtn(f.path, null, { kbd: true, sm: false })}${cs && cs.includes(f.path) ? `<button class="btn" data-act="viewCommitDiff" data-path="${esc(f.path)}">This commit's change</button>` : ''}</div>
     <h3>Summary<span class="grow"></span>${riskTag(a && a.risk)}</h3>
-    ${a ? clamp('f:' + f.path, `<div class="md"><p>${mdi(a.summary)}</p></div>`, a.summary) : S.stage === 'ready' ? '<p class="pending">Not analyzed (AI failed).</p>' : `<div class="skel"></div><div class="skel" style="width:75%"></div><p class="pending">Not analyzed yet.</p>`}
+    ${a ? (aiText(a.summary) ? clamp('f:' + f.path, `<div class="md"><p>${mdi(aiText(a.summary))}</p></div>`, aiText(a.summary)) : '') : S.stage === 'ready' ? '<p class="pending">Not analyzed (AI failed).</p>' : `<div class="skel"></div><div class="skel" style="width:75%"></div><p class="pending">Not analyzed yet.</p>`}
     ${fileFlags(m, f)}
-    ${a && a.risk_reason ? `<div class="sub" style="margin-top:var(--sp-3)"><span>Risk: ${mdi(a.risk_reason)}</span></div>` : ''}
-    ${a && a.key_changes && a.key_changes.length ? `<h3>Key changes<span class="grow"></span></h3><ul class="keys">${a.key_changes.map((k) => `<li>${mdi(k)}</li>`).join('')}</ul>` : ''}
+    ${a && aiText(a.risk_reason) ? `<div class="sub" style="margin-top:var(--sp-3)"><span>Risk: ${mdi(aiText(a.risk_reason))}</span></div>` : ''}
+    ${a && keyList(a).length ? `<h3>Key changes<span class="grow"></span></h3><ul class="keys">${keyList(a).map((k) => `<li>${mdi(k)}</li>`).join('')}</ul>` : ''}
     ${out.length || inn.length ? `<h3>Relationships<span class="grow"></span></h3>${out.map((r) => relRow(r, 'out')).join('')}${inn.map((r) => relRow(r, 'in')).join('')}` : ''}
     ${fl.length ? `<h3>AI findings<span class="grow"></span><span class="priv chip warn" style="font-size:10.5px">private</span></h3>${fl.map((x) => findingHtml(x, 'file')).join('')}` : ''}
     </div>`;
 }
 
+export const keyList = (a) => ((a && a.key_changes) || []).map(aiText).filter(Boolean);
 // accelerator facts about one file; every line only exists when it applies
 export function fileFlags(m, f) {
   const out = [];
@@ -186,6 +192,8 @@ export function fileFlags(m, f) {
   const th = m.threads.get(f.path) || [], un = th.filter((t) => !t.resolved).length;
   if (th.length) out.push(`<div class="flag"><span class="chip ${un ? 'accent' : ''}">${th.length} thread${th.length > 1 ? 's' : ''}</span> ${un} unresolved, ${th.length - un} resolved.</div>`);
   if (m.sinceFiles && m.sinceFiles.has(f.path)) out.push(`<div class="flag"><span class="chip accent">changed since your review</span></div>`);
+  const tr = [...(S.truncations || []), ...Object.values(S.reviews || {}).flatMap((r) => (r && r.coverage && r.coverage.truncations) || [])].filter((t) => t.path === f.path);
+  tr.forEach((t) => out.push(`<div class="flag"><span class="chip warn">${t.stage === 'summary' ? 'summary shortened' : 'review shortened'}</span> ${esc(t.reason || t.kind)}</div>`));
   return out.length ? `<div class="flags">${out.join('')}</div>` : '';
 }
 export function commitPanel(m, sha) {

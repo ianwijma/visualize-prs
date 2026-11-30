@@ -2,6 +2,7 @@
 import { kick, postReview } from './api.js';
 import { $, md, mdi, toast } from './dom.js';
 import { dvFiles, flashLine, openDiff } from './nav.js';
+import { cachedTag, coverageHtml, editBtn, opts } from './extras.js';
 import { saveFEdit } from './notes.js';
 import { S, agAvail, agLabel, agMark, agStatus, bump, cardsOf, isBb, isDis, model, noteOf, notesNow, openCards, ui } from './state.js';
 import { KIND_NOUN, SEV, agName, chipHtml, plural, findingsLabel, kindPos, reviewCounts, basename, costRange, esc, fmtDur, fmtN, ic, ixPair, lineRef, lineText, num, reviewContextNote, sugBlockFor } from './util.js';
@@ -16,7 +17,8 @@ export async function runReview(agents) {
   const now = Date.now();
   ids.forEach((a) => ui.pending.set(a, now));
   bump();
-  try { await postReview(ids); kick(); }
+  const fresh = ids.some((a) => S.reviews[a] && S.reviews[a].status === 'done'); // a review that is already shown is re-run, not loaded from the cache
+  try { await postReview(ids, { repo_rules: opts.repoRules, fresh }); kick(); }
   catch (e) { ids.forEach((a) => ui.pending.delete(a)); toast('Could not start review: ' + (e.message || e), true); bump(); }
 }
 // per-agent counts: open merged cards by that agent's own severity for the card
@@ -112,11 +114,25 @@ export function reviewChip() {
 }
 export const VERDICT = { approve: 'Approve', comment: 'Comment', request_changes: 'Request changes' };
 // state.review_estimate = { <agent>: { input_chars, est_cost_usd|null } }: dollars for pay-per-token agents, "uses your plan" for flat-rate ones; absent on older backends
+export function estText(id) {
+  const e = S.review_estimate && S.review_estimate[id];
+  if (!e || typeof e !== 'object') return '';
+  const p = num(e.passes) > 1 ? ` \u00b7 ${num(e.passes)} passes` : '';
+  return (e.est_cost_usd != null && Number.isFinite(+e.est_cost_usd) ? costRange(+e.est_cost_usd) : `uses your ${agName(id)} plan`) + p;
+}
 export function estHtml(id) {
   const e = S.review_estimate && S.review_estimate[id];
   if (!e || typeof e !== 'object') return '';
-  if (e.est_cost_usd != null && Number.isFinite(+e.est_cost_usd)) return `<span class="agest" title="Rough estimate from the size of the diff (${fmtN(e.input_chars)} characters of input). Expect roughly -40% / +30%.">${costRange(+e.est_cost_usd)}</span>`;
-  return `<span class="agest" title="No per-run charge: runs against your ${esc(agName(id))} subscription.">uses your ${esc(agName(id))} plan</span>`;
+  const passes = num(e.passes) > 1 ? ` The review needs ${num(e.passes)} model calls (split by group so no file is cut).` : '';
+  if (e.est_cost_usd != null && Number.isFinite(+e.est_cost_usd)) return `<span class="agest" title="Rough estimate from the size of the diff and the files (${fmtN(e.input_chars)} characters of input in total). Expect roughly -40% / +30%.${passes}">${esc(estText(id))}</span>`;
+  return `<span class="agest" title="No per-run charge: runs against your ${esc(agName(id))} subscription.${passes}">${esc(estText(id))}</span>`;
+}
+// text next to the Run button: how many agents, and what they are expected to cost
+export function runHint(sel) {
+  const ids = S.review_agents.filter((a) => sel.has(a.id) && a.available !== false && agStatus(a.id) !== 'running').map((a) => a.id);
+  if (!ids.length) return 'select an agent to run';
+  const cs = ids.map((id) => S.review_estimate && S.review_estimate[id] && S.review_estimate[id].est_cost_usd).filter((c) => c != null && Number.isFinite(+c));
+  return `${plural(ids.length, 'agent')} selected${cs.length ? ' \u00b7 est. ' + costRange(cs.reduce((a, c) => a + +c, 0)) : ''}`;
 }
 export function agentRow(a, sel, ready) {
   const r = S.reviews[a.id] || { status: 'idle' }, st = agStatus(a.id), run = st === 'running', can = a.available !== false;
@@ -127,10 +143,10 @@ export function agentRow(a, sel, ready) {
   else if (r.status === 'error') stl = '<span class="aerr">Failed</span>';
   else if (r.status === 'done' && r.result) {
     const cost = r.cost_usd != null ? '$' + num(r.cost_usd).toFixed(2) : r.tokens != null ? fmtN(r.tokens) + ' tokens' : '';
-    stl = `<span class="verdict sm ${esc(r.result.verdict)}">${esc(VERDICT[r.result.verdict] || r.result.verdict)}</span><span title="What this agent reported before merging duplicates and removing dismissed ones">${nF} reported</span>${r.duration_ms != null ? `<span>${fmtDur(r.duration_ms)}</span>` : ''}${cost ? `<span>${esc(cost)}</span>` : ''}`;
+    stl = `<span class="verdict sm ${esc(r.result.verdict)}">${esc(VERDICT[r.result.verdict] || r.result.verdict)}</span><span title="What this agent reported before merging duplicates and removing dismissed ones">${nF} reported</span>${r.duration_ms != null ? `<span>${fmtDur(r.duration_ms)}</span>` : ''}${cost ? `<span>${esc(cost)}</span>` : ''}${r.cache ? cachedTag(r.cache, `Original run: ${cost || 'cost unknown'}${r.duration_ms != null ? ', ' + fmtDur(r.duration_ms) : ''}.`) : ''}${r.repo_rules ? '<span title="This run also got the repo rules (AGENTS.md, CONTRIBUTING.md, ...)">with repo rules</span>' : ''}`;
   } else stl = '<span class="agst-idle">Not run yet</span>';
   const btn = r.status === 'done' ? 'Re-run' : r.status === 'error' ? 'Retry' : 'Run';
-  return `<div class="agrow${can ? '' : ' off'}"><label class="agchk"${can ? '' : ` title="${esc(a.reason || 'Not available')}"`}><input type="checkbox" data-agent="${esc(a.id)}" ${sel.has(a.id) && can ? 'checked' : ''} ${can && !run ? '' : 'disabled'}>${agMark(a.id)}<span class="aglabel">${esc(a.label || agName(a.id))}</span>${estHtml(a.id)}</label><span class="agst">${stl}</span>${can ? `<button class="btn sm ghost" data-act="runAgent" data-agent="${esc(a.id)}" ${run || !ready ? 'disabled' : ''} title="${btn} only ${esc(agLabel(a.id))}">${btn}</button>` : ''}</div>${r.status === 'error' && can && !run ? `<div class="errbox sm">${esc(r.error || 'Review failed')}</div>` : ''}`;
+  return `<div class="agrow${can ? '' : ' off'}"><label class="agchk"${can ? '' : ` title="${esc(a.reason || 'Not available')}"`}><input type="checkbox" data-agent="${esc(a.id)}" ${sel.has(a.id) && can ? 'checked' : ''} ${can && !run ? '' : 'disabled'}>${agMark(a.id)}<span class="aglabel">${esc(a.label || agName(a.id))}</span>${estHtml(a.id)}</label><span class="agst">${stl}</span>${can ? `<button class="btn sm ghost" data-act="runAgent" data-agent="${esc(a.id)}" ${run || !ready ? 'disabled' : ''} title="${btn} only ${esc(agLabel(a.id))}${r.status === 'done' ? ' (runs again, bypassing the cached result)' : ''}">${btn}</button>` : ''}</div>${coverageHtml(a.id, r)}${r.status === 'error' && can && !run ? `<div class="errbox sm">${esc(r.error || 'Review failed')}</div>` : ''}`;
 }
 export function reviewSection(m) {
   const ready = S.stage === 'ready';
@@ -140,8 +156,9 @@ export function reviewSection(m) {
   const withRes = agents.filter((a) => S.reviews[a.id] && S.reviews[a.id].result);
   const nSel = agents.filter((a) => sel.has(a.id) && a.available !== false && agStatus(a.id) !== 'running').length;
   let body = `<div class="agents">${agents.map((a) => agentRow(a, sel, ready)).join('')}</div>
-    <div class="actions runrow"><button class="btn" data-act="runReview" ${ready && nSel ? '' : 'disabled'}>Run review</button><span class="empty" style="padding:0">${!ready ? 'available when analysis is ready' : nSel ? `${nSel} agent${nSel > 1 ? 's' : ''} selected` : 'select an agent to run'}</span></div>`;
-  if (!withRes.length && !agents.some((a) => agStatus(a.id) !== 'idle')) body += `<p class="lead" style="margin-top:var(--sp-4)">Independent passes over the full diff by your local agent CLIs. Kept in memory until vpr exits and never posted anywhere: use "Copy as suggestion" / "Copy as comment" or "Add to notes" and write your own review.</p>`;
+    <div class="actions runrow"><button class="btn" data-act="runReview" ${ready && nSel ? '' : 'disabled'}>Run review</button><span class="empty runhint" style="padding:0">${!ready ? 'available when analysis is ready' : runHint(sel)}</span></div>
+    <label class="rrules"><input type="checkbox" data-rrules ${opts.repoRules ? 'checked' : ''}> Include repo rules (AGENTS.md, CLAUDE.md, CONTRIBUTING.md)</label>`;
+  if (!withRes.length && !agents.some((a) => agStatus(a.id) !== 'idle')) body += `<p class="lead" style="margin-top:var(--sp-4)">Independent passes over the full diff and files by your local agent CLIs. Kept in memory (and in vpr's temp-folder cache) and never posted anywhere: use "Copy as suggestion" / "Copy as comment" or "Add to notes" and write your own review.</p>`;
   withRes.forEach((a) => {
     const r = S.reviews[a.id], fk = 'sum:' + a.id;
     body += `<details class="fold agsum" data-fold="${esc(fk)}" ${ui.folds.has(fk) ? 'open' : ''}><summary>${agMark(a.id)}<span>${esc(agName(a.id))}'s summary</span></summary><div class="md in">${md(r.result.summary)}</div></details>`;
@@ -162,7 +179,9 @@ export function reviewSection(m) {
     body += shown.length ? `<div class="flist">${shown.map((c) => findingHtml(c, 'list')).join('')}</div>` : `<p class="lead">${cards.length ? 'No findings match this filter.' : 'No findings.'}</p>`;
   }
   const cn = reviewContextNote(S.review_context);
-  return `<div class="review"><div class="rh">AI review${priv}</div><div class="rb">${cn ? `<p class="lead ctxnote" style="margin:0 0 var(--sp-3);font-size:12px;opacity:.8">${esc(cn)}</p>` : ''}${body}</div></div>`;
+  const rr = S.repo_rules && (withRes.some((a) => S.reviews[a.id].repo_rules) || S.repo_rules.skipped) ? S.repo_rules : null;
+  const rrNote = rr ? `<p class="lead ctxnote" style="margin:0 0 var(--sp-3);font-size:12px;opacity:.8">${rr.skipped ? 'Repo rules skipped: ' + esc(rr.skipped) : (rr.files || []).length ? 'Repo rules loaded: ' + rr.files.map((f) => `<code>${esc(f.path)}</code>${f.truncated ? ' (truncated)' : ''}`).join(', ') : 'Repo rules: no rule files found in the base commit'}</p>` : '';
+  return `<div class="review"><div class="rh">AI review${priv}</div><div class="rb">${cn ? `<p class="lead ctxnote" style="margin:0 0 var(--sp-3);font-size:12px;opacity:.8">${esc(cn)}</p>` : ''}${rrNote}${body}</div></div>`;
 }
 // mini diff for a suggestion: the current new-side lines (from the file's hunks) against the replacement
 export function sugDiffHtml(c) {
@@ -198,7 +217,7 @@ export function findingHtml(c, mode) {
   const bodies = spot ? c.members.map((x) => `<div class="fmem"><div class="fmh">${agMark(x.agent)}<span class="sevc sev-${esc(x.severity)}">${esc(x.severity)}</span><span class="ft">${mdi(x.title)}</span></div><div class="fb md">${md(x.body)}</div></div>`).join('') : `<div class="fb md">${md(p.body)}</div>`;
   let rest;
   if (ed) rest = `<div class="fedit"><textarea class="fe-ta" rows="9" spellcheck="false" aria-label="Edit this finding as a private note">${esc(ed.draft)}</textarea><div class="fa"><button class="btn sm" data-act="saveFEdit">Save as note</button><button class="btn sm ghost" data-act="cancelFEdit">Cancel</button><span class="chint">Ctrl+Enter saves, Esc cancels. Saved as a private note at ${esc(lineRef(basename(c.path), c.line, c.end_line))}.</span></div></div>`;
-  else rest = `${spotLine}${sugDiffHtml(c)}${bodies}${alts}<div class="fa">${c.sug ? `<button class="btn sm primary" data-act="copySug" data-k="${esc(c.key)}" title="Markdown comment with a ${isBb() ? 'fenced code block' : 'GitHub suggestion block'}">Copy as suggestion</button>` : `<button class="btn sm" data-act="copyFinding" data-k="${esc(c.key)}">Copy as comment</button>`}${note ? `<button class="btn sm" data-act="openNote" data-k="${esc(c.key)}" title="Open this note in your private notes">Open note</button>` : `<button class="btn sm" data-act="noteFinding" data-k="${esc(c.key)}">Add to notes</button>`}<button class="btn sm ghost" data-act="editFinding" data-k="${esc(c.key)}">Edit</button><button class="btn sm ghost" data-act="dismiss" data-k="${esc(c.key)}">${dis ? 'Restore' : 'Dismiss'}</button></div>`;
+  else rest = `${spotLine}${sugDiffHtml(c)}${bodies}${alts}<div class="fa">${c.sug ? `<button class="btn sm primary" data-act="copySug" data-k="${esc(c.key)}" title="Markdown comment with a ${isBb() ? 'fenced code block' : 'GitHub suggestion block'}">Copy as suggestion</button>` : `<button class="btn sm" data-act="copyFinding" data-k="${esc(c.key)}">Copy as comment</button>`}${note ? `<button class="btn sm" data-act="openNote" data-k="${esc(c.key)}" title="Open this note in your private notes">Open note</button>` : `<button class="btn sm" data-act="noteFinding" data-k="${esc(c.key)}">Add to notes</button>`}${editBtn(c.path, c.side === 'LEFT' ? null : c.line, { short: true })}<button class="btn sm ghost" data-act="editFinding" data-k="${esc(c.key)}">Edit</button><button class="btn sm ghost" data-act="dismiss" data-k="${esc(c.key)}">${dis ? 'Restore' : 'Dismiss'}</button></div>`;
   const dismissedView = `<div class="fa"><button class="btn sm ghost" data-act="dismiss" data-k="${esc(c.key)}">Restore</button></div>`;
   // with a suggestion the mini diff comes first (it is the point of the card); the explanation follows
   const sugFirst = c.sug && !ed;

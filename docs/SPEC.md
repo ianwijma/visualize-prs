@@ -710,6 +710,26 @@ Security: only when the checkout matches; `path` goes through `check_repo_path`,
 Default port is 7777 (a stable browser origin keeps what the page stores per origin); if it is taken vpr prints a note and uses a random free port. `--port N` is
 exact (error if taken), `--port 0` always random. `vpr digest` is unaffected.
 
+### v0.5 UI (web/js/extras.js, mock.js)
+
+- **Header** (the status bar), chips in `.meta` with `data-d` drop priorities (lowest hidden first): stack 2, CI not failing 3, CI failing 5 (also kept in the diff header), issue check 4,
+  review chip 6. `ci === null` or `stack` without parent/children draws nothing. CI chip = icon + word (passing / failing / running with a spinner / none), counts in the tooltip,
+  click opens a popover with the checks (failing first, links open in a new tab). A CI state change for the same PR is announced in `#live`. The stack chip is `↑ #parent · N ↓`;
+  its popover lists parent and children with state, "Open in vpr" (the inbox's `openPr`) and an external link. The issue chip appears only for a finished check with non-met items.
+  The old "AI" chip is "Stats" (popover = the overview's Stats section).
+- **Popovers** (`ui.pop`: notes, stats, ci, stack, help) re-render only when their content key changes, so a poll does not reset a scrolled list.
+- **Open in editor**: shown only when `local.matches` and `editor.available`; `o` (current file; in the diff at the anchor of `c`: hovered line, focused finding, current hunk, first visible changed line;
+  an old-side line maps to the next new-side line), buttons in the file panel, diff header, finding cards, notes (popup and inline). The server `warning` is toasted once per PR.
+  When absent, the help popup explains `--repo` / `--editor`.
+- **Overview panel**: linked issues + "Check against issue" (`POST /api/issue-check`, `fresh: true` when a result is shown), the result as exceptions first (missing, partial, unclear) with `met` collapsed and
+  evidence chips that select the file; "Stats" fold (collapsed); "Clear cached results" (two-step, `POST /api/cache/clear` for this PR) next to "Reset my progress"; a warn note for summary-stage `truncations`.
+- **AI review box**: unchecked "Include repo rules" (sent as `repo_rules: true` only when checked), the rule files used after a run, the estimate (`≈$a–b · N passes`) per agent and summed next to Run, per agent
+  "cached · 2h ago" (original cost in the tooltip), coverage ("1 pass · full files" / "3 passes by group · 6 of 10 files in full") and, only when `coverage.truncations` is non-empty, a visible note with file and reason.
+  Run / Re-run sends `fresh: true` for an agent whose review is already shown.
+- **Brevity**: empty `risk_reason`, empty `key_changes` and placeholder texts (`(no summary)`, `analysis unavailable...`, see `aiText`) render nothing, no empty headings.
+- **Mock** (`?mock=review` etc.): `ci=passing|failing|running|none|null`, `stack=both|parent|children|none|null`, `issues=0|1`, `local=match|nohead|none|null`, `editor=none|missing`, `cache=1`, `trunc=1`, `rk=0`
+  (no resolved info), `icerr=1`; POSTs are recorded in `window.__vprMock.calls`.
+
 ### New flags and endpoints in one place
 
 | | |

@@ -4,8 +4,9 @@ Visualize a GitHub or Bitbucket Cloud pull request as an AI-annotated mind map: 
 relationship edges between files. Click a node for a summary, dive in for the diff, step through commits,
 and optionally get a private AI review from Claude Opus and/or Codex.
 
-Nothing is written to disk and nothing is ever posted to the PR; within one run, analysed PRs are kept in memory until vpr exits.
-vpr only reads from GitHub/Bitbucket and talks to your own `claude` CLI login.
+Nothing is ever posted to the PR: vpr only reads from GitHub/Bitbucket and talks to your own `claude` CLI login.
+Your notes and review progress stay in your browser (localStorage, per PR). AI results are cached in the system temp folder
+until a reboot (see [Cache](#cache-notes-and-progress)); nothing else is written to disk.
 
 ## Install
 
@@ -21,8 +22,10 @@ vpr https://bitbucket.org/<workspace>/<repo>/pull-requests/<n>
 vpr                      # opens on your PR inbox
 ```
 
-Options: `--port N` (default random), `--no-open`, `--review` (alias `--opus`: run the AI review automatically), `--reviewers claude,codex` (default: every installed one), `--codex-model M`,
-`--concurrency N` (global budget of concurrent `claude` calls across all PRs, default 24; ask and review have a separate reserve of 4), `--haiku-model`, `--sonnet-model`, `--opus-model`.
+Options: `--port N` (default 7777, so the browser keeps your notes at a stable address; a random free port if 7777 is taken, `--port 0` always random), `--no-open`, `--review` (alias `--opus`: run the AI review automatically), `--reviewers claude,codex` (default: every installed one), `--codex-model M`,
+`--concurrency N` (global budget of concurrent `claude` calls across all PRs, default 24; ask and review have a separate reserve of 4), `--haiku-model`, `--sonnet-model`, `--opus-model`,
+`--no-cache` (do not read or write the temp-folder cache), `--repo-rules` (reviewers always get the repo's rule files, see below),
+`--repo PATH` (a local checkout, default `.`; enables "open in editor"), `--editor NAME|TEMPLATE` (or `VPR_EDITOR`).
 
 vpr starts a server on `127.0.0.1`, prints `vpr → http://127.0.0.1:PORT/`, opens your browser and works in
 the background (stage changes are printed to stderr). Ctrl-C quits. While a PR is open (not merged or closed) in this
@@ -33,14 +36,34 @@ Several browser tabs can show different PRs at once: `/api/state` and `/api/even
 
 1. Start on the landing page / inbox (your authored PRs and PRs waiting for your review, with their size) or pass a URL.
 2. Wait for the map: PR, groups, files. It fills in while the analysis runs.
-3. Press **Start review** and walk the files with `j`/`k`. `v` marks a file reviewed, `e` explains the current
-   hunk, `?` asks a question about it. Click a line number (or press `c`) to add a private note; `n`/`N` jump to the next/previous finding, thread or note. `h` shows all shortcuts.
+3. Press **Start review** and walk the files with `j`/`k` (Left/Right do not switch files any more). `v` marks a file reviewed, `e` explains the current
+   hunk, `h` or `a` asks a question about the selection, `?` shows all shortcuts. Click a line number (or press `c`) to add a private note; `n`/`N` jump to the next/previous finding, thread or note;
+   `Shift+J`/`Shift+K` jump to the next/previous hunk; `g` switches between the Map and the List (the review order as an outline); `m` opens your notes; `o` opens the file in your editor.
 4. Optionally run the **AI review** with Claude Opus and/or Codex (button, or `--review`). It is private: shown only to you, never posted anywhere.
    Findings can be copied as comment text; where an agent is confident it proposes a replacement, and findings both agents report are marked as agreed.
+   Reviewers read the full diff and the whole head version of the files under review (several passes by group when it does not fit in one prompt), so the review costs more than a diff-only pass;
+   the review box shows the estimate and, per agent, how it ran ("1 pass · full files") and which files, if any, were shortened and why.
+   Tick **Include repo rules** (or start with `--repo-rules`) to give the reviewers your `AGENTS.md` / `CLAUDE.md` / `CONTRIBUTING.md` from the base commit.
+
+The header is a status bar. Besides the review and mismatch chips it shows **CI** (passing, failing, running or none; click for the list of checks, which updates while it runs), the **stack** a PR belongs to
+(`↑ #123 · 2 ↓`: its parent and the open PRs built on it; click to open one in vpr), and a **Stats** button (lines by kind, tests per code line, largest files, risk mix, comments, PR age, AI cost and the review estimate; also under "Stats" in the overview).
+When the PR links an issue, the overview lists it with a **Check against issue** button (one Sonnet call, about $0.02, only when you click): requirements that are missing, partial or unclear first, the ones met collapsed.
+Comment threads show as small icons in the diff gutter and file header; click one to peek. Notes can open the PR on the host at their line ("Open on GitHub at this line"); vpr copies the note so you can paste it as your own comment.
+
+**Open in editor**: with `--repo PATH` (or when vpr is started inside a checkout of the PR's repository, a fork counts) and an editor on `PATH`, files get an **Open in <editor>** button, and `o` opens the current file
+(in the diff at the line `c` would use). Findings and notes have one too. Editors: `vscode`, `codium`, `cursor`, `windsurf`, `zed`, `sublime`, `emacs`, `jetbrains` and the individual JetBrains launchers; or a template
+such as `--editor 'myed --goto {path}:{line}'` (no shell; needs `{path}`). Without `--editor`, `$VISUAL`/`$EDITOR` or the first installed one is used. If the checkout is not at the PR's head commit, line numbers may differ (vpr says so once).
 
 Switching PRs is instant for PRs already opened in this run: each analysed PR (map and AI reviews) stays in memory until you quit vpr, and a PR still being analysed keeps working in the background.
-"This session" in the inbox lists them. **Re-analyze** discards that PR's result and recomputes it. Nothing is persisted:
-a new `vpr` run starts from scratch.
+"This session" in the inbox lists them. **Re-analyze** discards that PR's result and recomputes it (and makes the next review and issue check of it skip the cache).
+
+### Cache, notes and progress
+
+- **Cache**: analyses, AI reviews and issue checks are saved as JSON in `<system temp>/vpr-cache-<uid>` (mode 0700, entries pruned after 7 days; the OS clears it at reboot). Opening the same PR at the same
+  head commit again, even after restarting vpr, costs no AI call; the page marks such results "cached · 2h ago" and shows the original cost. Re-analyze and Re-run always recompute and overwrite.
+  `--no-cache` turns it off. To clear it: **Clear cached results** in the PR overview (this PR) or delete the folder.
+- **Notes and progress** (private notes, reviewed marks, dismissed findings) live in your browser's localStorage, per PR, not on disk elsewhere and never on the server. Reset them with **Reset my progress for this PR**
+  (overview or notes popup). Use the same address (default port 7777) so the browser finds them again.
 
 Typical time and cost (Haiku + Sonnet, via your `claude` login):
 

@@ -4,7 +4,7 @@ import { diveGroup, openDiff } from './nav.js';
 import { cy, fit } from './map.js';
 import { fileMark, riskTag, sevBadge, statHtml } from './panels.js';
 import { S, bump, commitSet, disp, estMin, fKind, fRisk, model, openFindings, reviewedOf, searchSet, setViewMode, sinceSet, ui, uiv, unresolved, viewMode } from './state.js';
-import { dirname, esc, fmtMin, ic, plural, stripTicks } from './util.js';
+import { aiText, dirname, esc, fmtMin, ic, plural, stripTicks } from './util.js';
 
 const RISK_ORDER = ['high', 'medium', 'low'];
 export function renderList(force) {
@@ -38,7 +38,7 @@ export function renderList(force) {
     if (folded) return `<div class="lgrp">${head}</div>`;
     const body = files.map((f) => {
       const p = f.path, d = dirname(p), nf = openFindings(m, p), un = unresolved(m, p), isSel = cur === p;
-      const sm = f.analysis && f.analysis.summary ? stripTicks(f.analysis.summary) : '';
+      const sm = f.analysis && aiText(f.analysis.summary) ? stripTicks(aiText(f.analysis.summary)) : '';
       return `<div class="lrow lf${isSel ? ' sel' : ''}${ui.reviewed.has(p) ? ' viewed' : ''}${(filtered && !lit(p)) || (f.noise_ratio || 0) >= 1 ? ' dim' : ''}" role="button" tabindex="${stop === 'f:' + p ? 0 : -1}" data-act="selFile" data-path="${esc(p)}" data-lr="f" title="${esc(p)}"${isSel ? ' aria-current="true"' : ''}>
         <span class="dot ${esc(fRisk(f))}" aria-hidden="true"></span><span class="lname"><span class="nm">${fileMark(p)}${esc(disp(p))}${d ? ` <small>${esc(d)}</small>` : ''}</span>${sm ? `<span class="lsum">${esc(sm)}</span>` : ''}</span>
         <span class="lmeta">${un ? `<span class="badge info" title="${plural(un, 'unresolved thread')}">${un}<span class="sr-only"> unresolved threads</span></span>` : ''}${nf.length ? sevBadge(nf) : ''}<span class="lkind">${esc(fKind(f))}</span>${riskTag(f.analysis && f.analysis.risk)}${statHtml(f)}</span></div>`;

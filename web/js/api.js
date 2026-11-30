@@ -3,7 +3,8 @@ import { $, announce, toast } from './dom.js';
 import { loadProgress } from './persist.js';
 import { loadSession, renderInbox } from './inbox.js';
 import { resetGraph } from './map.js';
-import { mock, mockBase, mockRun, mockSession, mockState } from './mock.js';
+import { announceCi } from './extras.js';
+import { mock, mockBase, mockPost, mockRun, mockSession, mockState } from './mock.js';
 import { closeDiffDom, openDiff } from './nav.js';
 import { MOCK, S, annotate, bump, bumpUiv, commitCache, disp, inbox, model, notesNow, prStore, qs, resetUi, setConnErr, setInbox, setInboxLoading, setMOCK, setS, setSessionData, ui } from './state.js';
 import { maybeNotify, refresh } from './ui.js';
@@ -44,12 +45,33 @@ export async function getSession() {
   if (MOCK) { if (!mock.visited.length && mock.base && mock.base.pr) mock.visited.push(mock.base.pr.url); return mockSession(); }
   try { const j = await jget('/api/session'); return Array.isArray(j) ? j : (j && j.session) || []; } catch (e) { return null; } // endpoint may not exist (older backend)
 }
-export async function postReview(agents) {
-  if (MOCK) { mockRun(agents); return; }
+export async function postReview(agents, o) {
+  o = o || {};
+  if (MOCK) { mockRun(agents, o); return; }
   const body = { pr: curPr() };
   if (agents && agents.length) body.agents = agents;
-  const r = await fetch('/api/review', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
-  if (!r.ok && r.status !== 202) throw staleErr(r.status, await r.text().catch(() => ''));
+  if (o.repo_rules) body.repo_rules = true; // omitted when unchecked: the server's --repo-rules default applies
+  if (o.fresh) body.fresh = true;
+  await postJson('/api/review', body, true);
+}
+// POST helper: 200 / 202 are success; other statuses throw with the server's message (404 / 409 on review keep the "stale PR" wording)
+export async function postJson(path, body, stale) {
+  const r = await fetch(path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+  const t = await r.text().catch(() => '');
+  if (!r.ok && r.status !== 202) { if (stale) throw staleErr(r.status, t); const e = new Error(errText(t, r.status)); e.status = r.status; throw e; }
+  try { return JSON.parse(t) || {}; } catch (e) { return {}; }
+}
+export async function postOpenEditor(path, line) {
+  const body = { pr: curPr(), path }; if (line) body.line = line;
+  return MOCK ? mockPost('open-editor', body) : postJson('/api/open-editor', body);
+}
+export async function postIssueCheck(fresh) {
+  const body = { pr: curPr() }; if (fresh) body.fresh = true;
+  return MOCK ? mockPost('issue-check', body) : postJson('/api/issue-check', body);
+}
+export async function postCacheClear() {
+  const body = { pr: (S && S.pr && S.pr.url) || curPr() };
+  return MOCK ? mockPost('cache-clear', body) : postJson('/api/cache/clear', body);
 }
 export async function postOpen(url, refresh) {
   if (MOCK) {
@@ -88,7 +110,7 @@ export async function getCommit(sha) {
 
 /* ------------------------------------------------------------------ polling */
 export let pollTimer = null, polling = false;
-export function busy(st) { return !st || ['fetching', 'categorizing', 'relating'].includes(st.stage) || Object.values(st.reviews || {}).some((r) => r && r.status === 'running') || ui.pending.size > 0; }
+export function busy(st) { return !st || ['fetching', 'categorizing', 'relating'].includes(st.stage) || Object.values(st.reviews || {}).some((r) => r && r.status === 'running') || ui.pending.size > 0 || !!(st.issue_check && st.issue_check.status === 'running'); }
 export let sse = null, sseOk = false, ssePin = null;
 export function stopSse() { if (sse) { try { sse.close(); } catch (e) { /* ignore */ } } sse = null; sseOk = false; }
 export function resub() { stopSse(); startSse(); schedule(); }
@@ -204,6 +226,7 @@ export function onState(st) {
   if (!MOCK && st.pr && !pin) { pin = keyOf(st); pinTyped = false; if (sse && ssePin !== pin) resub(); }
   annotate(st);
   announceStage(st);
+  announceCi(st);
   { // per-agent: server confirmed a pending run; elapsed-time anchors; completion toasts
     const k = st.generation, now = Date.now(), eff = {};
     Object.keys(st.reviews).forEach((a) => {
@@ -221,7 +244,7 @@ export function onState(st) {
     }
     lastRev = { k, s: eff };
   }
-  st._sig = JSON.stringify([st.stage, st.error, st.pr, st.graph, st.reviews, st.review_agents, st.watch && { ...st.watch, checked_at: undefined }, st.description_check, st.since_review, st.patterns, st.review_context, st.files.map((f) => [f.path, f.status, f.additions, f.deletions, f.analysis, f.binary, f.truncated, f.note, f.noise_ratio, f.untested])]);
+  st._sig = JSON.stringify([st.stage, st.error, st.pr, st.graph, st.reviews, st.review_agents, st.watch && { ...st.watch, checked_at: undefined }, st.description_check, st.since_review, st.patterns, st.review_context, st.ci, st.stack, st.linked_issues, st.issue_check, st.repo_rules, st.local, st.editor, st.cache, st.truncations, st.stats, st.review_estimate, st.files.map((f) => [f.path, f.status, f.additions, f.deletions, f.analysis, f.binary, f.truncated, f.note, f.noise_ratio, f.untested])]);
   const sessSig = st.stage + '|' + Object.values(st.reviews || {}).map((r) => r && r.status).join();
   if (lastSessSig !== null && lastSessSig !== sessSig && !MOCK) loadSession(); // the "This session" list shows stage / review status
   lastSessSig = sessSig;

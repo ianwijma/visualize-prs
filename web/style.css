@@ -743,3 +743,44 @@ tr.hasthr.del td.ln + td.ln { padding-left: var(--sp-4); }
 @media (max-width: 760px) { .lrow .lmeta .risk, .lrow .lmeta .stat { display: none; } .lrow.lg .lmeta > span:not(.rk):not(.badge) { display: none; } }
 
 #legend .lb.thr::before { display: none; }
+
+/* ---- v0.5: CI / stack / issue check / stats / editor / cache / coverage ---- */
+.chint { font-size: var(--fs-11); color: var(--text-faint); }
+#header .meta .cichip .ic, #header .meta .stackchip .ic { width: 12px; height: 12px; }
+.ci-list { margin-top: var(--sp-3); }
+.ci-row { display: flex; align-items: center; gap: var(--sp-4); padding: var(--sp-2) 0; border-top: 1px solid var(--border-soft); font-size: var(--fs-13); }
+.ci-row .ci-nm { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); text-decoration: none; }
+.ci-row a.ci-nm:hover { color: var(--accent); text-decoration: underline; }
+.ci-row .ci-nm .ic { margin-left: var(--sp-3); width: 11px; height: 11px; color: var(--text-faint); }
+.ci-row .ci-st { flex: none; font-size: var(--fs-12); color: var(--text-dim); }
+.ci-row.failing .ic { color: var(--danger); } .ci-row.passing .ic { color: var(--ok); } .ci-row.skipped, .ci-row.skipped .ic { color: var(--text-faint); }
+#pop h4 { margin: var(--sp-5) 0 var(--sp-2); font-size: var(--fs-12); color: var(--text-dim); font-weight: var(--fw-600); }
+.st-row { display: flex; align-items: center; gap: var(--sp-4); padding: var(--sp-2) 0; font-size: var(--fs-13); }
+.st-row .st-n { flex: none; color: var(--text-dim); font-variant-numeric: tabular-nums; }
+.st-row .st-t { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.liss { display: flex; align-items: center; gap: var(--sp-4); padding: var(--sp-1) 0; font-size: var(--fs-13); }
+.liss .lnk { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; }
+.liss .lnk .ic { margin-left: var(--sp-3); width: 11px; height: 11px; }
+.issues .actions { margin: var(--sp-3) 0; align-items: center; }
+.issues .isum { margin: 0 0 var(--sp-3); color: var(--text-dim); font-size: var(--fs-13); }
+.dcheck .inote { color: var(--text-dim); font-size: var(--fs-12); margin-top: var(--sp-1); }
+.sbar { display: flex; height: 10px; border-radius: var(--r-pill); overflow: hidden; background: var(--bg-elev2); gap: 1px; margin: var(--sp-3) 0; }
+.sbar i { display: block; min-width: 3px; }
+.slg { display: flex; flex-wrap: wrap; gap: var(--sp-2) var(--sp-5); font-size: var(--fs-12); color: var(--text-dim); margin-bottom: var(--sp-4); }
+.slg i { display: inline-block; width: 9px; height: 9px; border-radius: 2px; margin-right: var(--sp-2); vertical-align: -1px; }
+.slg b { color: var(--text); font-variant-numeric: tabular-nums; }
+.sdl dd { word-break: normal; }
+.sfiles, .srow { display: flex; flex-wrap: wrap; gap: var(--sp-2) var(--sp-3); }
+.sfiles .rchip b { color: var(--text-dim); font-weight: var(--fw-500); }
+.srisk { display: inline-flex; align-items: center; gap: var(--sp-2); margin-right: var(--sp-3); }
+.cachetag { color: var(--text-faint); font-size: var(--fs-11); border: 1px solid var(--border-soft); border-radius: var(--r-pill); padding: 0 var(--sp-3); white-space: nowrap; }
+.agrow .agst > .cachetag::before { content: none !important; }
+.agcov { margin: 0 0 var(--sp-3) var(--sp-4); }
+.truncnote { margin: var(--sp-3) 0; padding: var(--sp-3) var(--sp-4); border-left: 3px solid var(--warn); background: var(--warn-bg); border-radius: var(--r-sm); font-size: var(--fs-12); color: var(--text); }
+.truncnote ul { margin: var(--sp-2) 0 0; padding-left: var(--sp-6); } .truncnote li { margin: 1px 0; overflow-wrap: anywhere; }
+.truncnote code { font-size: var(--fs-11); }
+.truncnote details.fold { border: 0; margin: 0; } .truncnote details.fold > summary { padding: 0; font-size: var(--fs-12); }
+.rrules { display: flex; align-items: center; gap: var(--sp-3); margin-top: var(--sp-3); font-size: var(--fs-12); color: var(--text-faint); cursor: pointer; }
+.rrules input { margin: 0; accent-color: var(--accent-strong); }
+.edbtn .ic { width: 12px; height: 12px; }
+@media (max-width: 1100px) { .dv-head .edbtn .lbl { display: none; } }

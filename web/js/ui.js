@@ -3,6 +3,7 @@ import { devNotice, foreign, pendingOpen, pendingWhy, pin, prLabel } from './api
 import { renderDiff } from './diff.js';
 import { $, announce, md } from './dom.js';
 import { captureFocus, restoreFocus } from './focus.js';
+import { ciChip, editBtn, ciPopHtml, editorName, editorReady, issueChip, stackChip, stackPopHtml, statsBodyHtml } from './extras.js';
 import { renderInbox } from './inbox.js';
 import { renderList } from './list.js';
 import { hasMyProgress, progressStale, resetRowHtml, saveProgress, staleNotes } from './persist.js';
@@ -10,7 +11,7 @@ import { applyHighlight, buildStyle, centerOn, cy, fit, initCy, updateGraph } fr
 import { allChanges, exitFocus, toggleSince } from './nav.js';
 import { renderAsk, sortedNotes } from './notes.js';
 import { renderPanel } from './panels.js';
-import { reviewChip } from './review.js';
+import { estText, reviewChip } from './review.js';
 import { S, allCommits, bumpUiv, colorBy, connErr, estMin, fKind, fRisk, inbox, isBb, isCollapsed, legendOpen, model, notesNow, searchSet, showRel, showTimeline, theme, ui, uiv, unresolved, viewMode } from './state.js';
 import { KINDS, RB, REL_KINDS, SEV, ago, chipHtml, esc, fmtMin, fmtN, ic, noteLineUrl, num, safeUrl, plural } from './util.js';
 
@@ -19,7 +20,7 @@ export function renderHeader() {
   const p = S.pr;
   const prog = S.progress || {};
   const running = ['fetching', 'categorizing', 'relating'].includes(S.stage);
-  const key = [S._sig, JSON.stringify(prog), S.stage, JSON.stringify(S.stats), uiv, theme, showTimeline, !!connErr, notesNow().length, [...ui.pending.keys()].join(','), ui.pop === 'stats'].join('|');
+  const key = [S._sig, JSON.stringify(prog), S.stage, JSON.stringify(S.stats), uiv, theme, showTimeline, !!connErr, notesNow().length, [...ui.pending.keys()].join(','), ui.pop].join('|');
   if (el._k === key) return;
   el._k = key;
   const nCommits = allCommits().length;
@@ -32,7 +33,7 @@ export function renderHeader() {
     title = chipHtml(esc(isDraft ? 'draft' : String(p.state || '').toLowerCase()), { variant: 'status', tone, cls: 'state' });
     const nF = (S.files || []).length;
     const nc = p.commits ?? nCommits;
-    // data-d = drop priority when the line does not fit (lowest first). Reserved for the next chips: CI status (d 3), stack (d 2).
+    // data-d = drop priority when the line does not fit (lowest first). CI status (d 3, failing d 5), stack (d 2), issue check (d 4).
     const item = (h, drop, cls) => `<span class="mi${cls ? ' ' + cls : ''}"${drop ? ` data-d="${drop}"` : ''}>${SEP}${h}</span>`;
     meta = `<span>${esc(p.author)}</span>` +
       item(`<span class="br mono" title="${esc(p.base)} \u2190 ${esc(p.head)}">${esc(p.base)} ${ic('arrow-left')} ${esc(p.head)}</span>`, 0) +
@@ -46,7 +47,7 @@ export function renderHeader() {
   let right = '';
   if (running) right += `<div class="progmsg"><span class="spinner"></span><b title="${esc(prog.message || '')}">${esc(prog.message || S.stage)}</b></div>`;
   // "N AI calls · $ · time" lives behind this small chip (a popover), always reachable
-  if (p && S.stats && S.stage === 'ready') right += chipHtml(`${ic('chart')}<span class="lbl">AI</span>`, { act: 'statsPop', on: ui.pop === 'stats', cls: 'statschip', title: `AI usage for this PR: ${plural(num(S.stats.ai_calls), 'call')}, $${num(S.stats.cost_usd).toFixed(2)}, ${(num(S.stats.elapsed_ms) / 1000).toFixed(0)}s (click for details)`, attrs: `aria-pressed="${ui.pop === 'stats'}" aria-label="AI usage for this PR"` });
+  if (p && S.stats && S.stage === 'ready') right += chipHtml(`${ic('chart')}<span class="lbl">Stats</span>`, { act: 'statsPop', on: ui.pop === 'stats', cls: 'statschip', title: `PR stats and AI usage: ${plural(num(S.stats.ai_calls), 'call')}, $${num(S.stats.cost_usd).toFixed(2)}, ${(num(S.stats.elapsed_ms) / 1000).toFixed(0)}s (click for details)`, attrs: `aria-pressed="${ui.pop === 'stats'}" aria-label="PR stats and AI usage"` });
   if (connErr) right += chipHtml('server unreachable', { variant: 'status', tone: 'danger', title: connErr });
   right += `<button class="btn ${showTimeline ? 'on' : ''}" data-act="toggleTimeline" aria-pressed="${showTimeline}" aria-label="Commit timeline" title="Commit timeline">${ic('history')}<span class="lbl">Commits</span>${nCommits ? chipHtml(String(nCommits), { variant: newN ? 'status' : 'neutral', tone: newN ? 'warn' : '' }) : ''}</button>`;
   right += `<button class="btn" data-act="openInbox" aria-label="PR inbox" title="PR inbox and this session's PRs">${ic('inbox')}<span class="lbl">Inbox</span></button>`;
@@ -70,7 +71,7 @@ export function fitMeta() {
   const over = () => m.scrollWidth > m.clientWidth + 1;
   if (!over()) return;
   m.classList.add('cmp'); // the review chip goes compact before anything is hidden
-  // then drop one level at a time: 1 commits + AI stats, 2 counts, 3 since-review (and the CI chip), 4 mismatches, 5 notes, 6 the review chip (last)
+  // then drop one level at a time: 1 commits + AI stats, 2 counts, 3 since-review + CI (not failing), 4 mismatches + issue check, 5 notes + failing CI, 6 the review chip (last)
   for (let r = 1; r <= 6 && over(); r++) els.filter((e) => +e.dataset.d === r).forEach((e) => { e.hidden = true; });
 }
 
@@ -79,12 +80,14 @@ export function accelChips() {
   const m = model();
   let h = '';
   h += reviewChip();
+  h += ciChip() + stackChip();
   if (m.unmatched) {
     const dn = m.dcN, bad = dn.not_found + dn.partial; // amber only when a claim in the description is not (fully) backed by the change
     const lbl = bad ? [dn.not_found ? `${dn.not_found} claim${dn.not_found > 1 ? 's' : ''} not found` : '', dn.partial ? `${dn.partial} partial` : ''].filter(Boolean).join(' \u00b7 ') : `${dn.unmentioned} not in description`;
     h += chipHtml(esc(lbl), { variant: bad ? 'status' : 'neutral', tone: bad ? 'warn' : '', act: 'descCheck', keep: 1, d: 4, title: `Where the PR description and the actual change do not line up: ${m.unmatchedText}. Click for details.` });
   }
   if (m.sinceFiles) h += chipHtml(`Since review &middot; ${m.sinceFiles.size} file${m.sinceFiles.size === 1 ? '' : 's'}`, { variant: 'accent', act: 'toggleSince', keep: 1, d: 3, on: ui.sinceMode, title: 'Toggle: only files changed since your last review (d)', attrs: `aria-pressed="${ui.sinceMode}"` });
+  h += issueChip();
   const nn = notesNow().length;
   if (nn) h += chipHtml(`${nn} note${nn > 1 ? 's' : ''}`, { act: 'notesPop', keep: 1, d: 5, on: ui.pop === 'notes', title: 'Your private notes (m)', attrs: `aria-pressed="${ui.pop === 'notes'}"` });
   if (m.files.length && !m.provisional) {
@@ -100,7 +103,7 @@ export function notesPopHtml() {
   const host = bb ? 'Bitbucket' : 'GitHub';
   const noteHtml = (n) => {
     const url = S.pr ? noteLineUrl(n, { prUrl: S.pr.url, bitbucket: bb }) : '';
-    return `<div class="pnote" data-nid="${n.id}"><div class="pt"><button class="lnk" data-act="openDiffLine" data-path="${esc(n.path)}" data-line="${esc(n.line || '')}" data-side="${esc(n.side || '')}">${esc(n.path)}${n.line ? ':L' + esc(n.line) + (n.side === 'o' ? ' (old)' : '') : ''}</button>${stale.has(n.id) ? '<span class="chip status warn" title="Written against an older commit of this PR: the line may have moved">older commit</span>' : ''}<span class="grow"></span><button class="btn sm ghost" data-act="copyNote" data-id="${n.id}" title="Copy this note's text">${ic('copy')} Copy</button><button class="btn sm ghost icon" data-act="delNote" data-id="${n.id}" title="Delete note" aria-label="Delete note">${ic('x')}</button></div>${n.quote ? `<code class="q">${esc(n.quote.trim().slice(0, 160))}</code>` : ''}<div class="md">${md(n.text)}</div>${url ? `<div class="pn-acts"><a class="lnk postlnk" href="${esc(url)}" target="_blank" rel="noopener noreferrer" data-act="postNote" data-id="${n.id}" title="Opens the PR's changed files in a new tab and copies this note, so you can paste it as your own comment">${ic('external')} Open on ${host} at this ${n.line ? 'line' : 'file'}</a><span class="chint">also copies the note</span></div>` : ''}</div>`;
+    return `<div class="pnote" data-nid="${n.id}"><div class="pt"><button class="lnk" data-act="openDiffLine" data-path="${esc(n.path)}" data-line="${esc(n.line || '')}" data-side="${esc(n.side || '')}">${esc(n.path)}${n.line ? ':L' + esc(n.line) + (n.side === 'o' ? ' (old)' : '') : ''}</button>${editBtn(n.path, n.side === 'o' ? null : n.line, { short: true })}${stale.has(n.id) ? '<span class="chip status warn" title="Written against an older commit of this PR: the line may have moved">older commit</span>' : ''}<span class="grow"></span><button class="btn sm ghost" data-act="copyNote" data-id="${n.id}" title="Copy this note's text">${ic('copy')} Copy</button><button class="btn sm ghost icon" data-act="delNote" data-id="${n.id}" title="Delete note" aria-label="Delete note">${ic('x')}</button></div>${n.quote ? `<code class="q">${esc(n.quote.trim().slice(0, 160))}</code>` : ''}<div class="md">${md(n.text)}</div>${url ? `<div class="pn-acts"><a class="lnk postlnk" href="${esc(url)}" target="_blank" rel="noopener noreferrer" data-act="postNote" data-id="${n.id}" title="Opens the PR's changed files in a new tab and copies this note, so you can paste it as your own comment">${ic('external')} Open on ${host} at this ${n.line ? 'line' : 'file'}</a><span class="chint">also copies the note</span></div>` : ''}</div>`;
   };
   return `<div class="ph"><b>Private notes</b><span class="chip status warn">never posted</span><span class="grow"></span><button class="btn sm primary" data-act="copyNotes" ${l.length ? '' : 'disabled'}>Copy all as Markdown</button></div>` +
     (progressStale() ? `<div class="stalenote" role="note">Some of this was saved at an earlier commit of the PR (or before it changed): note anchors may have moved. Check the line before you post.</div>` : '') +
@@ -111,9 +114,13 @@ export function notesPopHtml() {
 export function renderPop() {
   const el = $('pop');
   el.hidden = !ui.pop;
-  if (!ui.pop) { el._k = ''; return; }
-  el.setAttribute('role', 'dialog'); el.setAttribute('aria-label', ui.pop === 'notes' ? 'Private notes' : ui.pop === 'stats' ? 'AI usage' : 'Keyboard shortcuts'); el.tabIndex = -1;
-  el.classList.toggle('sm', ui.pop === 'stats');
+  if (!ui.pop) { el._k = ''; el._kp = ''; return; }
+  el.setAttribute('role', 'dialog'); el.setAttribute('aria-label', { notes: 'Private notes', stats: 'PR stats and AI usage', ci: 'CI checks', stack: 'Stacked pull requests' }[ui.pop] || 'Keyboard shortcuts'); el.tabIndex = -1;
+  const pk = [ui.pop, S._sig, uiv, ui.noteFocus].join('|'); // same content: keep the scroll position (a poll must not reset a long list)
+  if (el._k === pk) return;
+  const keepScroll = el._kp === ui.pop ? el.scrollTop : 0;
+  el._k = pk; el._kp = ui.pop;
+  setTimeout(() => { el.scrollTop = keepScroll; }, 0);
   if (ui.pop === 'notes') {
     el.innerHTML = notesPopHtml();
     if (ui.noteFocus != null) { // "Open note" from a finding card: scroll to that note and flash it once
@@ -122,13 +129,16 @@ export function renderPop() {
       if (t) { t.classList.add('flash'); setTimeout(() => { t.scrollIntoView({ block: 'nearest' }); }, 0); setTimeout(() => t.classList.remove('flash'), 1800); }
     }
   } else if (ui.pop === 'stats') {
-    const st = S.stats || {};
-    el.innerHTML = `<div class="ph"><b>AI usage for this PR</b><span class="grow"></span><button class="btn sm ghost" data-act="closePop">Close <span class="kbd">Esc</span></button></div><dl class="kvs"><dt>AI calls</dt><dd>${num(st.ai_calls)}</dd><dt>Cost</dt><dd>$${num(st.cost_usd).toFixed(2)}</dd><dt>Time</dt><dd>${(num(st.elapsed_ms) / 1000).toFixed(0)}s</dd></dl><div class="chint pn-store">The analysis only. AI reviews and questions show their own cost.</div>`;
+    el.innerHTML = `<div class="ph"><b>PR stats</b><span class="grow"></span><button class="btn sm ghost" data-act="closePop">Close <span class="kbd">Esc</span></button></div>${statsBodyHtml(model(), estText)}`;
+  } else if (ui.pop === 'ci') {
+    el.innerHTML = ciPopHtml();
+  } else if (ui.pop === 'stack') {
+    el.innerHTML = stackPopHtml();
   } else {
     const row = hk;
     el.innerHTML = `<div class="ph"><b>Keyboard shortcuts</b><span class="grow"></span><button class="btn sm ghost" data-act="closePop">Close <span class="kbd">Esc</span></button></div>
-      <div class="hkgrid"><div><h4>Map and list</h4>${row('j / k', 'next / previous file')}${row('Enter', 'open diff / dive into group')}${row('g', 'switch Map / List')}${row('Up / Down', 'move through the List')}${row('f', 'fit the map to the screen')}${row('r', 'show / hide relationship edges')}${row('/', 'search files')}${row('v', 'mark file reviewed')}${row('Shift+V', 'mark all identical files reviewed')}${row('d', 'only files changed since your review')}${row('[ / ]', 'previous / next commit')}${row('h or a', 'ask a question about the selection')}${row('m', 'private notes (copy, open on the host)')}${row('?', 'this help')}${row('Esc', 'back / close')}</div>
-      <div><h4>Diff view</h4>${row('j / k', 'next / previous file')}${row('Space etc.', 'Space, PgUp / PgDn, arrows, Home / End scroll the diff')}${row('Shift+J / Shift+K', 'next / previous hunk (skips collapsed noise)')}${row('n / N', 'next / previous finding, open thread or note')}${row('e', 'explain the hovered hunk')}${row('c', 'add a private note: hovered line, else the focused finding, else the current hunk, else the first changed line on screen')}${row('line no.', 'click a line number to add a private note')}${row('m', 'private notes (copy, open on the host)')}${row('v', 'toggle reviewed')}${row('Shift+V', 'mark identical files reviewed')}${row('[ / ]', 'previous / next commit')}${row('h or a', 'ask about this file')}${row('Esc', 'back to map')}</div></div>`;
+      <div class="hkgrid"><div><h4>Map and list</h4>${row('j / k', 'next / previous file')}${row('Enter', 'open diff / dive into group')}${row('g', 'switch Map / List')}${row('Up / Down', 'move through the List')}${row('f', 'fit the map to the screen')}${row('r', 'show / hide relationship edges')}${row('/', 'search files')}${row('v', 'mark file reviewed')}${row('Shift+V', 'mark all identical files reviewed')}${row('d', 'only files changed since your review')}${row('[ / ]', 'previous / next commit')}${row('h or a', 'ask a question about the selection')}${editorReady() ? row('o', `open the selected file in ${esc(editorName())}`) : ''}${row('m', 'private notes (copy, open on the host)')}${row('?', 'this help')}${row('Esc', 'back / close')}</div>
+      <div><h4>Diff view</h4>${row('j / k', 'next / previous file')}${row('Space etc.', 'Space, PgUp / PgDn, arrows, Home / End scroll the diff')}${row('Shift+J / Shift+K', 'next / previous hunk (skips collapsed noise)')}${row('n / N', 'next / previous finding, open thread or note')}${editorReady() ? row('o', `open in ${esc(editorName())} at the line c would use`) : ''}${row('e', 'explain the hovered hunk')}${row('c', 'add a private note: hovered line, else the focused finding, else the current hunk, else the first changed line on screen')}${row('line no.', 'click a line number to add a private note')}${row('m', 'private notes (copy, open on the host)')}${row('v', 'toggle reviewed')}${row('Shift+V', 'mark identical files reviewed')}${row('[ / ]', 'previous / next commit')}${row('h or a', 'ask about this file')}${row('Esc', 'back to map')}</div></div>${editorReady() ? '' : '<div class="chint pn-store"><b>Open in editor</b> (o) appears when vpr runs inside a checkout of the PR\'s repository, or with <code>--repo PATH</code>, and finds an editor (<code>--editor NAME</code> or <code>VPR_EDITOR</code>).</div>'}`;
   }
 }
 

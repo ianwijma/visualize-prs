@@ -2,12 +2,13 @@
 import { curPr, ensureCommit, getFile } from './api.js';
 import { $, PURIFY, md, mdi, noRemoteImages, relinkHtml } from './dom.js';
 import { allChanges, closeDiff, dvFiles, flashLine, stepCommit, stepFile, toggleReviewed } from './nav.js';
+import { editBtn } from './extras.js';
 import { explainHunk, focusFEdit, refsHtml } from './notes.js';
-import { commitStat, fileMark, riskTag, sevBadge, statHtml } from './panels.js';
+import { commitStat, fileMark, keyList, riskTag, sevBadge, statHtml } from './panels.js';
 import { findingHtml } from './review.js';
 import { S, allCommits, linkCtx, bump, commitFiles, disp, fRisk, model, notesNow, openFindings, sinceSet, sumOpen, ui, uiv, unresolved } from './state.js';
 import { setHoverHunk } from './ui.js';
-import { RB, ago, blockLines, chipHtml, dt, esc, escLine, hashStr, ic, slugify, ixMap, lineText, num, pathWbr, stripTicks, plural } from './util.js';
+import { RB, aiText, ago, blockLines, chipHtml, dt, esc, escLine, hashStr, ic, slugify, ixMap, lineText, num, pathWbr, stripTicks, plural } from './util.js';
 
 export const NOISE_LBL = { whitespace: 'whitespace-only change', moved: 'moved code', rename: 'rename' };
 // "rename · Foo \u2192 Bar \u00d71" -> "rename Foo\u2192Bar"; moved hunks already say "moved to/from ..."
@@ -36,7 +37,7 @@ export function fileThreadsHtml(path, thr, present) {
   }).join('')}</div>`;
 }
 export function noteBox(n) {
-  return `<tr class="note"><td colspan="4"><div class="callout note"><div class="ch">${ic('note')}<span class="ctag">Note &middot; private</span><span class="grow"></span><button class="btn sm ghost" data-act="editNote" data-id="${n.id}">Edit</button><button class="btn sm ghost icon" data-act="delNote" data-id="${n.id}" title="Delete" aria-label="Delete note">${ic('x')}</button></div><div class="md">${md(n.text)}</div></div></td></tr>`;
+  return `<tr class="note"><td colspan="4"><div class="callout note"><div class="ch">${ic('note')}<span class="ctag">Note &middot; private</span><span class="grow"></span>${editBtn(n.path, n.side === 'o' ? null : n.line, { short: true })}<button class="btn sm ghost" data-act="editNote" data-id="${n.id}">Edit</button><button class="btn sm ghost icon" data-act="delNote" data-id="${n.id}" title="Delete" aria-label="Delete note">${ic('x')}</button></div><div class="md">${md(n.text)}</div></div></td></tr>`;
 }
 export function diffRows(f, fnd, limit, isCommit, sha) {
   const rows = [];
@@ -237,10 +238,10 @@ export function renderDiff() {
     [...(m.relOut.get(f.path) || []).map((r) => [r.to, r.kind]), ...(m.relIn.get(f.path) || []).map((r) => [r.from, r.kind])].forEach(([p, k]) => { if (!rl.has(p)) rl.set(p, k); });
     const an = f.analysis;
     const relHtml = rl.size ? `<div class="relchips"><span>Related:</span>${[...rl.entries()].slice(0, 12).map(([p, k]) => `<button class="rchip" data-act="navFile" data-path="${esc(p)}" title="${esc(p)}"><i style="background:var(--rel-${esc(k)}, var(--rel-related))"></i>${esc(disp(p))}</button>`).join('')}</div>` : '';
-    const hasMore = an && ((an.key_changes && an.key_changes.length) || an.risk_reason || rl.size);
+    const hasMore = an && (keyList(an).length || aiText(an.risk_reason) || rl.size);
     const fl = dvFlags(m, f, isCommit);
     const sumWait = !isCommit && !an && ['categorizing', 'relating'].includes(S.stage) ? '<div class="dv-sum wait"><div class="l"><span class="spinner xs"></span><span class="sm1" style="color:var(--text-faint)">Summarizing this file\u2026</span></div></div>' : '';
-    const sumBox = sumWait || (!isCommit && an ? `<div class="dv-sum${sumOpen ? ' open' : ''}"><div class="l">${riskTag(an.risk)}${g ? `<span class="chip" title="${esc(stripTicks(g.summary || ''))}">${g.n}. ${esc(g.title)}</span>` : ''}<span class="sm1">${mdi(an.summary)}</span>${hasMore || (an.summary || '').length > 110 ? `<button class="btn sm ghost" data-act="sumToggle" aria-expanded="${sumOpen}" title="Show or hide the details (remembered for this session)">${sumOpen ? 'Less' : 'More'}</button>` : ''}${fl.chips.join('')}</div>${sumOpen ? `${an.risk_reason ? `<div class="rr">Risk: ${mdi(an.risk_reason)}</div>` : ''}${an.key_changes && an.key_changes.length ? `<ul class="keys">${an.key_changes.map((k) => `<li>${mdi(k)}</li>`).join('')}</ul>` : ''}${relHtml}` : ''}</div>` : '');
+    const sumBox = sumWait || (!isCommit && an ? `<div class="dv-sum${sumOpen ? ' open' : ''}"><div class="l">${riskTag(an.risk)}${g ? `<span class="chip" title="${esc(stripTicks(g.summary || ''))}">${g.n}. ${esc(g.title)}</span>` : ''}<span class="sm1">${mdi(aiText(an.summary))}</span>${hasMore || aiText(an.summary).length > 110 ? `<button class="btn sm ghost" data-act="sumToggle" aria-expanded="${sumOpen}" title="Show or hide the details (remembered for this session)">${sumOpen ? 'Less' : 'More'}</button>` : ''}${fl.chips.join('')}</div>${sumOpen ? `${aiText(an.risk_reason) ? `<div class="rr">Risk: ${mdi(aiText(an.risk_reason))}</div>` : ''}${keyList(an).length ? `<ul class="keys">${keyList(an).map((k) => `<li>${mdi(k)}</li>`).join('')}</ul>` : ''}${relHtml}` : ''}</div>` : '');
     const commitBox = isCommit && c ? `<div class="dv-commit"><div class="sub" style="display:flex;gap:10px;color:var(--text-dim);font-size:12.5px"><code>${esc(c.short_sha)}</code><span>${esc(c.author)}</span><span>${dt(c.date)}</span></div><pre>${esc(c.message)}</pre></div>` : '';
     let main = '';
     if (f.binary) main = '<div class="dv-notice">Binary file — no textual diff available.</div>';
@@ -280,6 +281,7 @@ export function renderDiff() {
     ${(() => { const th = isCommit ? [] : (m.threads.get(d.path) || []); const un = th.filter((t) => !t.resolved).length; return th.length ? `<button class="btn sm ${ui.fileThr.has(d.path) ? 'on' : ''}" data-act="fileThreads" data-path="${esc(d.path)}" aria-pressed="${ui.fileThr.has(d.path)}" aria-label="${esc(plural(th.length, 'comment thread') + (un ? ', ' + un + ' unresolved' : ', all resolved') + ' on this file')}" title="Comment threads on this file: ${th.length}${un ? ', ' + un + ' unresolved' : ''}. Click to peek.">${ic('message')} ${th.length}<span class="lbl"> thread${th.length === 1 ? '' : 's'}</span></button>` : ''; })()}
     ${isCommit ? `<button class="btn sm" data-act="stepCommit" data-d="-1" ${ci <= 0 ? 'disabled' : ''}>${ic('arrow-left')} Commit <span class="kbd">[</span></button><button class="btn sm" data-act="stepCommit" data-d="1" ${ci >= cl.length - 1 ? 'disabled' : ''}>Commit ${ic('arrow-right')} <span class="kbd">]</span></button><button class="btn" data-act="allChanges">All changes</button>`
       : inCommit ? `<button class="btn" data-act="viewCommitDiff" data-path="${esc(d.path)}">This commit's change</button>` : ''}
+    ${fp && f ? editBtn(d.path, null, { here: true, kbd: true, sm: true, primary: false }) : ''}
     ${fp && !isCommit ? `<button class="btn sm ${ui.reviewed.has(d.path) ? 'on' : ''}" data-act="toggleReviewed" data-path="${esc(d.path)}" aria-pressed="${ui.reviewed.has(d.path)}" title="Mark this file as reviewed (v). Opening a file does not count as reviewed.">${ui.reviewed.has(d.path) ? ic('check') + ' Reviewed' : 'Mark reviewed'} <span class="kbd">v</span></button>` : ''}
     <button class="btn sm" data-act="stepFile" data-d="-1" ${idx <= 0 ? 'disabled' : ''}>${ic('arrow-left')} Prev</button><button class="btn sm" data-act="stepFile" data-d="1" ${idx < 0 || idx >= paths.length - 1 ? 'disabled' : ''}>Next ${ic('arrow-right')}</button>
   </div><div class="dv-body"><nav class="dv-nav" aria-label="Files in this diff">${nav}</nav><div class="dv-main" tabindex="0" role="region" aria-label="Diff of ${esc(d.path || '')}">${body}</div></div>`;

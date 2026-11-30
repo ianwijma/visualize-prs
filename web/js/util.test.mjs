@@ -206,3 +206,11 @@ test('midTrunc keeps the extension; pathWbr breaks only at slashes; clamp thresh
   assert.equal(pathWbr('a/b<c>/d'), 'a/<wbr>b&lt;c&gt;/<wbr>d');
   assert.ok(!needsClamp('x'.repeat(100)) && needsClamp('x'.repeat(400)));
 });
+
+test('aiText drops placeholder AI text', async () => {
+  const { aiText } = await import('./util.js');
+  assert.equal(aiText('(no summary)'), '');
+  assert.equal(aiText('  analysis unavailable: timeout '), '');
+  assert.equal(aiText(' Renames the helper. '), 'Renames the helper.');
+  assert.equal(aiText(null), '');
+});

@@ -13,6 +13,8 @@ export const BOT_RE = /(\[bot\]|-bot|bot)$|codspeed|^(github-actions|renovate|co
 export const isBot = (a) => BOT_RE.test(String(a || '').trim());
 export const stripMd = (t) => String(t || '').replace(/```[\s\S]*?```/g, ' ').replace(/<[^>]+>/g, ' ').replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1').replace(/\[([^\]]*)\]\([^)]*\)/g, '$1').replace(/^\s{0,3}(#{1,6}|>|[-*+]|\d+\.)\s+/gm, '').replace(/(\*\*|__|~~|[*_`])/g, '').replace(/\s+/g, ' ').trim();
 export const dirname = (p) => (p.includes('/') ? p.slice(0, p.lastIndexOf('/')) : '');
+// AI text that is only a placeholder counts as absent (never shown)
+export const aiText = (t) => { t = String(t || '').trim(); return /^\(?no summary\)?\.?$/i.test(t) || /^\(?analysis unavailable/i.test(t) ? '' : t; };
 export const num = (x) => (Number.isFinite(+x) ? +x : 0);
 export const fmtN = (n) => ((n = num(n)) >= 999500 ? (n / 1e6).toFixed(1).replace(/\.0$/, '') + 'M' : n >= 10000 ? (n / 1000).toFixed(0) + 'k' : n >= 1000 ? (n / 1000).toFixed(1) + 'k' : String(n));
 export const KINDS = ['code', 'test', 'docs', 'config', 'asset', 'generated', 'other'];

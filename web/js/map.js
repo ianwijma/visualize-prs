@@ -3,7 +3,7 @@ import { $, cv } from './dom.js';
 import { diveGroup, openDiff, selectFile, selectGroup, selectPr } from './nav.js';
 import { kchip } from './panels.js';
 import { S, colorBy, commitSet, disp, fKind, fRisk, isCollapsed, model, openFindings, searchSet, showRel, sinceSet, ui, unresolved } from './state.js';
-import { SHAPES, arcDist, esc, midTrunc, num, stripTicks, statUnknown, worstSev, plural } from './util.js';
+import { SHAPES, aiText, arcDist, esc, midTrunc, num, stripTicks, statUnknown, worstSev, plural } from './util.js';
 
 /* ------------------------------------------------------------------ graph */
 export let cy = null, curKey = '', userMoved = false, lastLayoutAt = 0, pendingTimer = null, curFocus = null;
@@ -96,7 +96,7 @@ export function showTip(e, d) {
   let h = '';
   if (d.type === 'file' || d.type === 'ghost') {
     const f = m.byPath.get(d.path);
-    h = `<div class="p">${esc(d.path)}</div>` + (f && f.analysis ? `<div class="d">${esc(stripTicks(f.analysis.summary))}</div>` : '') + (f ? `<div class="d">${statUnknown(f) ? '<span>\u00b1?</span>' : `<span class="add">+${num(f.additions)}</span> <span class="del">-${num(f.deletions)}</span>`} · ${esc(f.status)}</div>` : '') + (f ? fileNotes(m, f).map((x) => `<div class="d tipnote">${esc(x)}</div>`).join('') : '');
+    h = `<div class="p">${esc(d.path)}</div>` + (f && f.analysis && aiText(f.analysis.summary) ? `<div class="d">${esc(stripTicks(aiText(f.analysis.summary)))}</div>` : '') + (f ? `<div class="d">${statUnknown(f) ? '<span>\u00b1?</span>' : `<span class="add">+${num(f.additions)}</span> <span class="del">-${num(f.deletions)}</span>`} · ${esc(f.status)}</div>` : '') + (f ? fileNotes(m, f).map((x) => `<div class="d tipnote">${esc(x)}</div>`).join('') : '');
   } else if (d.type === 'group') {
     const g = m.groupById.get(d.gid);
     h = `<div class="p">${esc(d.full || '')}</div>` + (g ? `<div class="d">${plural(g.files.length, 'file')} · <span class="add">+${g.add}</span> <span class="del">-${g.del}</span></div>` : '');
