@@ -689,7 +689,19 @@ mod tests {
             assert_eq!(std::fs::metadata(&exe).unwrap().permissions().mode() & 0o777, 0o750, "permissions kept");
             let left: Vec<_> = std::fs::read_dir(inst.path()).unwrap().flatten().map(|e| e.file_name()).collect();
             assert_eq!(left.len(), 1, "no stray files next to the program: {left:?}");
-            let out = std::process::Command::new(&exe).arg("--version").output().unwrap();
+            // Another test thread can fork while the copy's write handle is still open, which makes the first exec fail
+            // with "text file busy" until that child has exec'd. Retry briefly.
+            let mut tries = 0;
+            let out = loop {
+                match std::process::Command::new(&exe).arg("--version").output() {
+                    Ok(o) => break o,
+                    Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy && tries < 50 => {
+                        tries += 1;
+                        std::thread::sleep(std::time::Duration::from_millis(20));
+                    }
+                    Err(e) => panic!("{e}"),
+                }
+            };
             assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), format!("vpr {NEW}"));
         }
 
