@@ -15,7 +15,7 @@ export function setVersion(version, toml, lock) {
   const name = /^\[package\]\s*$[\s\S]*?^name\s*=\s*"([^"]+)"/m.exec(toml)?.[1];
   if (!name) throw new Error("Could not find the package name in Cargo.toml.");
   let m = 0;
-  const newLock = lock.replace(new RegExp(`(^name = "${name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}"\\nversion = )"[^"]*"`, "m"), (_, head) => (m++, `${head}"${version}"`));
+  const newLock = lock.replace(new RegExp(`(^name = "${name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}"\\r?\\nversion = )"[^"]*"`, "m"), (_, head) => (m++, `${head}"${version}"`));
   if (m !== 1) throw new Error(`Could not find the ${name} entry in Cargo.lock.`);
   return { toml: newToml, lock: newLock };
 }
