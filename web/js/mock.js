@@ -5,7 +5,7 @@ import { MOCK, fKind, qs } from './state.js';
 import { refresh } from './ui.js';
 
 /* ------------------------------------------------------------------ API (real + mock) */
-export const mock = { calls: [], ic: null, cleared: false, rules: false, base: null, inboxData: null, mode: MOCK, t0: performance.now(), gen: 1, rv: null, watchNew: null, url: null, prog: MOCK === 'progress', analysed: new Set(), visited: [] };
+export const mock = { easy: new URLSearchParams(location.search).get('easy') === '1', calls: [], ic: null, cleared: false, rules: false, base: null, inboxData: null, mode: MOCK, t0: performance.now(), gen: 1, rv: null, watchNew: null, url: null, prog: MOCK === 'progress', analysed: new Set(), visited: [] };
 
 export async function mockBase() {
   if (!mock.base) mock.base = await jget({ big: '/assets/dev/sample-state-big.json', evil: '/assets/dev/sample-state-evil.json', real: '/assets/dev/real-state.json', review: '/assets/dev/real-state-review.json', realbig: '/assets/dev/real-state-big.json', realmove: '/assets/dev/real-state-move.json', tiny: '/assets/dev/tiny-state.json', tiny3: '/assets/dev/tiny3-state.json', dups: '/assets/dev/dups-state.json' }[mock.mode] || '/assets/dev/sample-state.json');
@@ -17,6 +17,8 @@ export async function mockState() {
   st.generation = mock.gen;
   if (mock.url && st.pr) { st.pr.url = mock.url; const mm = /\/([^/]+)\/([^/]+)\/pull\/(\d+)/.exec(mock.url); if (mm) { st.pr.number = +mm[3]; if (mock.url !== base.pr.url) st.pr.title = base.pr.title + ' (' + mm[2] + ')'; } }
   mockReviews(st, base);
+  st.config = { allow_prereleases: false, check_updates: true, dyslexia_mode: !!mock.easy };
+  st.analysis_mode = qs.get('analysis') === 'easy' ? 'easy' : 'normal';
   st.review_estimate = { claude: { input_chars: 41000 + 900 * st.files.length, est_cost_usd: 0.4, passes: 1 }, codex: { input_chars: 41000 + 900 * st.files.length, est_cost_usd: null, passes: qs.get('trunc') === '1' ? 3 : 1 } };
   if (mock.mode === 'idle') return { stage: 'idle', generation: mock.gen, progress: { done: 0, total: 0, message: '' }, error: null, pr: null, files: [], graph: null, reviews: idleReviews(), review_agents: AGENTS_DEFAULT, stats: { ai_calls: 0, cost_usd: 0, elapsed_ms: 0 } };
   if (mock.mode === 'empty') { st.files = []; st.graph = null; st.pr.commits_list = []; st.pr.additions = 0; st.pr.deletions = 0; st.pr.threads = []; st.patterns = []; st.since_review = null; st.description_check = null; st.reviews = idleReviews(); }

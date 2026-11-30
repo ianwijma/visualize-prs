@@ -2,6 +2,7 @@
 //! (fetch -> categorize -> relate -> ready), Opus review, commit lookups and the new-commit watcher.
 
 use crate::cache::Cache;
+use crate::easy;
 use crate::context::{self, FileContext};
 use crate::model::*;
 use crate::url::{self, PrRef};
@@ -831,12 +832,15 @@ impl Shared {
 
         // ---- temp-folder cache: the same head and models were analysed before (this run or an earlier one)
         let pr_key = r.canonical_url();
-        let cache_key = analysis_key(&pr_key, &head, &self.opts.haiku_model, &self.opts.sonnet_model);
+        // Dyslexia mode is decided once per analysis: all its text is made, cached and labelled in that one mode.
+        let easy = crate::config::easy_read();
+        self.update(sid, |s| s.analysis_mode = easy::tag(easy).into());
+        let cache_key = analysis_key(&pr_key, &head, &self.opts.haiku_model, &self.opts.sonnet_model, easy);
         let cache_ok = self.cache.enabled() && provider::is_hex_sha(&head) && !files.is_empty();
         let ai_files = files.iter().filter(|f| f.analysis.is_none()).count() as u32;
         if cache_ok && !bypass_cache {
             if let Some((c, saved_at)) = self.cache.get::<CachedAnalysis>("analysis", &pr_key, &cache_key) {
-                if let Some(applied) = validate_cached(c, &files, &patterns) {
+                if let Some(applied) = validate_cached(c, &files, &patterns, easy) {
                     eprintln!("vpr: [cache] analysis of {pr_key} at {} loaded (saved {saved_at}); no AI calls needed", head.chars().take(7).collect::<String>());
                     let err = if warnings.is_empty() { None } else { Some(warnings.join("; ")) };
                     let agent_ids: Vec<&'static str> = self.opts.agents.iter().map(|a| a.id).collect();
@@ -927,7 +931,7 @@ impl Shared {
             let Some(ex) = files.iter().find(|f| f.path == p.exemplar).cloned() else { continue };
             let (me, pr2, p2, model) = (self.clone(), pr.clone(), p.clone(), self.opts.haiku_model.clone());
             side.spawn(async move {
-                match ai::pattern_label(&model, &pr2, &p2, std::slice::from_ref(&ex)).await {
+                match ai::pattern_label(&model, &pr2, &p2, std::slice::from_ref(&ex), easy).await {
                     Ok((label, call)) => {
                         me.update(sid, |s| {
                             add_call(&mut s.stats, call.calls, call.cost, call.duration_ms);
@@ -959,7 +963,7 @@ impl Shared {
 
         // ---- categorizing (Haiku; Sonnet for files too big for Haiku)
         let ctx = Arc::new(ai::pr_context(&pr));
-        let models = ai::SummaryModels { haiku: self.opts.haiku_model.clone(), sonnet: self.opts.sonnet_model.clone() };
+        let models = ai::SummaryModels { haiku: self.opts.haiku_model.clone(), sonnet: self.opts.sonnet_model.clone(), easy };
         // The whole-file round needs a file fetch per file: not worth a scarce request budget without credentials.
         let src: Option<Arc<ai::FileSource>> = {
             let (parallel, _) = provider::context_limits(r, provider::bitbucket::has_credentials(), 2, 2);
@@ -1043,10 +1047,10 @@ impl Shared {
                             return Side::Graph(Ok((Graph::default(), None)), hints, files_g);
                         }
                         if tiny {
-                            let g = analyze::tiny_graph(&pr_g.title, &files_g, &hints);
+                            let g = analyze::tiny_graph(&pr_g.title, &files_g, &hints, easy);
                             return Side::Graph(Ok((g, None)), hints, files_g);
                         }
-                        let r = ai::sonnet(&model_g, &pr_g, &files_g, &hints).await.map(|(g, c)| (g, Some(c)));
+                        let r = ai::sonnet(&model_g, &pr_g, &files_g, &hints, easy).await.map(|(g, c)| (g, Some(c)));
                         Side::Graph(r, hints, files_g)
                     });
                     graph_task = Some(h.id());
@@ -1054,7 +1058,7 @@ impl Shared {
                 {
                     let me = self.clone();
                     side.spawn(async move {
-                        match ai::description_check(&model, &pr_now, &files_now).await {
+                        match ai::description_check(&model, &pr_now, &files_now, easy).await {
                             Ok(Some((dc, call))) => {
                                 me.update(sid, |s| {
                                     add_call(&mut s.stats, call.calls, call.cost, call.duration_ms);
@@ -1335,7 +1339,7 @@ impl Shared {
             (slot.id, pr, slot.state.graph.clone(), slot.state.files.clone(), slot.file_ctx.clone(), slot.pr_ref.clone())
         };
         let fctx = self.ask_context(&cell, &r, &pr, &files, &req).await;
-        let (ans, call) = ai::ask(&self.opts.haiku_model, &self.opts.sonnet_model, &pr, graph.as_ref(), &files, &req, fctx.as_deref()).await?;
+        let (ans, call) = ai::ask(&self.opts.haiku_model, &self.opts.sonnet_model, &pr, graph.as_ref(), &files, &req, fctx.as_deref(), crate::config::easy_read()).await?;
         self.update(sid, |s| {
             s.stats.ai_calls += 1;
             s.stats.cost_usd += call.cost;
@@ -1537,17 +1541,19 @@ impl Shared {
     }
 
     /// Cache key of one agent's review of a PR head (model, conventions on/off and the review format version included).
-    fn review_key(&self, pr_key: &str, head: &str, agent: Agent, rules: bool) -> String {
+    fn review_key(&self, pr_key: &str, head: &str, agent: Agent, rules: bool, easy: bool) -> String {
         let model = match agent {
             Agent::Claude => self.opts.opus_model.clone(),
             Agent::Codex => self.opts.codex_model.clone().unwrap_or_else(|| "default".into()),
         };
-        format!("review-v2|{pr_key}|{head}|{}|{model}|rules={}", agent.id(), rules as u8)
+        format!("review-v2|{pr_key}|{head}|{}|{model}|rules={}|mode={}", agent.id(), rules as u8, easy::tag(easy))
     }
 
     /// Start the given reviewers for slot `id` (which need not be the active one), in parallel.
     fn start_review_for(self: &Arc<Self>, id: u64, agents: &[Agent], opts: ReviewOpts) -> Result<(), String> {
         let want_rules = opts.repo_rules.unwrap_or(self.opts.repo_rules);
+        // Decided once per review run: its text, cache entry and label all use this mode.
+        let easy = crate::config::easy_read();
         let mut opts = opts;
         let (sid, pr, graph, files, started, cell, rules_cell, pr_ref) = {
             let mut g = self.inner.write();
@@ -1585,7 +1591,7 @@ impl Shared {
                 slot.state.track.progress(&step, 0, passes);
                 slot.state.reviews.insert(
                     a.id().to_string(),
-                    AgentReview { status: ReviewStatus::Running, model, run, repo_rules: want_rules, ..AgentReview::default() },
+                    AgentReview { status: ReviewStatus::Running, model, run, repo_rules: want_rules, mode: easy::tag(easy).into(), ..AgentReview::default() },
                 );
                 started.push((a, run));
             }
@@ -1601,9 +1607,9 @@ impl Shared {
         for (agent, run_no) in started {
             // A review of the same head, model and conventions setting from an earlier run: no AI call.
             if self.cache.enabled() && !opts.fresh && provider::is_hex_sha(&pr.head_sha) {
-                let key = self.review_key(&pr_key, &pr.head_sha, agent, want_rules);
+                let key = self.review_key(&pr_key, &pr.head_sha, agent, want_rules, easy);
                 if let Some((c, saved_at)) = self.cache.get::<CachedReview>("review", &pr_key, &key) {
-                    if let Some(entry) = validate_cached_review(c, agent, &files, run_no) {
+                    if let Some(entry) = validate_cached_review(c, agent, &files, run_no, easy) {
                         eprintln!("vpr: [cache] {} review loaded (saved {saved_at}); no AI call needed", agent.label());
                         let stat = StepStat {
                             id: format!("review:{}", agent.id()),
@@ -1669,7 +1675,7 @@ impl Shared {
                         me.update(sid, |s| s.track.progress(&step_id, done, total));
                     }
                 };
-                let res = ai::review(agent, &opus, codex.as_deref(), &pr, &graph, &files, Some(&fctx), run_no, rules_text, Some(&progress)).await;
+                let res = ai::review(agent, &opus, codex.as_deref(), &pr, &graph, &files, Some(&fctx), run_no, rules_text, Some(&progress), easy).await;
                 let duration_ms = t0.elapsed().as_millis() as u64;
                 match res {
                     Ok((result, run)) => {
@@ -1705,7 +1711,7 @@ impl Shared {
                         });
                         eprintln!("vpr: [review] {} done in {:.1}s, {n} findings", agent.label(), duration_ms as f64 / 1000.0);
                         if me.cache.enabled() && complete && provider::is_hex_sha(&pr.head_sha) {
-                            let key = me.review_key(&pr_key, &pr.head_sha, agent, want_rules);
+                            let key = me.review_key(&pr_key, &pr.head_sha, agent, want_rules, easy);
                             if let Err(e) = me.cache.put("review", &pr_key, &key, &entry, &now_iso()) {
                                 eprintln!("vpr: [cache] could not save the {} review: {e}", agent.label());
                             }
@@ -1813,6 +1819,7 @@ impl Shared {
     #[allow(clippy::too_many_arguments)]
     async fn run_issue_check(&self, sid: u64, r: &PrRef, pr: &Pr, graph: Option<&Graph>, files: &[FileDiff], linked: &[IssueRef], model: &str, fresh: bool) -> Result<()> {
         let t0 = Instant::now();
+        let easy = crate::config::easy_read();
         let mut docs: Vec<ai::IssueDoc> = Vec::new();
         for i in linked {
             docs.push(provider::fetch_issue(r, i).await?);
@@ -1820,7 +1827,7 @@ impl Shared {
         let pr_key = r.canonical_url();
         // The issue text can change while the head stays the same: it is part of the key.
         let body_hash: String = docs.iter().map(|d| format!("{}#{}:{}:{}", d.repo, d.number, d.title, d.body)).collect::<Vec<_>>().join("\u{1}");
-        let key = format!("issue-v1|{pr_key}|{}|{model}|{:016x}", pr.head_sha, fnv64(&body_hash));
+        let key = format!("issue-v1|{pr_key}|{}|{model}|{:016x}|mode={}", pr.head_sha, fnv64(&body_hash), easy::tag(easy));
         let cache_ok = self.cache.enabled() && provider::is_hex_sha(&pr.head_sha);
         if cache_ok && !fresh {
             if let Some((c, saved_at)) = self.cache.get::<CachedIssueCheck>("issue", &pr_key, &key) {
@@ -1829,7 +1836,7 @@ impl Shared {
                     summary: c.summary,
                     items: c.items.into_iter().map(|i| ai::RawIssueItem { requirement: i.requirement, status: i.status, evidence: i.evidence, note: i.note }).collect(),
                 };
-                let (summary, items) = ai::validate_issue_check(raw, &paths);
+                let (summary, items) = ai::validate_issue_check(raw, &paths, easy);
                 eprintln!("vpr: [cache] issue check loaded (saved {saved_at})");
                 let stat = StepStat { id: "issues".into(), total: 1, calls: 1, usage: c.usage.unwrap_or_default(), cost_usd: c.cost_usd, duration_ms: c.duration_ms, models: vec![model.to_string()], note: None };
                 self.update(sid, |s| {
@@ -1844,12 +1851,13 @@ impl Shared {
                         cost_usd: c.cost_usd,
                         duration_ms: c.duration_ms,
                         cache: Some(CacheStamp { saved_at }),
+                        mode: easy::tag(easy).into(),
                     });
                 });
                 return Ok(());
             }
         }
-        let ((summary, items), call) = ai::issue_check(model, pr, graph, files, &docs).await?;
+        let ((summary, items), call) = ai::issue_check(model, pr, graph, files, &docs, easy).await?;
         let duration_ms = t0.elapsed().as_millis() as u64;
         if cache_ok {
             let entry = CachedIssueCheck { summary: summary.clone(), items: items.clone(), cost_usd: Some(call.cost), duration_ms: Some(duration_ms), usage: Some(call.usage) };
@@ -1872,6 +1880,7 @@ impl Shared {
                 cost_usd: Some(call.cost),
                 duration_ms: Some(duration_ms),
                 cache: None,
+                mode: easy::tag(easy).into(),
             });
         });
         Ok(())
@@ -2138,9 +2147,9 @@ struct CachedAnalysis {
     steps: Vec<StepStat>,
 }
 
-/// Cache key of an analysis: the PR, its head commit and the models (any of them changing means a new analysis).
-pub fn analysis_key(pr_key: &str, head: &str, haiku: &str, sonnet: &str) -> String {
-    format!("analysis-v1|{pr_key}|{head}|{haiku}|{sonnet}")
+/// Cache key of an analysis: the PR, its head commit, the models and the text mode (any of them changing means a new analysis).
+pub fn analysis_key(pr_key: &str, head: &str, haiku: &str, sonnet: &str, easy: bool) -> String {
+    format!("analysis-v1|{pr_key}|{head}|{haiku}|{sonnet}|mode={}", easy::tag(easy))
 }
 
 /// A cached analysis that passed validation against the freshly fetched files.
@@ -2179,7 +2188,7 @@ struct ValidReview {
 }
 
 /// Findings go through the same validation as fresh model output (paths, lines, suggestions, caps, new ids for this run).
-fn validate_cached_review(c: CachedReview, agent: Agent, files: &[FileDiff], run_no: u32) -> Option<ValidReview> {
+fn validate_cached_review(c: CachedReview, agent: Agent, files: &[FileDiff], run_no: u32, easy: bool) -> Option<ValidReview> {
     if c.coverage.truncations.len() > 500 || c.coverage.passes > 100 || c.result.findings.len() > ai::MAX_FINDINGS * 2 {
         return None;
     }
@@ -2205,7 +2214,7 @@ fn validate_cached_review(c: CachedReview, agent: Agent, files: &[FileDiff], run
             })
             .collect(),
     };
-    let result = ai::validate_review(raw, agent, files, run_no);
+    let result = ai::validate_review(raw, agent, files, run_no, easy);
     let rules = c.rules.filter(|r| r.files.len() <= 20 && r.files.iter().all(|f| sane_text(&f.path)) && r.skipped.as_deref().is_none_or(sane_text));
     Some(ValidReview { result, cost_usd: c.cost_usd, duration_ms: c.duration_ms, tokens: c.tokens, usage: c.usage, coverage: c.coverage, rules })
 }
@@ -2328,7 +2337,7 @@ fn sane_text(t: &str) -> bool {
 
 /// Cache content is untrusted: it must describe exactly the fetched files, with valid enumerations and sizes; the graph and
 /// description check go through the same validation as model output. `None` = ignore the entry.
-fn validate_cached(c: CachedAnalysis, files: &[FileDiff], patterns: &[Pattern]) -> Option<Applied> {
+fn validate_cached(c: CachedAnalysis, files: &[FileDiff], patterns: &[Pattern], easy: bool) -> Option<Applied> {
     let paths: Vec<String> = files.iter().map(|f| f.path.clone()).collect();
     let set: HashSet<&str> = paths.iter().map(String::as_str).collect();
     if c.files.len() != files.len() || c.files.iter().any(|(p, _)| !set.contains(p.as_str())) {
@@ -2345,7 +2354,7 @@ fn validate_cached(c: CachedAnalysis, files: &[FileDiff], patterns: &[Pattern]) 
             return None;
         }
         if let Some(f) = files.iter().find(|f| f.path == p) {
-            brevity::apply_limits(&mut a, f.additions + f.deletions);
+            brevity::apply_limits(&mut a, f.additions + f.deletions, easy);
             analyses.insert(p, a);
         }
     }
@@ -2365,7 +2374,7 @@ fn validate_cached(c: CachedAnalysis, files: &[FileDiff], patterns: &[Pattern]) 
             .collect(),
         review_order: c.graph.review_order,
     };
-    let graph = analyze::validate_graph(raw, &paths);
+    let graph = analyze::validate_graph(raw, &paths, easy);
     let description_check = c.description_check.map(|d| {
         ai::validate_desc_check(
             ai::RawDescCheck {
@@ -2373,6 +2382,7 @@ fn validate_cached(c: CachedAnalysis, files: &[FileDiff], patterns: &[Pattern]) 
                 unmentioned: d.unmentioned.into_iter().map(|u| ai::RawUnmentioned { summary: u.summary, paths: u.paths }).collect(),
             },
             &set,
+            easy,
         )
     });
     let known: HashSet<&str> = patterns.iter().map(|p| p.id.as_str()).collect();
@@ -2943,35 +2953,35 @@ mod tests {
     fn cached_analysis_is_validated_against_the_fetched_files() {
         let files = vec![fd("a.rs", 5), fd("b.rs", 5)];
         let pats = vec![Pattern { id: "p1".into(), label: String::new(), files: vec![], exemplar: String::new(), outliers: vec![], substitution: None }];
-        let ok = validate_cached(cached(&["a.rs", "b.rs"]), &files, &pats).expect("matches");
+        let ok = validate_cached(cached(&["a.rs", "b.rs"]), &files, &pats, false).expect("matches");
         assert_eq!(ok.steps.iter().map(|x| x.id.as_str()).collect::<Vec<_>>(), ["group"], "unknown ids and unprintable notes are dropped");
         assert_eq!(ok.analyses.len(), 2);
         assert_eq!(ok.graph.groups[0].files, vec!["a.rs", "b.rs"]);
         assert_eq!(ok.labels.get("p1").map(String::as_str), Some("Rename x"));
         assert!(!ok.labels.contains_key("ghost"), "labels of unknown patterns are dropped");
         // a different file set is a different PR state: ignored
-        assert!(validate_cached(cached(&["a.rs"]), &files, &pats).is_none());
-        assert!(validate_cached(cached(&["a.rs", "zzz.rs"]), &files, &pats).is_none());
+        assert!(validate_cached(cached(&["a.rs"]), &files, &pats, false).is_none());
+        assert!(validate_cached(cached(&["a.rs", "zzz.rs"]), &files, &pats, false).is_none());
         // invalid enumerations and absurd text are rejected
         let mut bad = cached(&["a.rs", "b.rs"]);
         bad.files[0].1.risk = "extreme".into();
-        assert!(validate_cached(bad, &files, &pats).is_none());
+        assert!(validate_cached(bad, &files, &pats, false).is_none());
         let mut bad = cached(&["a.rs", "b.rs"]);
         bad.files[1].1.summary = "x".repeat(MAX_CACHED_TEXT + 1);
-        assert!(validate_cached(bad, &files, &pats).is_none());
+        assert!(validate_cached(bad, &files, &pats, false).is_none());
         let mut bad = cached(&["a.rs", "b.rs"]);
         bad.files[1].1.summary = "bell\u{7}".into();
-        assert!(validate_cached(bad, &files, &pats).is_none());
+        assert!(validate_cached(bad, &files, &pats, false).is_none());
         // the graph goes through the model-output validation: a file in no group lands in "Other", unknown paths vanish
         let mut g = cached(&["a.rs", "b.rs"]);
         g.graph.groups[0].files = vec!["a.rs".into(), "evil/../x".into()];
         g.graph.groups[0].file_order = g.graph.groups[0].files.clone();
-        let v = validate_cached(g, &files, &pats).unwrap();
+        let v = validate_cached(g, &files, &pats, false).unwrap();
         assert!(v.graph.groups.iter().any(|g| g.title == "Other" && g.files == vec!["b.rs"]));
         // text limits are enforced again on load
         let mut long = cached(&["a.rs", "b.rs"]);
         long.files[0].1.summary = "One. Two. Three. Four.".into();
-        let v = validate_cached(long, &files, &pats).unwrap();
+        let v = validate_cached(long, &files, &pats, false).unwrap();
         assert_eq!(v.analyses["a.rs"].summary, "One.");
     }
 
@@ -2986,7 +2996,7 @@ mod tests {
             s.graph = Some(graph_of(&["a.rs", "b.rs"]));
             s.stage = Stage::Ready;
         });
-        let key = analysis_key("pr", "abcdef1234", "h", "s");
+        let key = analysis_key("pr", "abcdef1234", "h", "s", false);
         // a real run's group step stores its cost, tokens and duration in the entry
         sh.update(a, |s| {
             s.track = sh.new_tracker();
@@ -3002,10 +3012,12 @@ mod tests {
         // an entry written before steps were recorded still loads
         let old = r#"{"files":[],"graph":{"overview":"","groups":[],"relationships":[],"review_order":[]},"description_check":null,"pattern_labels":[],"truncations":[]}"#;
         assert!(serde_json::from_str::<CachedAnalysis>(old).unwrap().steps.is_empty());
-        assert!(validate_cached(c, &[fd("a.rs", 5), fd("b.rs", 5)], &[]).is_some());
+        assert!(validate_cached(c, &[fd("a.rs", 5), fd("b.rs", 5)], &[], false).is_some());
         // another head sha or model is another entry
-        assert!(sh.cache.get::<CachedAnalysis>("analysis", "pr", &analysis_key("pr", "ffffff0000", "h", "s")).is_none());
-        assert!(sh.cache.get::<CachedAnalysis>("analysis", "pr", &analysis_key("pr", "abcdef1234", "h", "other")).is_none());
+        assert!(sh.cache.get::<CachedAnalysis>("analysis", "pr", &analysis_key("pr", "ffffff0000", "h", "s", false)).is_none());
+        assert!(sh.cache.get::<CachedAnalysis>("analysis", "pr", &analysis_key("pr", "abcdef1234", "h", "other", false)).is_none());
+        assert_ne!(analysis_key("pr", "abcdef1234", "h", "s", true), key, "easy-read text has its own cache entry");
+        assert!(sh.cache.get::<CachedAnalysis>("analysis", "pr", &analysis_key("pr", "abcdef1234", "h", "s", true)).is_none());
         // clearing one PR leaves other PRs; the endpoint accepts any spelling of the URL
         assert_eq!(sh.clear_cache(Some("https://github.com/o/r/pull/9")).unwrap(), 0);
         assert!(sh.clear_cache(Some("garbage")).is_err());
@@ -3067,7 +3079,7 @@ mod tests {
             rules: None,
             usage: Some(Usage { input: Some(1200), output: Some(300), ..Usage::default() }),
         };
-        let key = sh.review_key(&pr_key, head_sha(), Agent::Claude, false);
+        let key = sh.review_key(&pr_key, head_sha(), Agent::Claude, false, false);
         sh.cache.put("review", &pr_key, &key, &entry, "2026-01-01T00:00:00Z").unwrap();
         sh.start_review(None, Some(&["claude".to_string()]), ReviewOpts::default()).unwrap();
         let st = sh.snapshot();
@@ -3088,8 +3100,9 @@ mod tests {
         assert_eq!((step.duration_ms, step.calls), (Some(1234), 1));
         assert_eq!((st.pipeline.totals.cost_usd, st.pipeline.totals.calls, st.pipeline.totals.cached_cost_usd), (None, 0, Some(0.5)));
         // another model, or the conventions flag, is another key; `fresh` bypasses the cache (and would start a real run)
-        assert_ne!(sh.review_key(&pr_key, head_sha(), Agent::Claude, true), key);
-        assert_ne!(sh.review_key(&pr_key, "ffffffffff", Agent::Claude, false), key);
+        assert_ne!(sh.review_key(&pr_key, head_sha(), Agent::Claude, true, false), key);
+        assert_ne!(sh.review_key(&pr_key, head_sha(), Agent::Claude, false, true), key, "easy-read text is never mixed with normal text");
+        assert_ne!(sh.review_key(&pr_key, "ffffffffff", Agent::Claude, false, false), key);
         // a garbage entry is ignored
         let junk = sh.cache.get::<CachedReview>("review", &pr_key, &key);
         assert!(junk.is_some());

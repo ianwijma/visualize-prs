@@ -3,7 +3,7 @@
    picks a download. Dismissal is remembered per version in localStorage (vpr-update-dismissed). Dev: ?mock=1&update=offer|pre|locked|fail. */
 import { $, announce, toast } from './dom.js';
 import { jget, postJson } from './api.js';
-import { MOCK, S, bump, qs } from './state.js';
+import { MOCK, S, bump, easyOn, qs } from './state.js';
 import { captureFocus, restoreFocus } from './focus.js';
 import { esc, safeUrl } from './util.js';
 
@@ -24,7 +24,7 @@ function mockInfo(pre) {
   return { current: '0.5.0', latest: sc === 'pre' ? '0.6.0-rc.1' : '0.6.0', prerelease: sc === 'pre', notes_url: RELEASES + '/tag/v0.6.0', can_self_update: sc !== 'locked', reason: sc === 'locked' ? 'vpr is installed in /usr/local/bin, which you cannot write to; upgrade it the way you installed it' : undefined };
 }
 async function fetchInfo() {
-  if (MOCK) return { update: mockInfo(!!(U.cfg && U.cfg.allow_prereleases)), config: U.cfg || { allow_prereleases: false, check_updates: true }, checked: true, current: '0.5.0' };
+  if (MOCK) return { update: mockInfo(!!(U.cfg && U.cfg.allow_prereleases)), config: U.cfg || { allow_prereleases: false, check_updates: true, dyslexia_mode: qs.get('easy') === '1' }, checked: true, current: '0.5.0' };
   return jget('/api/update');
 }
 function take(j) {
@@ -106,6 +106,8 @@ export function aboutHtml() {
   return `<div class="updabout"><h4>About / updates</h4>
     <div class="updrow"><span>vpr ${esc(U.current || (i && i.current) || '')}</span><button class="btn sm" id="upd-check" data-upd="check"${U.checking ? ' disabled' : ''}>${U.checking ? 'Checking…' : 'Check for updates'}</button>${preBox('upd-pre2')}</div>
     ${msg ? `<div class="chint" role="status">${esc(msg)}${i && !done() ? ` <a class="lnk" href="${esc(safeUrl(i.notes_url))}" target="_blank" rel="noopener noreferrer">What's new</a>` : ''}</div>` : ''}
+    <label class="easyrow"><input type="checkbox" id="easy-read" data-upd="easy"${easyOn() ? ' checked' : ''}> Dyslexia mode: less text, plainer words</label>
+    <div class="chint">Shorter AI text in simpler words, and an easier layout. Text already on the page keeps its wording until you re-analyze or re-run; new AI text follows the setting. (<code>--easy-read</code> turns it on for one run.)</div>
     <div class="chint">vpr looks for updates once at startup (at most every 6 hours; <code>--no-update-check</code> turns it off). <a class="lnk" href="${RELEASES}" target="_blank" rel="noopener noreferrer">All releases</a></div></div>`;
 }
 
@@ -127,6 +129,14 @@ async function setPre(on) {
     if (MOCK) { U.cfg = { ...(U.cfg || {}), allow_prereleases: on }; U.info = mockInfo(on); }
     else take(await postJson('/api/config', { allow_prereleases: on }));
     if (U.info === undefined) U.info = null;
+  } catch (e) { toast('Could not save the setting: ' + (e.message || e), true); }
+  render();
+}
+async function setEasy(on) {
+  try {
+    if (MOCK) { U.cfg = { ...(U.cfg || {}), dyslexia_mode: on }; const { mock } = await import('./mock.js'); mock.easy = on; }
+    else take(await postJson('/api/config', { dyslexia_mode: on }));
+    if (S) { S.config = { ...(S.config || {}), dyslexia_mode: on }; S._sig = String(S._sig || '') + '|e' + on; } // the layout changes at once; the next state carries the same value
   } catch (e) { toast('Could not save the setting: ' + (e.message || e), true); }
   render();
 }
@@ -156,7 +166,7 @@ document.addEventListener('click', (e) => {
     default: break;
   }
 });
-document.addEventListener('change', (e) => { const t = e.target; if (t && t.dataset && t.dataset.upd === 'pre') setPre(!!t.checked); });
+document.addEventListener('change', (e) => { const t = e.target; if (!t || !t.dataset) return; if (t.dataset.upd === 'pre') setPre(!!t.checked); else if (t.dataset.upd === 'easy') setEasy(!!t.checked); });
 // the confirm dialog owns the keyboard: Esc cancels, Tab stays inside, no page shortcuts fire behind it
 document.addEventListener('keydown', (e) => {
   const dlg = $('updlg');

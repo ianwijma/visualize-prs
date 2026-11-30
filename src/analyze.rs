@@ -555,7 +555,7 @@ pub const REL_KINDS: &[&str] = &["imports", "calls", "tests", "configures", "doc
 
 /// Enforce the graph invariants: every file in exactly one group (strays go to "Other"),
 /// unknown paths dropped, relationships deduped, review order a permutation of group ids.
-pub fn validate_graph(raw: RawGraph, paths: &[String]) -> Graph {
+pub fn validate_graph(raw: RawGraph, paths: &[String], easy: bool) -> Graph {
     let known: HashSet<&str> = paths.iter().map(|s| s.as_str()).collect();
     let mut assigned: HashSet<String> = HashSet::new();
     let mut used_ids: HashSet<String> = HashSet::new();
@@ -585,7 +585,7 @@ pub fn validate_graph(raw: RawGraph, paths: &[String]) -> Graph {
         used_ids.insert(id.clone());
         let title = if g.title.trim().is_empty() { format!("Group {}", groups.len() + 1) } else { g.title.trim().to_string() };
         let file_order = validate_file_order(&g.file_order, &files);
-        let summary = crate::brevity::cap_group_summary(&strip_unavailable(g.summary.trim()));
+        let summary = crate::brevity::cap_group_summary(&strip_unavailable(g.summary.trim()), easy);
         groups.push(Group { id, title, summary, files, file_order });
     }
 
@@ -616,7 +616,7 @@ pub fn validate_graph(raw: RawGraph, paths: &[String]) -> Graph {
         let kind = r.kind.trim().to_ascii_lowercase();
         let kind = if REL_KINDS.contains(&kind.as_str()) { kind } else { "related".into() };
         if seen.insert((r.from.clone(), r.to.clone(), kind.clone())) {
-            rels.push(Relationship { from: r.from, to: r.to, kind, reason: r.reason.trim().to_string() });
+            rels.push(Relationship { from: r.from, to: r.to, kind, reason: crate::brevity::cap_reason(&r.reason, easy) });
         }
     }
 
@@ -632,7 +632,7 @@ pub fn validate_graph(raw: RawGraph, paths: &[String]) -> Graph {
         }
     }
 
-    let overview = crate::brevity::cap_overview(&strip_unavailable_md(raw.overview.trim()));
+    let overview = crate::brevity::cap_overview(&strip_unavailable_md(raw.overview.trim()), easy);
     Graph { overview, groups, relationships: rels, review_order: order }
 }
 
@@ -674,15 +674,15 @@ pub const TINY_PR_FILES: usize = 3;
 
 /// Deterministic graph for a tiny PR: one group titled from the PR title, files ordered by path, relationships from the
 /// regex hints, and an overview made of the per-file summaries joined.
-pub fn tiny_graph(title: &str, files: &[FileDiff], hints: &[Hint]) -> Graph {
+pub fn tiny_graph(title: &str, files: &[FileDiff], hints: &[Hint], easy: bool) -> Graph {
     let mut paths: Vec<String> = files.iter().map(|f| f.path.clone()).collect();
     paths.sort();
     let overview = paths
         .iter()
         .filter_map(|p| files.iter().find(|f| &f.path == p))
         .map(|f| match f.analysis.as_ref().map(|a| a.summary.trim()).filter(|s| !s.is_empty() && *s != "(no summary)") {
-            Some(s) if files.len() == 1 => crate::brevity::cap_overview(s),
-            Some(s) => format!("- `{}`: {}", f.path, crate::brevity::first_sentences(s, 1, 200)),
+            Some(s) if files.len() == 1 => crate::brevity::cap_overview(s, easy),
+            Some(s) => format!("- `{}`: {}", f.path, crate::brevity::first_sentences(s, 1, if easy { 110 } else { 200 })),
             None => format!("- `{}`: changed.", f.path),
         })
         .collect::<Vec<_>>()
@@ -717,7 +717,7 @@ mod tests {
         let mut files = parse_unified(t);
         files[0].analysis = Some(Analysis { summary: "Does B.".into(), ..Default::default() });
         let hint = Hint { from: "b.rs".into(), to: "a.rs".into(), kind: "imports", evidence: "use a".into() };
-        let g = tiny_graph("Fix things", &files, &[hint]);
+        let g = tiny_graph("Fix things", &files, &[hint], false);
         assert_eq!(g.groups.len(), 1);
         assert_eq!(g.groups[0].title, "Fix things");
         assert_eq!(g.groups[0].file_order, p(&["a.rs", "b.rs"]));
@@ -725,7 +725,7 @@ mod tests {
         assert_eq!(g.review_order, p(&["g1"]));
         assert_eq!(g.relationships.len(), 1);
         assert!(g.overview.contains("- `b.rs`: Does B.") && g.overview.contains("- `a.rs`: changed."), "{}", g.overview);
-        let one = tiny_graph("", &files[..1], &[]);
+        let one = tiny_graph("", &files[..1], &[], false);
         assert_eq!((one.overview.as_str(), one.groups[0].title.as_str()), ("Does B.", "Changes"));
     }
 
@@ -741,7 +741,7 @@ mod tests {
     fn files_derived_from_file_order() {
         let raw: RawGraph =
             serde_json::from_str(r#"{"groups":[{"id":"g1","title":"t","file_order":["b","a","ghost"]}]}"#).unwrap();
-        let g = validate_graph(raw, &p(&["a", "b", "c"]));
+        let g = validate_graph(raw, &p(&["a", "b", "c"]), false);
         assert_eq!(g.groups[0].files, p(&["b", "a"]));
         assert_eq!(g.groups[0].file_order, p(&["b", "a"]));
         assert_eq!(g.groups[1].files, p(&["c"]));
@@ -756,7 +756,7 @@ mod tests {
             groups: vec![RawGroup { id: "g1".into(), files: p(&["a", "b"]), file_order: p(&["b", "zzz"]), ..Default::default() }],
             ..Default::default()
         };
-        let g = validate_graph(raw, &p(&["a", "b", "c"]));
+        let g = validate_graph(raw, &p(&["a", "b", "c"]), false);
         assert_eq!(g.groups[0].file_order, p(&["b", "a"]));
         assert_eq!(g.groups[1].file_order, p(&["c"]));
     }
@@ -780,7 +780,7 @@ mod tests {
             ],
             review_order: vec!["g9".into(), "g1".into(), "g1".into()],
         };
-        let g = validate_graph(raw, &paths);
+        let g = validate_graph(raw, &paths, false);
         assert_eq!(g.overview, "ov");
         // groups: g1 (a,b), second group (c) with regenerated id, Other (d)
         assert_eq!(g.groups.len(), 3);
@@ -809,7 +809,7 @@ mod tests {
     #[test]
     fn validation_empty_output_puts_everything_in_other() {
         let paths = p(&["x", "y"]);
-        let g = validate_graph(RawGraph::default(), &paths);
+        let g = validate_graph(RawGraph::default(), &paths, false);
         assert_eq!(g.groups.len(), 1);
         assert_eq!(g.groups[0].id, "other");
         assert_eq!(g.groups[0].files, paths);
@@ -820,7 +820,7 @@ mod tests {
     fn other_id_does_not_collide() {
         let paths = p(&["x", "y"]);
         let raw = RawGraph { groups: vec![gr("other", &["x"])], ..Default::default() };
-        let g = validate_graph(raw, &paths);
+        let g = validate_graph(raw, &paths, false);
         assert_eq!(g.groups.len(), 2);
         assert_ne!(g.groups[0].id, g.groups[1].id);
     }
@@ -828,7 +828,7 @@ mod tests {
     #[test]
     fn raw_graph_is_lenient_to_missing_fields() {
         let raw: RawGraph = serde_json::from_str(r#"{"groups":[{"title":"t","files":["a"]}]}"#).unwrap();
-        let g = validate_graph(raw, &p(&["a"]));
+        let g = validate_graph(raw, &p(&["a"]), false);
         assert_eq!(g.groups[0].id, "g1");
     }
 
@@ -963,7 +963,7 @@ mod tests {
             relationships: vec![],
             review_order: vec![],
         };
-        let g = validate_graph(raw, &p(&["a"]));
+        let g = validate_graph(raw, &p(&["a"]), false);
         assert!(!g.overview.to_lowercase().contains("analysis"), "{}", g.overview);
         assert!(g.overview.starts_with("Moves auth."));
         assert!(crate::brevity::split_sentences(&g.overview.replace("\n\n", " ")).len() <= 3, "{}", g.overview);

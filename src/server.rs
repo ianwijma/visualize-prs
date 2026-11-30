@@ -424,10 +424,11 @@ async fn session(State(app): State<App>) -> Response {
     Json(app.session()).into_response()
 }
 
-/// `POST /api/config {allow_prereleases?, check_updates?}`: change app-level settings (written to `config.toml`).
+/// `POST /api/config {allow_prereleases?, check_updates?, dyslexia_mode?}`: change app-level settings (written to `config.toml`).
 async fn config(State(app): State<App>, Json(patch): Json<crate::config::ConfigPatch>) -> Response {
     match crate::config::global().set(patch) {
-        Ok(cfg) => {
+        Ok(_) => {
+            let cfg = crate::config::current();
             crate::update::recompute();
             // Turning the check on after startup: look now (the page polls `GET /api/update`).
             if patch.check_updates == Some(true) && !crate::update::checked() {

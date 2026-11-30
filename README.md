@@ -38,9 +38,22 @@ popover, `?`):
 ```toml
 allow_prereleases = false   # offer release candidates as updates
 check_updates = true        # look for a newer vpr at startup
+dyslexia_mode = false       # shorter AI text in plainer words, calmer layout (see below)
 ```
 
 A broken file gives a warning and the defaults; unknown keys are kept.
+
+### Dyslexia mode (easy-read)
+
+For readers who find long AI text hard: tick "Dyslexia mode: less text, plainer words" in the help popover (`?`, "About / updates"), set
+`dyslexia_mode = true`, or start one run with `vpr --easy-read` (not written to the file). Every AI text a person reads (file summaries,
+pattern labels, group titles and summaries, the overview, link reasons, the description and issue checks, Claude and Codex review findings,
+explain and ask) is asked for in short sentences with everyday words (one idea each, about 12 words or fewer, at most 3 short bullets, no
+filler), and cut to about half of the normal length after the model answers (cut at sentence ends; file paths, line numbers, severity and
+suggestions are kept). The page gets larger text, looser line spacing, lines of about 60 characters, left aligned text, no italics and more space
+between paragraphs and list items; code and the diff are untouched. No font is downloaded: an installed Atkinson Hyperlegible, Lexend or
+OpenDyslexic is used when present. Text already shown is not rewritten (it costs money): the page says "This PR was summarised in normal mode.
+Re-analyze to get the easy-read text (about $X)", and the other way round. Easy-read results are cached apart from normal ones.
 
 ## Usage
 
@@ -53,7 +66,7 @@ vpr                      # opens on your PR inbox
 Options: `--port N` (default 7777, so the browser keeps your notes at a stable address; a random free port if 7777 is taken, `--port 0` always random), `--no-open`, `--review` (alias `--opus`: run the AI review automatically), `--reviewers claude,codex` (default: every installed one), `--codex-model M`,
 `--concurrency N` (global budget of concurrent `claude` calls across all PRs, default 24; ask and review have a separate reserve of 4), `--haiku-model`, `--sonnet-model`, `--opus-model`,
 `--no-cache` (do not read or write the temp-folder cache), `--repo-rules` (reviewers always get the repo's rule files, see below),
-`--repo PATH` (a local checkout, default `.`; enables "open in editor"), `--editor NAME|TEMPLATE` (or `VPR_EDITOR`).
+`--repo PATH` (a local checkout, default `.`; enables "open in editor"), `--editor NAME|TEMPLATE` (or `VPR_EDITOR`), `--easy-read` (dyslexia mode for this run).
 
 vpr starts a server on `127.0.0.1`, prints `vpr → http://127.0.0.1:PORT/`, opens your browser and works in
 the background (stage changes are printed to stderr). Ctrl-C quits. While a PR is open (not merged or closed) in this

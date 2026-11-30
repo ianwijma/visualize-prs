@@ -15,7 +15,7 @@ import { renderPanel } from './panels.js';
 import { pipeChip, pipePopHtml, pipeState, pipeTick } from './pipeline.js';
 import { estText, reviewChip } from './review.js';
 import { aboutHtml, renderUpdate } from './update.js';
-import { S, allCommits, bumpUiv, colorBy, connErr, estMin, fKind, fRisk, inbox, isBb, isCollapsed, legendOpen, model, notesNow, searchSet, showRel, showTimeline, theme, ui, uiv, unresolved, viewMode } from './state.js';
+import { S, allCommits, bumpUiv, colorBy, connErr, easyOn, estMin, fKind, fRisk, inbox, isBb, isCollapsed, legendOpen, model, notesNow, searchSet, showRel, showTimeline, theme, ui, uiv, unresolved, viewMode } from './state.js';
 import { KINDS, RB, REL_KINDS, SEV, ago, chipHtml, esc, fmtMin, fmtN, ic, noteLineUrl, num, safeUrl, plural } from './util.js';
 
 export function renderHeader() {
@@ -293,6 +293,7 @@ export function refresh() {
   renderHeader();
   renderBanner();
   renderUpdate();
+  document.documentElement.classList.toggle('easy-read', easyOn());
   renderTimelineStrip();
   const hasGraph = (S.files || []).length > 0;
   const list = viewMode() === 'list';

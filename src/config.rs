@@ -19,11 +19,13 @@ pub struct Config {
     pub allow_prereleases: bool,
     /// Look for a newer vpr at startup (`--no-update-check` overrides this for one run).
     pub check_updates: bool,
+    /// Dyslexia mode (easy-read): less AI text, plainer words, and a calmer layout. `--easy-read` turns it on for one run.
+    pub dyslexia_mode: bool,
 }
 
 impl Default for Config {
     fn default() -> Self {
-        Config { allow_prereleases: false, check_updates: true }
+        Config { allow_prereleases: false, check_updates: true, dyslexia_mode: false }
     }
 }
 
@@ -32,6 +34,7 @@ impl Default for Config {
 pub struct ConfigPatch {
     pub allow_prereleases: Option<bool>,
     pub check_updates: Option<bool>,
+    pub dyslexia_mode: Option<bool>,
 }
 
 fn nonempty(v: Option<std::ffi::OsString>) -> Option<PathBuf> {
@@ -78,7 +81,9 @@ fn read_bool(t: &toml::Table, key: &str, default: bool, warn: &mut Vec<String>) 
 
 fn config_of(t: &toml::Table, warn: &mut Vec<String>) -> Config {
     let d = Config::default();
-    Config { allow_prereleases: read_bool(t, "allow_prereleases", d.allow_prereleases, warn), check_updates: read_bool(t, "check_updates", d.check_updates, warn) }
+    Config { allow_prereleases: read_bool(t, "allow_prereleases", d.allow_prereleases, warn), check_updates: read_bool(t, "check_updates", d.check_updates, warn),
+        dyslexia_mode: read_bool(t, "dyslexia_mode", d.dyslexia_mode, warn),
+    }
 }
 
 impl Store {
@@ -126,6 +131,9 @@ impl Store {
         if let Some(v) = patch.check_updates {
             cfg.check_updates = v;
         }
+        if let Some(v) = patch.dyslexia_mode {
+            cfg.dyslexia_mode = v;
+        }
         if cfg == g.cfg {
             return Ok(cfg);
         }
@@ -133,6 +141,7 @@ impl Store {
         let mut table = if g.broken { toml::Table::new() } else { g.table.clone() };
         table.insert("allow_prereleases".into(), cfg.allow_prereleases.into());
         table.insert("check_updates".into(), cfg.check_updates.into());
+        table.insert("dyslexia_mode".into(), cfg.dyslexia_mode.into());
         if g.broken {
             // Keep what the user wrote: the file is about to be replaced.
             let _ = std::fs::rename(path, path.with_extension("toml.broken"));
@@ -180,8 +189,23 @@ pub fn global() -> &'static Store {
     })
 }
 
+static EASY_READ_FLAG: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// `--easy-read`: dyslexia mode for this run only (never written to the file).
+pub fn force_easy_read() {
+    EASY_READ_FLAG.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// The settings in effect: the file's, with `--easy-read` applied.
 pub fn current() -> Config {
-    global().get()
+    let mut c = global().get();
+    c.dyslexia_mode |= EASY_READ_FLAG.load(std::sync::atomic::Ordering::Relaxed);
+    c
+}
+
+/// Is dyslexia mode on right now?
+pub fn easy_read() -> bool {
+    current().dyslexia_mode
 }
 
 #[cfg(test)]
@@ -212,7 +236,7 @@ mod tests {
     fn nothing_is_created_until_a_setting_changes_and_unknown_keys_survive() {
         let d = tempfile::tempdir().unwrap();
         let s = store_in(d.path());
-        assert_eq!(s.get(), Config { allow_prereleases: false, check_updates: true });
+        assert_eq!(s.get(), Config { allow_prereleases: false, check_updates: true, dyslexia_mode: false });
         assert!(!d.path().join("vpr").exists(), "reading creates nothing");
         // setting a value to what it already is writes nothing either
         s.set(ConfigPatch { check_updates: Some(true), ..Default::default() }).unwrap();
@@ -233,10 +257,27 @@ mod tests {
         let text = std::fs::read_to_string(&file).unwrap();
         assert!(text.contains("future_setting") && text.contains("keep me"), "{text}");
         let s3 = store_in(d.path());
-        assert_eq!(s3.get(), Config { allow_prereleases: true, check_updates: false });
+        assert_eq!(s3.get(), Config { allow_prereleases: true, check_updates: false, dyslexia_mode: false });
         // no temp files are left behind
         let left: Vec<_> = std::fs::read_dir(file.parent().unwrap()).unwrap().flatten().map(|e| e.file_name()).collect();
         assert_eq!(left.len(), 1, "{left:?}");
+    }
+
+    #[test]
+    fn dyslexia_mode_round_trips_and_defaults_off() {
+        let d = tempfile::tempdir().unwrap();
+        let s = store_in(d.path());
+        assert!(!s.get().dyslexia_mode);
+        let c = s.set(ConfigPatch { dyslexia_mode: Some(true), ..Default::default() }).unwrap();
+        assert!(c.dyslexia_mode && c.check_updates && !c.allow_prereleases);
+        let file = d.path().join("vpr").join("config.toml");
+        assert!(std::fs::read_to_string(&file).unwrap().contains("dyslexia_mode = true"));
+        assert!(store_in(d.path()).get().dyslexia_mode);
+        store_in(d.path()).set(ConfigPatch { dyslexia_mode: Some(false), ..Default::default() }).unwrap();
+        assert!(!store_in(d.path()).get().dyslexia_mode);
+        // a wrong type falls back to off
+        std::fs::write(&file, "dyslexia_mode = \"yes\"\n").unwrap();
+        assert!(!store_in(d.path()).get().dyslexia_mode);
     }
 
     #[test]
@@ -253,7 +294,7 @@ mod tests {
         assert_eq!(std::fs::read_to_string(dir.join("config.toml.broken")).unwrap(), "allow_prereleases = [oops");
         // a value of the wrong type falls back to the default for that key only
         std::fs::write(&file, "allow_prereleases = \"yes\"\ncheck_updates = false\n").unwrap();
-        assert_eq!(store_in(d.path()).get(), Config { allow_prereleases: false, check_updates: false });
+        assert_eq!(store_in(d.path()).get(), Config { allow_prereleases: false, check_updates: false, dyslexia_mode: false });
     }
 
     #[test]

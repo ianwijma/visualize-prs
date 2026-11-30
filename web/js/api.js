@@ -245,7 +245,7 @@ export function onState(st) {
     }
     lastRev = { k, s: eff };
   }
-  st._sig = JSON.stringify([st.stage, st.error, st.pr, st.graph, st.reviews, st.review_agents, st.watch && { ...st.watch, checked_at: undefined }, st.description_check, st.since_review, st.patterns, st.review_context, st.ci, st.stack, st.linked_issues, st.issue_check, st.repo_rules, st.local, st.editor, st.cache, st.truncations, st.stats, st.review_estimate, st.draft, st.files.map((f) => [f.path, f.status, f.additions, f.deletions, f.analysis, f.binary, f.truncated, f.note, f.noise_ratio, f.untested, f.viewed_remote])]);
+  st._sig = JSON.stringify([st.stage, st.error, st.pr, st.graph, st.reviews, st.review_agents, st.watch && { ...st.watch, checked_at: undefined }, st.description_check, st.since_review, st.patterns, st.review_context, st.ci, st.stack, st.linked_issues, st.issue_check, st.analysis_mode, st.config && st.config.dyslexia_mode, st.repo_rules, st.local, st.editor, st.cache, st.truncations, st.stats, st.review_estimate, st.draft, st.files.map((f) => [f.path, f.status, f.additions, f.deletions, f.analysis, f.binary, f.truncated, f.note, f.noise_ratio, f.untested, f.viewed_remote])]);
   st._psig = JSON.stringify(st.pipeline || null); // the pipeline view re-renders on its own key: file-level progress must not rebuild the map
   const sessSig = st.stage + '|' + Object.values(st.reviews || {}).map((r) => r && r.status).join();
   if (lastSessSig !== null && lastSessSig !== sessSig && !MOCK) loadSession(); // the "This session" list shows stage / review status

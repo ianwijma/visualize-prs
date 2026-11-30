@@ -7,6 +7,7 @@ mod analyze;
 mod app;
 mod diff;
 mod digest;
+mod easy;
 mod local;
 mod model;
 mod noise;
@@ -50,6 +51,10 @@ struct Args {
     /// Do not look for a newer vpr at startup (also: `check_updates = false` in the config file).
     #[arg(long)]
     no_update_check: bool,
+    /// Dyslexia mode for this run only: shorter AI text in plainer words and a calmer layout (the setting `dyslexia_mode` in
+    /// the config file, or the checkbox in the help popover, keeps it on).
+    #[arg(long)]
+    easy_read: bool,
     #[command(flatten)]
     tuning: Tuning,
     #[command(subcommand)]
@@ -397,6 +402,9 @@ async fn main() -> Result<()> {
         editor: args.editor.clone().or_else(|| std::env::var("VPR_EDITOR").ok().filter(|v| !v.trim().is_empty())),
     });
 
+    if args.easy_read {
+        config::force_easy_read();
+    }
     let listener = bind_listener(args.port).await?;
     let addr = listener.local_addr()?;
     let page = format!("http://127.0.0.1:{}/", addr.port());

@@ -889,3 +889,30 @@ button.prow { cursor: pointer; border-radius: var(--r-sm); } button.prow:hover {
 .pierr, .pinote { margin: 0 0 var(--sp-2) 28px; font-size: var(--fs-11); color: var(--text-dim); overflow-wrap: anywhere; } .pierr { color: var(--danger); }
 .pfoot { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--sp-2) var(--sp-4); margin-top: var(--sp-5); padding-top: var(--sp-4); border-top: 1px solid var(--border); font-size: var(--fs-13); font-variant-numeric: tabular-nums; }
 @media (max-width: 560px) { .prow { flex-wrap: wrap; } .pimeta { flex-basis: 100%; padding-left: 22px; } }
+
+/* ---- round 9: dyslexia mode (html.easy-read). Layout for AI prose and descriptions only: never code, the diff, the header or the map.
+   No web font is downloaded: the list prefers a dyslexia-friendly face the user has installed, then the normal font. ---- */
+.modenote { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--sp-2) var(--sp-4); margin: var(--sp-3) 0 var(--sp-4); font-size: var(--fs-12); color: var(--text-faint); }
+.modenote .lnkbtn { padding: 0 var(--sp-3); text-decoration: underline; color: var(--text-dim); }
+.modetag { white-space: nowrap; }
+.easyrow { display: flex; align-items: center; gap: var(--sp-3); margin: var(--sp-4) 0 var(--sp-2); font-size: var(--fs-12); cursor: pointer; }
+html.easy-read {
+  --easy-font: "Atkinson Hyperlegible", Lexend, OpenDyslexic, var(--sans);
+}
+html.easy-read :is(.pn .md, .pn ul.keys, .pn .claim .ct, .pn .isum, .pn .inote, .pn .pending, .dv-sum ul.keys, .review .md, .finding .ftitle, .finding .fb, .finding .ft, #pop .pnote .md, .modenote) {
+  font-family: var(--easy-font);
+  font-size: 15px;
+  line-height: 1.65;
+  letter-spacing: .02em;
+  word-spacing: .1em;
+  text-align: left;
+  hyphens: none;
+  max-width: min(60ch, 100%);
+}
+html.easy-read :is(.pn .md p, .review .md p, #pop .pnote .md p, .finding .fb p) { margin: 1em 0; }
+html.easy-read :is(.pn .md li, .pn ul.keys li, .review .md li, .finding .fb li, .dv-sum ul.keys li) { margin: .55em 0; }
+html.easy-read :is(.pn, .dv-sum, .review, .finding, #pop) :is(em, i, cite, .pending) { font-style: normal; font-weight: var(--fw-500); }
+html.easy-read :is(.pn .md, .review .md, .finding .fb) code, html.easy-read :is(.pn ul.keys, .dv-sum ul.keys) code { letter-spacing: 0; word-spacing: 0; font-size: .9em; }
+html.easy-read :is(.pn .md, .review .md) strong { font-weight: var(--fw-600); }
+html.easy-read .clampbox { max-width: min(60ch, 100%); }
+html.easy-read .clampbox .clamp { -webkit-line-clamp: 6; }

@@ -745,8 +745,8 @@ exact (error if taken), `--port 0` always random. `vpr digest` is unaffected.
 
 ## Config and updates (round 6)
 
-- Config file `config.toml` (see README): `allow_prereleases` (false), `check_updates` (true). `POST /api/config` `{allow_prereleases?, check_updates?}`
-  -> `{config, update}` (500 `{error}` if the file cannot be written). State: `config: {allow_prereleases, check_updates}`.
+- Config file `config.toml` (see README): `allow_prereleases` (false), `check_updates` (true). `POST /api/config` `{allow_prereleases?, check_updates?, dyslexia_mode?}`
+  -> `{config, update}` (500 `{error}` if the file cannot be written). State: `config: {allow_prereleases, check_updates, dyslexia_mode}`.
 - State `update: { current, latest, prerelease, notes_url, can_self_update, reason?, installed? } | null`. Null when nothing newer exists
   for this build's target, the check failed, or it has not finished. `installed` is set after a successful `POST /api/update`.
 - `GET /api/update` -> `{update, config, checked, current}`. `POST /api/update/check` -> `{update, current}` (forces a check; 502 `{error}`).
@@ -878,3 +878,24 @@ the shared `#pop` popover (`ui.pop = 'pipeline'`): vertical steps with icon (sha
 (12.3k), cost; a step expands to details, the summary step to its file list (running, failed, waiting, done; 40 rows then "Show more"); clicking a done file
 selects it. Footer: totals. Live updates re-render on their own key (`S._psig`), keeping scroll, expansion and focus; elapsed times tick as text only.
 The Stats popover links to it instead of repeating the breakdown. Mock: `?mock=1&pipeline=done|running|failed|cached|big|none`.
+
+## Round 9: dyslexia mode
+
+- Setting `dyslexia_mode` (bool, default false) in `config.toml`; `POST /api/config {dyslexia_mode?}`; state `config.dyslexia_mode`. Flag `--easy-read` turns
+  it on for one run (applied to `config::current()`, never written; the POST response and `state.config` show the effective value).
+- State (additive): `analysis_mode` (`"normal"` | `"easy"`, empty before an analysis starts), `reviews[agent].mode` and `issue_check.mode` (same values; empty
+  while a review is idle). The mode is read once when an analysis, a review run or an issue check starts and stays with its result.
+- Prompts (`src/easy.rs`, `ai::system_for(Kind, easy)`): one shared instruction block is appended to the system prompt of every kind of text a person reads:
+  summaries, chunk merge, overview/groups/relationships, review (Claude and Codex), description check, pattern label, issue check, ask/explain.
+  Rules: lead with the one thing that matters; sentences of 12 words or fewer, active, present tense; everyday words, no filler, hedging, idioms or
+  abbreviations; code names exact, in backticks, at most 1-2 per sentence; no noun chains, nested clauses, parentheses or semicolons; at most 3 short
+  bullets; digits for numbers; never drop a real risk, say it in fewer words.
+- Limits (`brevity::limits_for_mode`, about half of normal): a file under 15 changed lines gets 1 sentence of at most 14 words (about 100 characters) and no key
+  changes; up to 150 lines 2 sentences (170 characters) and 2 key changes; larger 2 sentences (200 characters) and 3 key changes; key change 60 characters; risk reason 1
+  sentence of 90 characters. Group summary 1 sentence; overview 2 sentences (360 characters; bullets 3); link reason 1 sentence (90 characters); review summary
+  2 sentences; finding title 8 words, body 2 sentences and 30 words. Applied after the model answers, at sentence ends (a single too-long
+  sentence is cut at a word, never inside one). Paths, lines, severity and suggestions are untouched.
+- Cache: the key of analysis, review and issue-check entries ends with `mode=normal|easy`; the two modes never share an entry.
+- UI: checkbox in the help popover (`web/js/update.js`) toggles `html.easy-read` at once (layout is CSS only, `web/style.css`, round 9 block: prose only,
+  not code, the diff, the header or the map). A loaded analysis or review of the other mode is not regenerated: a note with the Re-analyze action (about the cost
+  of the analysis steps) on the overview, and a small "easy-read text" / "normal-mode text" tag on reviews and the issue check. Mock: `?mock=1&easy=1`, `&analysis=easy`.

@@ -212,7 +212,7 @@ fn layout(st: &State) -> Vec<(String, String, Vec<&str>)> {
     for g in group_order(st) {
         let fs: Vec<&str> = group_files(g).into_iter().filter(|p| st.files.iter().any(|f| f.path == *p)).collect();
         claimed.extend(fs.iter().copied());
-        out.push((g.title.clone(), crate::brevity::cap_group_summary(&g.summary), fs));
+        out.push((g.title.clone(), crate::brevity::cap_group_summary(&g.summary, false), fs));
     }
     let rest: Vec<&str> = st.files.iter().map(|f| f.path.as_str()).filter(|p| !claimed.contains(p)).collect();
     if !rest.is_empty() {
@@ -289,7 +289,7 @@ fn render_md(st: &State, level: u8, since_only: bool) -> String {
     // 2. overview + description check
     if let Some(g) = &st.graph {
         if !g.overview.trim().is_empty() {
-            let _ = writeln!(o, "\n## Overview\n{}", crate::brevity::cap_overview(&g.overview));
+            let _ = writeln!(o, "\n## Overview\n{}", crate::brevity::cap_overview(&g.overview, false));
         }
     }
     if let Some(dc) = &st.description_check {
@@ -512,7 +512,7 @@ fn review_md(st: &State, level: u8) -> String {
                     r.model.as_ref().map(|m| format!(" ({m})")).unwrap_or_default(),
                     res.verdict,
                     count(res.findings.len(), "finding"),
-                    clip(&crate::brevity::cap_review_summary(&res.summary), if level == 0 { 600 } else { 300 })
+                    clip(&crate::brevity::cap_review_summary(&res.summary, false), if level == 0 { 600 } else { 300 })
                 );
                 findings.extend(res.findings.iter());
             }
@@ -535,7 +535,7 @@ fn review_md(st: &State, level: u8) -> String {
         } else {
             format!("{} + {} agree", f.agent, f.agreed_by.join(", "))
         };
-        let _ = writeln!(o, "- [{}] `{}` ({}) **{}**: {}", f.severity, loc, agent, clip(&crate::brevity::cap_finding_title(&f.title), 120), clip(&crate::brevity::cap_finding_body(&f.body), if level == 0 { 500 } else { 250 }));
+        let _ = writeln!(o, "- [{}] `{}` ({}) **{}**: {}", f.severity, loc, agent, clip(&crate::brevity::cap_finding_title(&f.title, false), 120), clip(&crate::brevity::cap_finding_body(&f.body, false), if level == 0 { 500 } else { 250 }));
         if let Some(s) = &f.suggestion {
             let lines = s.replacement.lines().count();
             if lines <= 8 && level == 0 {

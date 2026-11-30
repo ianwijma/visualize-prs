@@ -2,7 +2,7 @@
 import { kick, postReview } from './api.js';
 import { $, md, mdi, toast } from './dom.js';
 import { dvFiles, flashLine, openDiff } from './nav.js';
-import { cachedTag, coverageHtml, editBtn, opts } from './extras.js';
+import { cachedTag, coverageHtml, editBtn, modeTag, opts } from './extras.js';
 import { noteDraftActs } from './draft.js';
 import { saveFEdit } from './notes.js';
 import { S, setTab, agAvail, agLabel, agMark, agStatus, bump, cardsOf, isBb, isDis, model, noteOf, notesNow, openCards, ui } from './state.js';
@@ -144,7 +144,7 @@ export function agentRow(a, sel, ready) {
   else if (r.status === 'error') stl = '<span class="aerr">Failed</span>';
   else if (r.status === 'done' && r.result) {
     const cost = r.cost_usd != null ? '$' + num(r.cost_usd).toFixed(2) : r.tokens != null ? fmtN(r.tokens) + ' tokens' : '';
-    stl = `<span class="verdict sm ${esc(r.result.verdict)}">${esc(VERDICT[r.result.verdict] || r.result.verdict)}</span><span title="What this agent reported before merging duplicates and removing dismissed ones">${nF} reported</span>${r.duration_ms != null ? `<span>${fmtDur(r.duration_ms)}</span>` : ''}${cost ? `<span>${esc(cost)}</span>` : ''}${r.cache ? cachedTag(r.cache, `Original run: ${cost || 'cost unknown'}${r.duration_ms != null ? ', ' + fmtDur(r.duration_ms) : ''}.`) : ''}${r.repo_rules ? '<span title="This run also got the repo rules (AGENTS.md, CONTRIBUTING.md, ...)">with repo rules</span>' : ''}`;
+    stl = `<span class="verdict sm ${esc(r.result.verdict)}">${esc(VERDICT[r.result.verdict] || r.result.verdict)}</span><span title="What this agent reported before merging duplicates and removing dismissed ones">${nF} reported</span>${r.duration_ms != null ? `<span>${fmtDur(r.duration_ms)}</span>` : ''}${cost ? `<span>${esc(cost)}</span>` : ''}${r.cache ? cachedTag(r.cache, `Original run: ${cost || 'cost unknown'}${r.duration_ms != null ? ', ' + fmtDur(r.duration_ms) : ''}.`) : ''}${modeTag(r.mode, 'This review.')}${r.repo_rules ? '<span title="This run also got the repo rules (AGENTS.md, CONTRIBUTING.md, ...)">with repo rules</span>' : ''}`;
   } else stl = '<span class="agst-idle">Not run yet</span>';
   const btn = r.status === 'done' ? 'Re-run' : r.status === 'error' ? 'Retry' : 'Run';
   return `<div class="agrow${can ? '' : ' off'}"><label class="agchk"${can ? '' : ` title="${esc(a.reason || 'Not available')}"`}><input type="checkbox" data-agent="${esc(a.id)}" ${sel.has(a.id) && can ? 'checked' : ''} ${can && !run ? '' : 'disabled'}>${agMark(a.id)}<span class="aglabel">${esc(a.label || agName(a.id))}</span>${estHtml(a.id)}</label><span class="agst">${stl}</span>${can ? `<button class="btn sm ghost" data-act="runAgent" data-agent="${esc(a.id)}" ${run || !ready ? 'disabled' : ''} title="${btn} only ${esc(agLabel(a.id))}${r.status === 'done' ? ' (runs again, bypassing the cached result)' : ''}">${btn}</button>` : ''}</div>${coverageHtml(a.id, r)}${r.status === 'error' && can && !run ? `<div class="errbox sm">${esc(r.error || 'Review failed')}</div>` : ''}`;

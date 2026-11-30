@@ -2,7 +2,7 @@
    Everything here only renders when the backend sent the field; nothing is drawn for null / empty data. */
 import { kick, postCacheClear, postIssueCheck, postOpenEditor } from './api.js';
 import { announce, mdi, toast } from './dom.js';
-import { S, bump, disp, model, ui } from './state.js';
+import { S, bump, disp, easyOn, model, ui } from './state.js';
 import { ago, chipHtml, costRange, dt, esc, fmtDur, fmtN, ic, num, plural, safeUrl } from './util.js';
 
 /* ------------------------------------------------------------------ session options */
@@ -114,6 +114,8 @@ export function issueChip() {
   const lbl = [n.missing ? `${n.missing} missing` : '', n.partial ? `${n.partial} partial` : '', n.unclear ? `${n.unclear} unclear` : ''].filter(Boolean).join(' · ');
   return chipHtml(`Issue · ${esc(lbl)}`, { variant: bad ? 'status' : 'neutral', tone: bad ? 'warn' : '', act: 'issueCheck', keep: 1, d: 4, title: `Linked-issue check: ${lbl}. Click for details.` });
 }
+// round 9: text written in the other mode than the one that is on now gets a small label (re-run to change it)
+export const modeTag = (mode, what) => (mode && mode !== (easyOn() ? 'easy' : 'normal') ? `<span class="cachetag modetag" title="${esc(what)} Written in ${mode === 'easy' ? 'easy-read' : 'normal'} mode. Re-run it to get the ${mode === 'easy' ? 'normal' : 'easy-read'} text.">${mode === 'easy' ? 'easy-read text' : 'normal-mode text'}</span>` : '');
 export const cachedTag = (c, what) => (c && c.saved_at ? `<span class="cachetag" title="${esc(what)} Loaded from vpr's temp-folder cache, saved ${esc(dt(c.saved_at))}. Re-run to refresh.">cached · ${esc(ago(c.saved_at))}</span>` : '');
 export function issueSectionHtml(m) {
   const li = Array.isArray(S.linked_issues) ? S.linked_issues : [];
@@ -139,7 +141,7 @@ export function issueSectionHtml(m) {
     res = `<details class="fold" data-fold="issue" ${ui.folds.has('issue') ? 'open' : ''}><summary>Issue check <span class="chip ${bad.length ? (n.missing || n.partial ? 'warn' : '') : 'ok'}" style="margin-left:6px">${esc(sum)}</span></summary><div class="in dcheck">
       ${c.summary ? `<p class="isum">${mdi(c.summary)}</p>` : ''}${bad.map(item).join('')}
       ${ok.length ? `<details class="fold impl" data-fold="issue-met" ${ui.folds.has('issue-met') ? 'open' : ''}><summary>${ok.length} met</summary><div class="in">${ok.map(item).join('')}</div></details>` : ''}
-      <div class="chint">${esc(meta)} ${cachedTag(c.cache, 'Issue check.')}</div></div></details>`;
+      <div class="chint">${esc(meta)} ${cachedTag(c.cache, 'Issue check.')} ${modeTag(c.mode, 'Issue check.')}</div></div></details>`;
   }
   return `<h3>Linked ${li.length > 1 ? 'issues' : 'issue'}<span class="grow"></span></h3><div class="issues">${rows}${btn}${res}</div>`;
 }

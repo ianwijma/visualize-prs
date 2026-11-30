@@ -44,6 +44,10 @@ export function readTab() { try { const v = sessionStorage.getItem(TAB_KEY); ret
 export function setTab(t) { ui.tab = t; try { sessionStorage.setItem(TAB_KEY, t); } catch (e) { /* no storage: this page only */ } }
 export const bump = () => { uiv++; hooks.refresh(); };
 
+/* round 9: dyslexia mode. The setting lives in state.config (config.toml); the page reads it from every state. */
+export const easyOn = () => !!(S && S.config && S.config.dyslexia_mode);
+export const modeTag = (on) => (on ? 'easy' : 'normal');
+
 // derived fields are attached to EVERY new state object (polls and SSE swap S wholesale)
 // Findings of all agents are merged into "cards": findings that agree (agreed_by, same path, ranges within 3 lines) share one card,
 // the higher-severity one is the primary and the other agents' texts are kept collapsed under it.

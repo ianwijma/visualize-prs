@@ -355,6 +355,8 @@ pub struct AgentReview {
     pub cache: Option<CacheStamp>,
     /// Project conventions (AGENTS.md, CONTRIBUTING.md, ...) were given to this reviewer (additive).
     pub repo_rules: bool,
+    /// Text mode this run was generated in: "normal" | "easy" (dyslexia mode); empty while idle (additive).
+    pub mode: String,
 }
 
 /// One place where material was shortened, split or left out; never silent.
@@ -523,6 +525,8 @@ pub struct State {
     pub draft: Draft,
     /// App-level settings from `config.toml` (additive).
     pub config: crate::config::Config,
+    /// Text mode the loaded analysis was generated in: "normal" | "easy" (dyslexia mode); empty before an analysis starts (additive).
+    pub analysis_mode: String,
     /// A newer vpr that can be installed, or the one just installed (null when none or the check failed; additive).
     pub update: Option<crate::update::UpdateInfo>,
 }
@@ -662,6 +666,8 @@ pub struct IssueCheck {
     pub cost_usd: Option<f64>,
     pub duration_ms: Option<u64>,
     pub cache: Option<CacheStamp>,
+    /// Text mode the check was generated in: "normal" | "easy" (additive).
+    pub mode: String,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
