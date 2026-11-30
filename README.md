@@ -11,8 +11,13 @@ until a reboot (see [Cache](#cache-notes-and-progress)); nothing else is written
 ## Install
 
 ```
-cargo install --path .
+curl -fsSL https://raw.githubusercontent.com/ianwijma/visualize-prs/develop/install.sh | bash
 ```
+
+This installs the latest release for your platform into `~/.local/bin` after checking its SHA-256 (Linux, macOS, Git Bash on
+Windows). Options go after `bash -s --`: `--pre` (include pre-releases), `--version X.Y.Z`, `--dir PATH`. Run it again to update.
+
+From source: `cargo install --path .`
 
 Prebuilt binaries (Linux x64 and arm64 musl, macOS Intel and Apple silicon, Windows x64) are on the
 [releases page](https://github.com/ianwijma/visualize-prs/releases): `vpr-<version>-<target>.tar.gz` (`.zip` on Windows) with a
