@@ -117,7 +117,7 @@ export function mockSession() {
   return list;
 }
 
-/* ------------------------------------------------------------------ v0.5 fields: ?ci=passing|failing|running|none|null  ?stack=both|parent|children|none|null  ?issues=0|1
+/* ------------------------------------------------------------------ round 5 fields: ?ci=passing|failing|running|none|null  ?stack=both|parent|children|none|null  ?issues=0|1
    ?local=match|nohead|none|null  ?editor=none|missing  ?cache=1 (cached analysis + reviews)  ?trunc=1 (shortened files, split review). Calls are recorded in window.__vprMock.calls. */
 const q1 = (k, d) => (qs.get(k) == null ? d : qs.get(k));
 const ago_ = (ms) => new Date(Date.now() - ms).toISOString();
@@ -171,7 +171,7 @@ export function mockExtras(st) {
   mock.cur = st;
   st.draft = mockDraft();
   st.files.forEach((f, i) => { f.viewed_remote = st.draft.viewed_sync === 'available' ? (i === 0 ? 'viewed' : i === 1 ? 'dismissed' : 'unviewed') : null; });
-  st.files.forEach((f) => { // short-text rules of the v0.5 backend
+  st.files.forEach((f) => { // short-text rules of the round 5 backend
     const a = f.analysis; if (!a) return;
     if (a.risk === 'low') a.risk_reason = '';
     if ((f.additions || 0) + (f.deletions || 0) < 15) a.key_changes = [];

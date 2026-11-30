@@ -89,7 +89,7 @@ Switching PRs is instant for PRs already opened in this run: each analysed PR (m
   *pending* review that only you can see; on Bitbucket (credentials needed, the token needs pull request write access) they become pending comments. vpr never submits or publishes anything: you press Submit on
   GitHub yourself. Notes that are saved carry a "draft on GitHub" marker; editing or deleting such a note updates or deletes its draft comment, and **Delete the draft review** undoes the whole draft. A line comment only
   works on a line that is part of the diff; GitHub's refusal is shown per note. On GitHub, files you marked **viewed** there show as reviewed, and the unchecked option **Also mark files as viewed on GitHub** (off by default)
-  makes `v` set the mark there too. Contract: `docs/SPEC.md`, "v0.6 draft review contract".
+  makes `v` set the mark there too. Contract: `docs/SPEC.md`, "round 6 draft review contract".
 
 Typical time and cost (Haiku + Sonnet, via your `claude` login):
 

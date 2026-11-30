@@ -1,19 +1,21 @@
 # vpr — Visualize PR (MVP spec)
 
+> "Round N" in this document names a development round, not a release. Release versions come from the Release workflow (docs/RELEASING.md).
+
 `vpr <PR URL>` fetches a GitHub or Bitbucket Cloud pull request with local tools, analyses it with
 Claude through the user's own `claude` CLI login, and opens a local web page that shows the PR as a
 mind map: PR → groups → files, with relationship edges between files. Clicking a node shows its AI
 summary; diving into a node shows the actual diff.
 
-Within one run, analysed PRs are kept in memory until vpr exits. Since v0.5 AI results are also cached in the **system
-temp folder** (see "v0.5 backend contract"): a reboot clears them, nothing is kept in the home directory, `--no-cache`
+Within one run, analysed PRs are kept in memory until vpr exits. Since round 5 AI results are also cached in the **system
+temp folder** (see "round 5 backend contract"): a reboot clears them, nothing is kept in the home directory, `--no-cache`
 turns it off. No migrations.
 
 ## CLI
 
 ```
 vpr [url] [--port N] [--no-open] [--review] [--reviewers claude,codex] [--codex-model M] [--concurrency N] [--haiku-model M] [--sonnet-model M] [--opus-model M]
-        [--no-cache] [--repo-rules] [--repo PATH] [--editor NAME|TEMPLATE]   (v0.5, see below)
+        [--no-cache] [--repo-rules] [--repo PATH] [--editor NAME|TEMPLATE]   (round 5, see below)
 ```
 
 - `url`: `https://github.com/<owner>/<repo>/pull/<n>` or `https://bitbucket.org/<ws>/<repo>/pull-requests/<n>`
@@ -63,7 +65,7 @@ These flags keep each call small (~1.5k tokens of overhead) and fast (~1.5s for 
 1. **Haiku, per file** (batched: ~1 file per call, or several tiny files per call; truncate a file's
    diff to ~12k chars and say it was truncated). Returns per file:
    `{ path, category, summary (1 sentence under 15 changed lines, 2 up to 150, else 3), kind: code|test|docs|config|asset|generated|other, risk: low|medium|high, risk_reason (1 sentence, empty for low), key_changes: [string] (0 / ≤3 / ≤5 by the same sizes) }`.
-   Since v0.5 the model depends on size and nothing is cut silently (see "v0.5 backend contract").
+   Since round 5 the model depends on size and nothing is cut silently (see "round 5 backend contract").
    The `category` is a short free-text area label (e.g. "Auth", "CI", "API handlers").
    Files that are binary, lockfiles, or generated get a cheap deterministic summary without an AI call.
 2. **Sonnet, once** (input: PR title/body + every file's path, stats, Haiku output, plus deterministic
@@ -262,7 +264,7 @@ README.md
   `(2) vpr`). "Re-analyze" calls `POST /api/open` with `{url, refresh: true}` (that PR is recomputed from scratch, replacing its in-memory state).
   New commits are also listed in the commit timeline marked "new — not analyzed yet".
 
-## Review accelerators (v0.2)
+## Review accelerators (round 2)
 
 Design rule: **nothing gets in the reviewer's way.** Every feature is either invisible (better ordering),
 a small badge/chip that only appears when there is something to say, a collapsed section, or behind a
@@ -319,13 +321,13 @@ keyboard shortcut. No new default-open panels, no modals, no default-on noise. A
    docs 0.35, config 0.5, generated/asset 0) × risk (high 1.5, medium 1.2) ÷ ~40 lines/min. Shown in the group
    panel and as "~25 min left" in the header, shrinking as files are marked viewed.
 
-### Implementation notes (v0.2 backend)
+### Implementation notes (round 2 backend)
 
 - `POST /api/ask` returns 400 for a malformed scope/empty question, 502 when the model fails.
 - Extra fields beyond the contract: `pr.head_sha`, `group.file_order` (item 6), `hunk.noise`, `file.noise_ratio`,
   `file.untested`, `state.description_check`, `state.since_review`, `state.patterns`, `pr.threads`.
 - Pipeline timing: Haiku calls run at concurrency 24 (only diffs < 500 chars are batched, max 3 per call). The Sonnet
-  stage (grouping + description check) starts **only when every per-file call has finished** (v0.5: the early start after
+  stage (grouping + description check) starts **only when every per-file call has finished** (round 5: the early start after
   90% / 10s is gone, it produced overviews that said "no per-file analysis was available"); a file whose summary failed goes
   to Sonnet as path + stats with an instruction not to mention the gap, and sentences about missing analyses are stripped from
   the overview and group summaries. `state.graph` appears as soon as Sonnet
@@ -344,13 +346,13 @@ keyboard shortcut. No new default-open panels, no modals, no default-on noise. A
   members with >= 5 remaining non-noise changed lines (>= 20% of the file). Line pairs with that substitution get `noise: true`.
 - `pr.threads[]`: `side: "LEFT"|"RIGHT"`, `start_line: number|null`, `original_line: number|null`; for outdated threads `line` is
   null unless the line still exists; `outdated: true`.
-- `file.untested` (v0.5: "no test change in this PR references this file"; never when the PR changes tests in the same crate/package/module tree, see below) only for files with >= 5 added non-noise, non-comment lines, noise_ratio < 0.8, not a pattern member (exemplar
+- `file.untested` (round 5: "no test change in this PR references this file"; never when the PR changes tests in the same crate/package/module tree, see below) only for files with >= 5 added non-noise, non-comment lines, noise_ratio < 0.8, not a pattern member (exemplar
   excepted) and with no tests in the file's own added lines.
 - Sonnet schema: groups carry only `file_order` (the state's group still has `files` and `file_order`). Large-PR mode from 120 files.
 - Large files (Haiku): full diff <= 12k chars, else changed lines only (noise hunks omitted) <= 40k, else hunk chunks analysed in
   parallel and merged (max risk, union of key changes, one short Haiku call for the summary).
 
-## Multiple AI reviewers: Claude + Codex (v0.3)
+## Multiple AI reviewers: Claude + Codex (round 3)
 
 The private review is no longer Opus-only. vpr can run several local agent CLIs as reviewers, each on the
 user's own subscription, side by side. Same rules as before: **nothing is ever posted to the PR**. Reviews are
@@ -393,7 +395,7 @@ suggestions the user can copy, edit, turn into notes, or dismiss.
   **Edit** (inline textarea prefilled with body + suggestion; save → note), **Dismiss**. Inline in the diff view
   at their lines, same actions. Header chip summarises all agents ("Review · Claude 2 major · Codex 1 major").
 
-### Implementation notes (v0.3 backend)
+### Implementation notes (round 3 backend)
 
 - One review schema for both agents (`ai::review_schema`, OpenAI-strict; Claude's `--json-schema` accepts it).
 - `suggestion` is kept only if every line `start_line..=end_line` is a new-side line shown in the diff (context or added,
@@ -403,7 +405,7 @@ suggestions the user can copy, edit, turn into notes, or dismiss.
 - Codex runs with `--ignore-rules` but keeps the user's config and auth. `POST /api/review` answers 400 for an unknown or
   unavailable agent.
 
-## Agent mode: `vpr digest` + skill (v0.4)
+## Agent mode: `vpr digest` + skill (round 4)
 
 Agents (Claude Code, Codex, …) can't use the web page, and `/api/state` is far too large for a context
 window (0.5–2 MB). Agent mode gives them the same analysis as compact text, in one command with no server.
@@ -441,7 +443,7 @@ vpr digest <url> [--out DIR] [--format md|json] [--review] [--reviewers claude,c
   findings are suggestions for the user. To show the user the visual map, tell them to run `vpr <url>`.
   Install: `skill-library add ianwijma/visualize-prs` (or copy the folder to `~/.claude/skills/vpr`).
 
-### Round-7 changes (v0.4.1)
+### Round-7 changes (round 4.1)
 
 - Finding ids are unique per run: `<agent>-r<run>-<n>`; `reviews[agent].run` is the per-PR, per-agent run counter
   (kept across a refresh of the PR; 0 = never ran).
@@ -497,7 +499,7 @@ without credentials, say "private or nonexistent; set BITBUCKET_EMAIL + BITBUCKE
 URL forms accepted everywhere: `https://bitbucket.org/<ws>/<repo>/pull-requests/<n>`, the singular `pull-request`, and
 scheme-less `bitbucket.org/...` / `github.com/...`. `vpr digest --out DIR` creates `files/` and `full/` only after the analysis succeeded.
 
-## v0.5 backend contract
+## Round 5 backend contract
 
 Everything here is additive: existing fields keep their shape. New state fields are always present (never omitted) unless stated.
 All new provider calls are read-only; PR text, repo files and issue text are untrusted input to every model (prompts say so).
@@ -710,7 +712,7 @@ Security: only when the checkout matches; `path` goes through `check_repo_path`,
 Default port is 7777 (a stable browser origin keeps what the page stores per origin); if it is taken vpr prints a note and uses a random free port. `--port N` is
 exact (error if taken), `--port 0` always random. `vpr digest` is unaffected.
 
-### v0.5 UI (web/js/extras.js, mock.js)
+### Round 5 UI (web/js/extras.js, mock.js)
 
 - **Header** (the status bar), chips in `.meta` with `data-d` drop priorities (lowest hidden first): stack 2, CI not failing 3, CI failing 5 (also kept in the diff header), issue check 4,
   review chip 6. `ci === null` or `stack` without parent/children draws nothing. CI chip = icon + word (passing / failing / running with a spinner / none), counts in the tooltip,
@@ -741,7 +743,7 @@ exact (error if taken), `--port 0` always random. `vpr digest` is unaffected.
 | `POST /api/open-editor` | `{pr?, path, line?}` |
 | state | `ci`, `stack`, `linked_issues`, `issue_check`, `repo_rules`, `local`, `editor`, `cache`, `truncations`, `stats.*` (see 9), `reviews[a].coverage/.cache/.repo_rules`, `review_estimate[a].passes` |
 
-## Config and updates (v0.5.0)
+## Config and updates (round 6)
 
 - Config file `config.toml` (see README): `allow_prereleases` (false), `check_updates` (true). `POST /api/config` `{allow_prereleases?, check_updates?}`
   -> `{config, update}` (500 `{error}` if the file cannot be written). State: `config: {allow_prereleases, check_updates}`.
@@ -754,7 +756,7 @@ exact (error if taken), `--port 0` always random. `vpr digest` is unaffected.
   (`sha256sum` format) on tag `v<version>` under `https://github.com/ianwijma/visualize-prs/releases/download/`. Installed copies depend on these names.
 - Flags: `--no-update-check`, `--version`; subcommand `vpr upgrade [--pre]`. Cache keys include the vpr version.
 
-## v0.6 draft review contract
+## Round 6 draft review contract
 
 Hard rule: vpr **never publishes**. It only creates content that is visible to the user alone (a PENDING review on GitHub, `pending: true`
 comments on Bitbucket); the user submits or publishes it on the host's site. `submitPullRequestReview` is never called. Every write comes from

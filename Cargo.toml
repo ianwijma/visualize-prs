@@ -1,6 +1,6 @@
 [package]
 name = "vpr"
-version = "0.5.0"
+version = "0.0.0"
 edition = "2021"
 description = "Visualize GitHub/Bitbucket pull requests as an AI-annotated mind map"
 license = "MIT"

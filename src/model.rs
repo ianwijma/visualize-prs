@@ -113,7 +113,7 @@ pub struct Pr {
     pub commits: u64,
     pub commits_list: Vec<Commit>,
     pub comments: Vec<Comment>,
-    /// Head commit of the PR as reported by the host (not part of the v0.1 contract; additive).
+    /// Head commit of the PR as reported by the host (not part of the round 1 contract; additive).
     pub head_sha: String,
     /// Base commit the PR targets (GitHub `baseRefOid`, Bitbucket `destination.commit.hash`, resolved to the full sha
     /// when possible); empty if unknown. Lets old-side note links be permalinks (additive).

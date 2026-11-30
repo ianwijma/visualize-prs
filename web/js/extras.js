@@ -1,4 +1,4 @@
-/* v0.5 additions: CI / stack / issue-check chips and popovers, PR stats, open-in-editor, cache labels, review coverage.
+/* round 5 additions: CI / stack / issue-check chips and popovers, PR stats, open-in-editor, cache labels, review coverage.
    Everything here only renders when the backend sent the field; nothing is drawn for null / empty data. */
 import { kick, postCacheClear, postIssueCheck, postOpenEditor } from './api.js';
 import { announce, mdi, toast } from './dom.js';

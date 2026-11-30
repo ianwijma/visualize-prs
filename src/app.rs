@@ -2680,7 +2680,7 @@ mod tests {
         assert!(matches!(sh.file_content(None, "img.png").await, Err(FileError::Binary)));
     }
 
-    // ---------------------------------------------------------------- v0.5 backend
+    // ---------------------------------------------------------------- round 5 backend
 
     fn fd(path: &str, add: u32) -> FileDiff {
         FileDiff {

@@ -79,7 +79,7 @@ shutdown is handled on Windows, `claude` and `codex` must be `.exe` files on `PA
 ## Build locally
 
 ```sh
-VERSION=0.5.0 TARGET=x86_64-unknown-linux-musl scripts/release/package.sh   # needs the rustup target; writes dist/
+VERSION=0.1.0 TARGET=x86_64-unknown-linux-musl scripts/release/package.sh   # needs the rustup target; writes dist/
 node --test scripts/*.test.mjs web/js/*.test.mjs
 ```
 
