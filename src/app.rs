@@ -17,6 +17,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use parking_lot::RwLock;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+use crate::pipeline::{self, StepStat, Tracker, Usage};
 use tokio::sync::watch;
 use tokio::task::{Id, JoinHandle, JoinSet};
 
@@ -494,11 +495,19 @@ impl Shared {
         }
         st.review_agents = self.opts.agents.clone();
         st.stats.detail = stats::compute(&st);
+        st.pipeline = st.track.view();
         st.cache.enabled = self.cache.enabled();
         st.editor = local::editor_info(&self.editor);
         st.config = crate::config::current();
         st.update = crate::update::info();
         Ok(st)
+    }
+
+    /// The pipeline steps of a fresh PR analysis, named after the models and reviewers this run uses.
+    fn new_tracker(&self) -> Tracker {
+        let o = &self.opts;
+        let agents = o.agents.iter().map(|a| (a.id, a.label, a.available, a.reason.as_deref())).collect();
+        Tracker::analysis(&pipeline::Plan { haiku: &o.haiku_model, sonnet: &o.sonnet_model, opus: &o.opus_model, codex: o.codex_model.as_deref(), agents })
     }
 
     /// The temp-folder cache (shared handle).
@@ -660,6 +669,9 @@ impl Shared {
             slot_tx = g.slots.get(&key).map(|s| s.tx.clone());
         } else {
             let id = g.new_slot(&r);
+            if let Some(slot) = g.slots.get_mut(&key) {
+                slot.state.track = self.new_tracker();
+            }
             if refresh {
                 if let Some(slot) = g.slots.get_mut(&key) {
                     slot.bypass_review = true;
@@ -702,6 +714,7 @@ impl Shared {
         if let Err(e) = res {
             let msg = format!("{e:#}");
             self.update(sid, |s| {
+                s.track.fail_running(&msg);
                 s.stage = Stage::Error;
                 s.error = Some(msg);
             });
@@ -737,6 +750,7 @@ impl Shared {
         let head = if pr.head_sha.is_empty() { pr.commits_list.last().map(|c| c.sha.clone()).unwrap_or_default() } else { pr.head_sha.clone() };
         let watch = Watch { head_sha: head.clone(), latest_head_sha: head.clone(), new_commits: vec![], checked_at: now_iso() };
         let (pr2, files2, pats2) = (pr.clone(), files.clone(), patterns.clone());
+        let fetched_note = format!("{} from {}", plural(files.len(), "file"), pr.provider);
         let err0 = if warnings.is_empty() { None } else { Some(warnings.join("; ")) };
         if !self.update(sid, move |s| {
             s.pr = Some(pr2);
@@ -745,6 +759,10 @@ impl Shared {
             s.patterns = pats2;
             s.ci = ci;
             s.error = err0;
+            s.track.progress("fetch", 1, 1);
+            s.track.finish("fetch", pipeline::Status::Done, Some(fetched_note));
+            s.track.progress("triage", pre_done, total);
+            s.track.finish("triage", pipeline::Status::Done, None);
             s.stage = Stage::Categorizing;
             s.progress = Progress {
                 done: pre_done,
@@ -815,6 +833,7 @@ impl Shared {
         let pr_key = r.canonical_url();
         let cache_key = analysis_key(&pr_key, &head, &self.opts.haiku_model, &self.opts.sonnet_model);
         let cache_ok = self.cache.enabled() && provider::is_hex_sha(&head) && !files.is_empty();
+        let ai_files = files.iter().filter(|f| f.analysis.is_none()).count() as u32;
         if cache_ok && !bypass_cache {
             if let Some((c, saved_at)) = self.cache.get::<CachedAnalysis>("analysis", &pr_key, &cache_key) {
                 if let Some(applied) = validate_cached(c, &files, &patterns) {
@@ -822,7 +841,24 @@ impl Shared {
                     let err = if warnings.is_empty() { None } else { Some(warnings.join("; ")) };
                     let agent_ids: Vec<&'static str> = self.opts.agents.iter().map(|a| a.id).collect();
                     let opus_model = self.opts.opus_model.clone();
+                    let steps = applied.steps.clone();
                     if !self.update(sid, move |s| {
+                        for id in ["patterns", "summaries", "group", "description"] {
+                            let stat = steps.iter().find(|x| x.id == id);
+                            let skip = match id {
+                                "patterns" => s.patterns.is_empty().then_some("no repeated changes found"),
+                                "summaries" => (ai_files == 0).then_some("no file needed a model"),
+                                "description" => (applied.description_check.is_none() && stat.is_none()).then_some("no description to check"),
+                                _ => None,
+                            };
+                            match skip {
+                                Some(why) => s.track.finish(id, pipeline::Status::Skipped, Some(why.into())),
+                                None => s.track.set_cached(id, stat),
+                            }
+                        }
+                        if ai_files > 0 {
+                            s.track.progress("summaries", ai_files, ai_files);
+                        }
                         for f in s.files.iter_mut() {
                             if let Some(a) = applied.analyses.get(&f.path) {
                                 f.analysis = Some(a.clone());
@@ -865,6 +901,27 @@ impl Shared {
             }
         }
 
+        // ---- the pipeline view: what is about to run
+        let batches = make_batches(&files);
+        {
+            let n_patterns = patterns.len().min(MAX_LABELLED_PATTERNS) as u32;
+            let ai_items: Vec<(usize, String)> = batches.iter().flatten().map(|&i| (i, files[i].path.clone())).collect();
+            self.update(sid, |s| {
+                if n_patterns == 0 {
+                    s.track.finish("patterns", pipeline::Status::Skipped, Some("no repeated changes found".into()));
+                } else {
+                    s.track.start("patterns");
+                    s.track.set_total("patterns", n_patterns);
+                }
+                if ai_items.is_empty() {
+                    s.track.finish("summaries", pipeline::Status::Skipped, Some("no file needs a model".into()));
+                } else {
+                    s.track.start("summaries");
+                    s.track.files_init(ai_items.into_iter());
+                }
+            });
+        }
+
         // review-once pattern labels (Haiku, one call per cluster, biggest first)
         for p in patterns.iter().take(MAX_LABELLED_PATTERNS) {
             let Some(ex) = files.iter().find(|f| f.path == p.exemplar).cloned() else { continue };
@@ -874,6 +931,9 @@ impl Shared {
                     Ok((label, call)) => {
                         me.update(sid, |s| {
                             add_call(&mut s.stats, call.calls, call.cost, call.duration_ms);
+                            s.track.add_spend("patterns", call.calls, Some(call.cost), &call.usage);
+                            s.track.unit_done("patterns", true);
+                            s.track.settle_units("patterns");
                             if let Some(p) = s.patterns.iter_mut().find(|p| p.id == p2.id) {
                                 p.label = label;
                             }
@@ -882,6 +942,15 @@ impl Shared {
                     }
                     Err(e) => {
                         eprintln!("vpr: pattern label failed: {e:#}");
+                        let msg = format!("{e:#}");
+                        me.update(sid, |s| {
+                            if let Some(c) = e.downcast_ref::<ai::CallError>() {
+                                s.track.add_spend("patterns", c.ran as u32, Some(c.cost), &c.usage);
+                            }
+                            s.track.unit_done("patterns", false);
+                            s.track.set_error("patterns", &msg);
+                            s.track.settle_units("patterns");
+                        });
                         Side::Failed
                     }
                 }
@@ -889,7 +958,6 @@ impl Shared {
         }
 
         // ---- categorizing (Haiku; Sonnet for files too big for Haiku)
-        let batches = make_batches(&files);
         let ctx = Arc::new(ai::pr_context(&pr));
         let models = ai::SummaryModels { haiku: self.opts.haiku_model.clone(), sonnet: self.opts.sonnet_model.clone() };
         // The whole-file round needs a file fetch per file: not worth a scarce request budget without credentials.
@@ -898,16 +966,22 @@ impl Shared {
             (parallel > 1 && provider::is_hex_sha(&pr.head_sha)).then(|| Arc::new(ai::FileSource { r: r.clone(), head_repo: pr.head_repo.clone(), head_sha: pr.head_sha.clone() }))
         };
         let mut haiku: JoinSet<BatchOutcome> = JoinSet::new();
-        let mut sizes: HashMap<Id, usize> = HashMap::new();
+        let mut batch_idx: HashMap<Id, Vec<usize>> = HashMap::new();
         let ai_total: usize = batches.iter().map(|b| b.len()).sum();
         for batch in batches {
             let models = models.clone();
             let ctx = ctx.clone();
             let src = src.clone();
-            let n = batch.len();
             let batch_files: Vec<(usize, FileDiff)> = batch.iter().map(|&i| (i, files[i].clone())).collect();
-            let h = haiku.spawn(async move { run_batch(&models, &ctx, batch_files, src.as_deref()).await });
-            sizes.insert(h.id(), n);
+            // The files of a batch are "running" once its first model call holds a slot, not while it waits for one.
+            let hook: ai::CallStart = {
+                let (me, idxs) = (self.clone(), batch.clone());
+                Arc::new(move |model: &str| {
+                    me.update(sid, |s| s.track.files_running(&idxs, model));
+                })
+            };
+            let h = haiku.spawn(ai::CALL_START.scope(hook, async move { run_batch(&models, &ctx, batch_files, src.as_deref()).await }));
+            batch_idx.insert(h.id(), batch);
         }
         drop(files);
         let t_start = Instant::now();
@@ -931,7 +1005,23 @@ impl Shared {
                 sonnet_started = true;
                 eprintln!("vpr: [timing] sonnet stage starts at {:.1}s (all {ai_total} AI-analysed files done)", t_start.elapsed().as_secs_f64());
                 let Some((pr_now, files_now)) = self.snapshot_for(sid) else { return Ok(()) };
+                let tiny = files_now.len() <= analyze::TINY_PR_FILES;
+                let no_desc = pr_now.body.trim().is_empty() || files_now.is_empty();
+                let (haiku_name, sonnet_name) = (self.opts.haiku_model.clone(), self.opts.sonnet_model.clone());
                 if !self.update(sid, |s| {
+                    s.track.start("group");
+                    if tiny {
+                        s.track.set_models("group", &[]);
+                        s.track.set_models("description", &[&haiku_name]);
+                        s.track.finish("group", pipeline::Status::Done, Some(format!("{} files or fewer: built without a model", analyze::TINY_PR_FILES)));
+                    } else {
+                        s.track.set_models("description", &[&sonnet_name]);
+                    }
+                    if no_desc {
+                        s.track.finish("description", pipeline::Status::Skipped, Some("the PR has no description".into()));
+                    } else {
+                        s.track.start("description");
+                    }
                     s.stage = Stage::Relating;
                     s.progress = Progress {
                         done: 0,
@@ -942,7 +1032,6 @@ impl Shared {
                     return Ok(());
                 }
                 // Tiny PRs: no grouping call and the cheap model for the description check.
-                let tiny = files_now.len() <= analyze::TINY_PR_FILES;
                 let model = if tiny { self.opts.haiku_model.clone() } else { self.opts.sonnet_model.clone() };
                 {
                     let (pr_g, files_g, model_g) = (pr_now.clone(), files_now.clone(), model.clone());
@@ -969,6 +1058,9 @@ impl Shared {
                             Ok(Some((dc, call))) => {
                                 me.update(sid, |s| {
                                     add_call(&mut s.stats, call.calls, call.cost, call.duration_ms);
+                                    s.track.add_spend("description", call.calls, Some(call.cost), &call.usage);
+                                    s.track.progress("description", 1, 1);
+                                    s.track.finish("description", pipeline::Status::Done, None);
                                     s.description_check = Some(dc);
                                 });
                                 Side::Other
@@ -976,6 +1068,8 @@ impl Shared {
                             Ok(None) => Side::Other,
                             Err(e) => {
                                 eprintln!("vpr: description check failed: {e:#}");
+                                let msg = format!("{e:#}");
+                                me.update(sid, |s| s.track.fail("description", &msg));
                                 Side::Failed
                             }
                         }
@@ -1034,12 +1128,19 @@ impl Shared {
                         Ok((_, o)) => o,
                         Err(e) => {
                             // The task died (panic): still account for its files so progress completes.
-                            let n = sizes.get(&e.id()).copied().unwrap_or(0);
+                            let idxs = batch_idx.get(&e.id()).cloned().unwrap_or_default();
+                            let n = idxs.len();
                             crashed += 1;
                             done += n as u32;
                             failed += n;
                             let (d, graph) = (done, graph_shown);
-                            if !self.update(sid, |s| s.progress = haiku_progress(s.stage, graph, d, total)) {
+                            if !self.update(sid, |s| {
+                                for i in idxs {
+                                    s.track.file_failed(i, "the summary task crashed (internal error)", None, None);
+                                }
+                                s.track.settle_units("summaries");
+                                s.progress = haiku_progress(s.stage, graph, d, total)
+                            }) {
                                 return Ok(());
                             }
                             continue;
@@ -1053,7 +1154,22 @@ impl Shared {
                     let analyses = out.analyses;
                     let (calls, cost, ms, d, graph) = (out.calls, out.cost, out.ms, done, graph_shown);
                     let notes = out.notes;
+                    let (usage, tags, failed_idx, why) = (out.usage, out.tags, out.failed_idx, out.err.clone().unwrap_or_else(|| "no summary".into()));
+                    // tokens and cost belong to a file only when the call was its own
+                    let solo = out.size == 1;
+                    let (solo_tokens, solo_cost) = (if solo { usage.total() } else { None }, solo.then_some(cost));
                     if !self.update(sid, |s| {
+                        s.track.add_spend("summaries", calls, Some(cost), &usage);
+                        for (i, tag) in tags {
+                            s.track.file_tag(i, tag);
+                        }
+                        for (i, _) in &analyses {
+                            s.track.file_done(*i, solo_tokens, solo_cost);
+                        }
+                        for i in failed_idx {
+                            s.track.file_failed(i, &why, solo_tokens, solo_cost);
+                        }
+                        s.track.settle_units("summaries");
                         for (i, a) in analyses {
                             if let Some(f) = s.files.get_mut(i) {
                                 f.analysis = Some(a);
@@ -1091,12 +1207,24 @@ impl Shared {
                         Ok((g, call)) => {
                             if let Some(c) = call {
                                 eprintln!("vpr: [timing] sonnet call {:.1}s (cli-reported), {:.1}s since start", c.duration_ms as f64 / 1000.0, t_start.elapsed().as_secs_f64());
-                                self.update(sid, |s| add_call(&mut s.stats, c.calls, c.cost, c.duration_ms));
+                                self.update(sid, |s| {
+                                    add_call(&mut s.stats, c.calls, c.cost, c.duration_ms);
+                                    s.track.add_spend("group", c.calls, Some(c.cost), &c.usage);
+                                    s.track.progress("group", 1, 1);
+                                    s.track.finish("group", pipeline::Status::Done, None);
+                                });
+                            } else if files_used.is_empty() {
+                                self.update(sid, |s| s.track.finish("group", pipeline::Status::Done, Some("no files to group".into())));
                             }
                             g
                         }
                         Err(e) => {
                             graph_fallback_used = true;
+                            let msg = format!("{e:#}");
+                            self.update(sid, |s| {
+                                s.track.set_note("group", Some("showing a fallback grouping by directory".into()));
+                                s.track.fail("group", &msg);
+                            });
                             warnings.push(format!("Sonnet grouping failed, showing a fallback grouping by directory: {e:#}"));
                             analyze::fallback_graph(&files_used, &hints)
                         }
@@ -1114,6 +1242,8 @@ impl Shared {
                 _ = tokio::time::sleep(Duration::from_secs(3600)) => {}
             }
         }
+        // A step nobody reported on (a crashed task) must not spin forever.
+        self.update(sid, |s| s.track.fail_running("the step ended without reporting a result"));
         // Everything was computed without a hitch: keep it for the same head and models.
         if cache_ok && failed == 0 && crashed == 0 && !graph_fallback_used && !ai_side_failed {
             self.save_analysis(sid, &pr_key, &cache_key);
@@ -1167,6 +1297,7 @@ impl Shared {
                 description_check: st.description_check.clone(),
                 pattern_labels: st.patterns.iter().map(|p| (p.id.clone(), p.label.clone())).collect(),
                 truncations: st.truncations.clone(),
+                steps: st.track.stats(&["patterns", "summaries", "group", "description"]),
             }
         };
         match self.cache.put("analysis", pr_key, key, &entry, &now_iso()) {
@@ -1208,6 +1339,7 @@ impl Shared {
         self.update(sid, |s| {
             s.stats.ai_calls += 1;
             s.stats.cost_usd += call.cost;
+            s.track.note_use("ask", 1, Some(call.cost), &call.usage);
         });
         Ok(ans)
     }
@@ -1447,6 +1579,10 @@ impl Shared {
                     Agent::Codex => self.opts.codex_model.clone(),
                 };
                 let slot = g.slot_by_id(slot_id).expect("slot exists");
+                let step = format!("review:{}", a.id());
+                let passes = slot.state.review_estimate.get(a.id()).map_or(1, |e| e.passes.max(1));
+                slot.state.track.start(&step);
+                slot.state.track.progress(&step, 0, passes);
                 slot.state.reviews.insert(
                     a.id().to_string(),
                     AgentReview { status: ReviewStatus::Running, model, run, repo_rules: want_rules, ..AgentReview::default() },
@@ -1469,7 +1605,18 @@ impl Shared {
                 if let Some((c, saved_at)) = self.cache.get::<CachedReview>("review", &pr_key, &key) {
                     if let Some(entry) = validate_cached_review(c, agent, &files, run_no) {
                         eprintln!("vpr: [cache] {} review loaded (saved {saved_at}); no AI call needed", agent.label());
+                        let stat = StepStat {
+                            id: format!("review:{}", agent.id()),
+                            total: entry.coverage.passes,
+                            calls: entry.coverage.passes,
+                            usage: entry.usage.unwrap_or_else(|| Usage::total_only(entry.tokens)),
+                            cost_usd: entry.cost_usd,
+                            duration_ms: entry.duration_ms,
+                            models: Vec::new(),
+                            note: None,
+                        };
                         self.update(sid, |s| {
+                            s.track.set_cached(&stat.id, Some(&stat));
                             if let Some(r) = s.reviews.get_mut(agent.id()) {
                                 r.status = ReviewStatus::Done;
                                 r.duration_ms = entry.duration_ms;
@@ -1515,21 +1662,35 @@ impl Shared {
                     None
                 };
                 let rules_text = rules.as_ref().map(|r| r.text.as_str()).filter(|t| !t.is_empty());
-                let res = ai::review(agent, &opus, codex.as_deref(), &pr, &graph, &files, Some(&fctx), run_no, rules_text).await;
+                let step_id = format!("review:{}", agent.id());
+                let progress = {
+                    let (me, step_id) = (me.clone(), step_id.clone());
+                    move |done: u32, total: u32| {
+                        me.update(sid, |s| s.track.progress(&step_id, done, total));
+                    }
+                };
+                let res = ai::review(agent, &opus, codex.as_deref(), &pr, &graph, &files, Some(&fctx), run_no, rules_text, Some(&progress)).await;
                 let duration_ms = t0.elapsed().as_millis() as u64;
                 match res {
                     Ok((result, run)) => {
                         let n = result.findings.len();
+                        // A review that left files out (a failed pass) is not worth replaying from the cache.
+                        let complete = !run.coverage.truncations.iter().any(|t| t.kind == "omitted" && t.reason.starts_with("not reviewed: its pass failed"));
+                        let passes = run.coverage.passes;
                         let entry = CachedReview {
                             result: result.clone(),
                             cost_usd: run.cost_usd,
                             duration_ms: Some(duration_ms),
                             tokens: run.tokens,
+                            usage: Some(run.usage),
                             coverage: run.coverage.clone(),
                             rules: rules.as_ref().map(|r| RepoRules { files: r.files.clone(), skipped: r.skipped.clone() }),
                         };
                         me.update(sid, |s| {
                             add_call(&mut s.stats, run.calls, run.cost_usd.unwrap_or(0.0), duration_ms);
+                            s.track.add_spend(&step_id, run.calls, run.cost_usd, &run.usage);
+                            s.track.progress(&step_id, passes, passes);
+                            s.track.finish(&step_id, pipeline::Status::Done, (!complete).then(|| "some passes failed: their files were not reviewed".to_string()));
                             if let Some(r) = s.reviews.get_mut(agent.id()) {
                                 r.status = ReviewStatus::Done;
                                 r.error = None;
@@ -1543,8 +1704,6 @@ impl Shared {
                             ai::compute_agreement(&mut s.reviews);
                         });
                         eprintln!("vpr: [review] {} done in {:.1}s, {n} findings", agent.label(), duration_ms as f64 / 1000.0);
-                        // A review that left files out (a failed pass) is not worth replaying from the cache.
-                        let complete = !entry.coverage.truncations.iter().any(|t| t.kind == "omitted" && t.reason.starts_with("not reviewed: its pass failed"));
                         if me.cache.enabled() && complete && provider::is_hex_sha(&pr.head_sha) {
                             let key = me.review_key(&pr_key, &pr.head_sha, agent, want_rules);
                             if let Err(e) = me.cache.put("review", &pr_key, &key, &entry, &now_iso()) {
@@ -1556,6 +1715,7 @@ impl Shared {
                         let msg = format!("{e:#}");
                         eprintln!("vpr: [review] {} failed: {msg}", agent.label());
                         me.update(sid, |s| {
+                            s.track.fail(&step_id, &msg);
                             if let Some(r) = s.reviews.get_mut(agent.id()) {
                                 r.status = ReviewStatus::Error;
                                 r.error = Some(msg);
@@ -1571,6 +1731,7 @@ impl Shared {
               if std::panic::AssertUnwindSafe(body).catch_unwind().await.is_err() {
                   eprintln!("vpr: [review] {} crashed", agent.label());
                   me.update(sid, |s| {
+                      s.track.fail(&format!("review:{}", agent.id()), "the review task crashed (internal error)");
                       if let Some(r) = s.reviews.get_mut(agent.id()) {
                           r.status = ReviewStatus::Error;
                           r.error = Some("the review task crashed (internal error)".into());
@@ -1616,6 +1777,8 @@ impl Shared {
             let linked = slot.state.linked_issues.clone();
             fresh |= std::mem::take(&mut slot.bypass_issue);
             slot.state.issue_check = Some(IssueCheck { status: "running".into(), issues: linked.clone(), ..IssueCheck::default() });
+            slot.state.track.start("issues");
+            slot.state.track.progress("issues", 0, 1);
             (slot.id, prv, slot.state.graph.clone(), slot.state.files.clone(), linked, slot.pr_ref.clone())
         };
         self.update(sid, |_| {});
@@ -1632,6 +1795,7 @@ impl Shared {
             if let Some(msg) = err {
                 eprintln!("vpr: [issue-check] failed: {msg}");
                 me.update(sid, |s| {
+                    s.track.fail("issues", &msg);
                     if let Some(c) = s.issue_check.as_mut() {
                         c.status = "error".into();
                         c.error = Some(msg);
@@ -1667,7 +1831,9 @@ impl Shared {
                 };
                 let (summary, items) = ai::validate_issue_check(raw, &paths);
                 eprintln!("vpr: [cache] issue check loaded (saved {saved_at})");
+                let stat = StepStat { id: "issues".into(), total: 1, calls: 1, usage: c.usage.unwrap_or_default(), cost_usd: c.cost_usd, duration_ms: c.duration_ms, models: vec![model.to_string()], note: None };
                 self.update(sid, |s| {
+                    s.track.set_cached("issues", Some(&stat));
                     s.issue_check = Some(IssueCheck {
                         status: "done".into(),
                         error: None,
@@ -1686,13 +1852,16 @@ impl Shared {
         let ((summary, items), call) = ai::issue_check(model, pr, graph, files, &docs).await?;
         let duration_ms = t0.elapsed().as_millis() as u64;
         if cache_ok {
-            let entry = CachedIssueCheck { summary: summary.clone(), items: items.clone(), cost_usd: Some(call.cost), duration_ms: Some(duration_ms) };
+            let entry = CachedIssueCheck { summary: summary.clone(), items: items.clone(), cost_usd: Some(call.cost), duration_ms: Some(duration_ms), usage: Some(call.usage) };
             if let Err(e) = self.cache.put("issue", &pr_key, &key, &entry, &now_iso()) {
                 eprintln!("vpr: [cache] could not save the issue check: {e}");
             }
         }
         self.update(sid, |s| {
             add_call(&mut s.stats, call.calls, call.cost, call.duration_ms);
+            s.track.add_spend("issues", call.calls, Some(call.cost), &call.usage);
+            s.track.progress("issues", 1, 1);
+            s.track.finish("issues", pipeline::Status::Done, None);
             s.issue_check = Some(IssueCheck {
                 status: "done".into(),
                 error: None,
@@ -1936,6 +2105,7 @@ pub fn apply_head_check(w: &mut Watch, analyzed: &HashSet<String>, hc: provider:
 
 const MAX_LABELLED_PATTERNS: usize = 10;
 
+#[allow(clippy::large_enum_variant)]
 enum Side {
     /// Sonnet result (or failure), the regex hints and the file snapshot it was based on.
     Graph(Result<(Graph, Option<ai::Call>)>, Vec<analyze::Hint>, Vec<FileDiff>),
@@ -1963,6 +2133,9 @@ struct CachedAnalysis {
     description_check: Option<DescriptionCheck>,
     pattern_labels: Vec<(String, String)>,
     truncations: Vec<Truncation>,
+    /// What each AI step cost when it ran (additive: older entries have none and show "unknown").
+    #[serde(default)]
+    steps: Vec<StepStat>,
 }
 
 /// Cache key of an analysis: the PR, its head commit and the models (any of them changing means a new analysis).
@@ -1977,6 +2150,7 @@ struct Applied {
     description_check: Option<DescriptionCheck>,
     labels: HashMap<String, String>,
     truncations: Vec<Truncation>,
+    steps: Vec<StepStat>,
 }
 
 /// A cached review (the findings are re-validated against the PR's diff on load).
@@ -1989,6 +2163,9 @@ struct CachedReview {
     tokens: Option<u64>,
     coverage: Coverage,
     rules: Option<RepoRules>,
+    /// Tokens of the original run (additive: older entries have none).
+    #[serde(default)]
+    usage: Option<Usage>,
 }
 
 struct ValidReview {
@@ -1996,6 +2173,7 @@ struct ValidReview {
     cost_usd: Option<f64>,
     duration_ms: Option<u64>,
     tokens: Option<u64>,
+    usage: Option<Usage>,
     coverage: Coverage,
     rules: Option<RepoRules>,
 }
@@ -2029,7 +2207,7 @@ fn validate_cached_review(c: CachedReview, agent: Agent, files: &[FileDiff], run
     };
     let result = ai::validate_review(raw, agent, files, run_no);
     let rules = c.rules.filter(|r| r.files.len() <= 20 && r.files.iter().all(|f| sane_text(&f.path)) && r.skipped.as_deref().is_none_or(sane_text));
-    Some(ValidReview { result, cost_usd: c.cost_usd, duration_ms: c.duration_ms, tokens: c.tokens, coverage: c.coverage, rules })
+    Some(ValidReview { result, cost_usd: c.cost_usd, duration_ms: c.duration_ms, tokens: c.tokens, usage: c.usage, coverage: c.coverage, rules })
 }
 
 #[derive(Serialize, Deserialize)]
@@ -2039,6 +2217,8 @@ struct CachedIssueCheck {
     items: Vec<IssueItem>,
     cost_usd: Option<f64>,
     duration_ms: Option<u64>,
+    #[serde(default)]
+    usage: Option<Usage>,
 }
 
 /// FNV-1a 64 bit, for keys.
@@ -2203,7 +2383,19 @@ fn validate_cached(c: CachedAnalysis, files: &[FileDiff], patterns: &[Pattern]) 
         .filter(|t| set.contains(t.path.as_str()) && sane_text(&t.reason) && sane_text(&t.kind) && sane_text(&t.stage))
         .take(500)
         .collect();
-    Some(Applied { analyses, graph, description_check, labels, truncations })
+    let steps: Vec<StepStat> = c
+        .steps
+        .into_iter()
+        .filter(|x| {
+            ["patterns", "summaries", "group", "description"].contains(&x.id.as_str())
+                && x.models.len() <= 4
+                && x.models.iter().all(|m| sane_text(m))
+                && x.note.as_deref().is_none_or(sane_text)
+                && x.total <= 1_000_000
+        })
+        .take(4)
+        .collect();
+    Some(Applied { analyses, graph, description_check, labels, truncations, steps })
 }
 
 fn haiku_progress(stage: Stage, graph_shown: bool, done: u32, total: u32) -> Progress {
@@ -2269,12 +2461,17 @@ struct BatchOutcome {
     ms: u64,
     /// Diffs the summariser had to compact, split or leave out (shown in `state.truncations`).
     notes: Vec<Truncation>,
+    usage: Usage,
+    /// Files (by index into `State.files`) that got no summary.
+    failed_idx: Vec<usize>,
+    /// How single-file summaries were made when it took more than a plain call.
+    tags: Vec<(usize, pipeline::FileTag)>,
 }
 
 async fn run_batch(models: &ai::SummaryModels, ctx: &str, files: Vec<(usize, FileDiff)>, src: Option<&ai::FileSource>) -> BatchOutcome {
     let size = files.len();
     let mut remaining = files;
-    let mut out = BatchOutcome { size, analyses: vec![], failed: 0, err: None, calls: 0, cost: 0.0, ms: 0, notes: vec![] };
+    let mut out = BatchOutcome { size, analyses: vec![], failed: 0, err: None, calls: 0, cost: 0.0, ms: 0, notes: vec![], usage: Usage::default(), failed_idx: vec![], tags: vec![] };
     for _attempt in 0..2 {
         if remaining.is_empty() {
             break;
@@ -2286,7 +2483,11 @@ async fn run_batch(models: &ai::SummaryModels, ctx: &str, files: Vec<(usize, Fil
                 out.calls += call.calls;
                 out.cost += call.cost;
                 out.ms += call.duration_ms;
+                out.usage.add(&call.usage);
                 out.notes.extend(done.notes);
+                if let [(i, _)] = remaining.as_slice() {
+                    out.tags.extend(done.tags.iter().map(|t| (*i, *t)));
+                }
                 for (path, a) in got {
                     if let Some(pos) = remaining.iter().position(|(_, f)| f.path == path) {
                         let (i, _) = remaining.remove(pos);
@@ -2302,6 +2503,7 @@ async fn run_batch(models: &ai::SummaryModels, ctx: &str, files: Vec<(usize, Fil
                 if e.ran {
                     out.calls += 1;
                     out.cost += e.cost;
+                    out.usage.add(&e.usage);
                 }
                 out.err = Some(e.msg.clone());
                 if e.fatal {
@@ -2311,6 +2513,7 @@ async fn run_batch(models: &ai::SummaryModels, ctx: &str, files: Vec<(usize, Fil
         }
     }
     out.failed = remaining.len();
+    out.failed_idx = remaining.iter().map(|(i, _)| *i).collect();
     if out.failed == 0 {
         out.err = None;
     }
@@ -2728,6 +2931,11 @@ mod tests {
             description_check: None,
             pattern_labels: vec![("p1".into(), "Rename x".into()), ("ghost".into(), "no".into())],
             truncations: vec![],
+            steps: vec![
+                StepStat { id: "group".into(), calls: 1, cost_usd: Some(0.04), ..StepStat::default() },
+                StepStat { id: "bogus".into(), ..StepStat::default() },
+                StepStat { id: "summaries".into(), note: Some("bad\u{1b}[31mnote".into()), ..StepStat::default() },
+            ],
         }
     }
 
@@ -2736,6 +2944,7 @@ mod tests {
         let files = vec![fd("a.rs", 5), fd("b.rs", 5)];
         let pats = vec![Pattern { id: "p1".into(), label: String::new(), files: vec![], exemplar: String::new(), outliers: vec![], substitution: None }];
         let ok = validate_cached(cached(&["a.rs", "b.rs"]), &files, &pats).expect("matches");
+        assert_eq!(ok.steps.iter().map(|x| x.id.as_str()).collect::<Vec<_>>(), ["group"], "unknown ids and unprintable notes are dropped");
         assert_eq!(ok.analyses.len(), 2);
         assert_eq!(ok.graph.groups[0].files, vec!["a.rs", "b.rs"]);
         assert_eq!(ok.labels.get("p1").map(String::as_str), Some("Rename x"));
@@ -2778,9 +2987,21 @@ mod tests {
             s.stage = Stage::Ready;
         });
         let key = analysis_key("pr", "abcdef1234", "h", "s");
+        // a real run's group step stores its cost, tokens and duration in the entry
+        sh.update(a, |s| {
+            s.track = sh.new_tracker();
+            s.track.start("group");
+            s.track.add_spend("group", 1, Some(0.04), &Usage { input: Some(700), output: Some(80), ..Usage::default() });
+            s.track.finish("group", pipeline::Status::Done, None);
+        });
         sh.save_analysis(a, "pr", &key);
         let (c, at) = sh.cache.get::<CachedAnalysis>("analysis", "pr", &key).expect("saved");
         assert!(at.ends_with('Z'));
+        assert_eq!(c.steps.len(), 1);
+        assert_eq!((c.steps[0].id.as_str(), c.steps[0].calls, c.steps[0].cost_usd, c.steps[0].usage.input), ("group", 1, Some(0.04), Some(700)));
+        // an entry written before steps were recorded still loads
+        let old = r#"{"files":[],"graph":{"overview":"","groups":[],"relationships":[],"review_order":[]},"description_check":null,"pattern_labels":[],"truncations":[]}"#;
+        assert!(serde_json::from_str::<CachedAnalysis>(old).unwrap().steps.is_empty());
         assert!(validate_cached(c, &[fd("a.rs", 5), fd("b.rs", 5)], &[]).is_some());
         // another head sha or model is another entry
         assert!(sh.cache.get::<CachedAnalysis>("analysis", "pr", &analysis_key("pr", "ffffff0000", "h", "s")).is_none());
@@ -2817,9 +3038,11 @@ mod tests {
     #[test]
     fn a_cached_review_is_loaded_without_an_ai_call_and_revalidated() {
         let base = tempfile::tempdir().unwrap();
-        let mut sh = Shared::new(Opts::for_test());
+        let agent = ReviewAgent { id: "claude", label: "Claude Opus", available: true, reason: None };
+        let mut sh = Shared::new(Opts { agents: vec![agent], ..Opts::for_test() });
         Arc::get_mut(&mut sh).unwrap().cache = Cache::open_in(base.path());
         let id = ready_slot(&sh, 1);
+        sh.update(id, |s| s.track = sh.new_tracker());
         let pr_key = gh(1).canonical_url();
         let finding = |path: &str, line: u32| Finding {
             id: "claude-r9-1".into(),
@@ -2842,6 +3065,7 @@ mod tests {
             tokens: None,
             coverage: Coverage { passes: 1, files_total: 1, files_full_diff: 1, ..Coverage::default() },
             rules: None,
+            usage: Some(Usage { input: Some(1200), output: Some(300), ..Usage::default() }),
         };
         let key = sh.review_key(&pr_key, head_sha(), Agent::Claude, false);
         sh.cache.put("review", &pr_key, &key, &entry, "2026-01-01T00:00:00Z").unwrap();
@@ -2858,6 +3082,11 @@ mod tests {
         assert!(res.findings[0].suggestion.is_some(), "line 2 is visible in the diff");
         assert!(res.findings[1].suggestion.is_none(), "line 99 is not: the suggestion is dropped, the finding stays");
         assert_eq!(st.stats.ai_calls, 0);
+        // the pipeline shows the review as cached, with the original cost and tokens, and counts none of it as spent now
+        let step = st.pipeline.steps.iter().find(|x| x.id == "review:claude").unwrap();
+        assert_eq!((step.status, step.cost_usd, step.input_tokens, step.output_tokens), (pipeline::Status::Cached, Some(0.5), Some(1200), Some(300)));
+        assert_eq!((step.duration_ms, step.calls), (Some(1234), 1));
+        assert_eq!((st.pipeline.totals.cost_usd, st.pipeline.totals.calls, st.pipeline.totals.cached_cost_usd), (None, 0, Some(0.5)));
         // another model, or the conventions flag, is another key; `fresh` bypasses the cache (and would start a real run)
         assert_ne!(sh.review_key(&pr_key, head_sha(), Agent::Claude, true), key);
         assert_ne!(sh.review_key(&pr_key, "ffffffffff", Agent::Claude, false), key);

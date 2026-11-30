@@ -10,6 +10,7 @@ mod digest;
 mod local;
 mod model;
 mod noise;
+mod pipeline;
 mod provider;
 mod review_plan;
 mod server;

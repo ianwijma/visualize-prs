@@ -12,6 +12,7 @@ import { applyHighlight, buildStyle, centerOn, cy, fit, initCy, updateGraph } fr
 import { allChanges, exitFocus, toggleSince } from './nav.js';
 import { renderAsk, sortedNotes } from './notes.js';
 import { renderPanel } from './panels.js';
+import { pipeChip, pipePopHtml, pipeState, pipeTick } from './pipeline.js';
 import { estText, reviewChip } from './review.js';
 import { aboutHtml, renderUpdate } from './update.js';
 import { S, allCommits, bumpUiv, colorBy, connErr, estMin, fKind, fRisk, inbox, isBb, isCollapsed, legendOpen, model, notesNow, searchSet, showRel, showTimeline, theme, ui, uiv, unresolved, viewMode } from './state.js';
@@ -22,7 +23,7 @@ export function renderHeader() {
   const p = S.pr;
   const prog = S.progress || {};
   const running = ['fetching', 'categorizing', 'relating'].includes(S.stage);
-  const key = [S._sig, JSON.stringify(prog), S.stage, JSON.stringify(S.stats), uiv, theme, showTimeline, !!connErr, notesNow().length, [...ui.pending.keys()].join(','), ui.pop].join('|');
+  const key = [S._sig, JSON.stringify(prog), S.stage, JSON.stringify(S.stats), uiv, theme, showTimeline, !!connErr, notesNow().length, [...ui.pending.keys()].join(','), ui.pop, (pipeState() || {}).key].join('|');
   if (el._k === key) return;
   el._k = key;
   const nCommits = allCommits().length;
@@ -47,7 +48,8 @@ export function renderHeader() {
   else meta = '<span>Pick a pull request to visualize</span>';
   const pct = prog.total ? Math.round((100 * prog.done) / prog.total) : 0;
   let right = '';
-  if (running) right += `<div class="progmsg"><span class="spinner"></span><b title="${esc(prog.message || '')}">${esc(prog.message || S.stage)}</b></div>`;
+  if (running) right += `<button class="progmsg" data-act="pipePop" aria-pressed="${ui.pop === 'pipeline'}" title="${esc((prog.message || S.stage) + ' (click for the pipeline steps, p)')}" aria-label="${esc((prog.message || S.stage) + '. Opens the pipeline steps')}"><span class="spinner"></span><b>${esc(prog.message || S.stage)}</b></button>`;
+  else right += pipeChip();
   // "N AI calls · $ · time" lives behind this small chip (a popover), always reachable
   if (p && S.stats && S.stage === 'ready') right += chipHtml(`${ic('chart')}<span class="lbl">Stats</span>`, { act: 'statsPop', on: ui.pop === 'stats', cls: 'statschip', title: `PR stats and AI usage: ${plural(num(S.stats.ai_calls), 'call')}, $${num(S.stats.cost_usd).toFixed(2)}, ${(num(S.stats.elapsed_ms) / 1000).toFixed(0)}s (click for details)`, attrs: `aria-pressed="${ui.pop === 'stats'}" aria-label="PR stats and AI usage"` });
   if (connErr) right += chipHtml('server unreachable', { variant: 'status', tone: 'danger', title: connErr });
@@ -118,8 +120,9 @@ export function renderPop() {
   const el = $('pop');
   el.hidden = !ui.pop;
   if (!ui.pop) { el._k = ''; el._kp = ''; return; }
-  el.setAttribute('role', 'dialog'); el.setAttribute('aria-label', { notes: 'Notes and draft comments', stats: 'PR stats and AI usage', ci: 'CI checks', stack: 'Stacked pull requests' }[ui.pop] || 'Keyboard shortcuts'); el.tabIndex = -1;
-  const pk = [ui.pop, S._sig, uiv, ui.noteFocus].join('|'); // same content: keep the scroll position (a poll must not reset a long list)
+  el.classList.toggle('wide', ui.pop === 'pipeline');
+  el.setAttribute('role', 'dialog'); el.setAttribute('aria-label', { notes: 'Notes and draft comments', stats: 'PR stats and AI usage', pipeline: 'Pipeline: steps, tokens and cost', ci: 'CI checks', stack: 'Stacked pull requests' }[ui.pop] || 'Keyboard shortcuts'); el.tabIndex = -1;
+  const pk = [ui.pop, ui.pop === 'pipeline' ? S._psig : S._sig, uiv, ui.noteFocus].join('|'); // same content: keep the scroll position (a poll must not reset a long list)
   if (el._k === pk) return;
   const keepScroll = el._kp === ui.pop ? el.scrollTop : 0;
   el._k = pk; el._kp = ui.pop;
@@ -133,6 +136,9 @@ export function renderPop() {
     }
   } else if (ui.pop === 'stats') {
     el.innerHTML = `<div class="ph"><b>PR stats</b><span class="grow"></span><button class="btn sm ghost" data-act="closePop">Close <span class="kbd">Esc</span></button></div>${statsBodyHtml(model(), estText)}`;
+  } else if (ui.pop === 'pipeline') {
+    el.innerHTML = pipePopHtml();
+    pipeTick();
   } else if (ui.pop === 'ci') {
     el.innerHTML = ciPopHtml();
   } else if (ui.pop === 'stack') {
@@ -140,8 +146,8 @@ export function renderPop() {
   } else {
     const row = hk;
     el.innerHTML = `<div class="ph"><b>Keyboard shortcuts</b><span class="grow"></span><button class="btn sm ghost" data-act="closePop">Close <span class="kbd">Esc</span></button></div>
-      <div class="hkgrid"><div><h4>Map and list</h4>${row('j / k', 'next / previous file')}${row('Enter', 'open diff / dive into group')}${row('g', 'switch Map / List')}${row('Up / Down', 'move through the List')}${row('f', 'fit the map to the screen')}${row('r', 'show / hide relationship edges')}${row('i', 'open the AI review tab')}${row('/', 'search files')}${row('v', 'mark file reviewed')}${row('Shift+V', 'mark all identical files reviewed')}${row('d', 'only files changed since your review')}${row('[ / ]', 'previous / next commit')}${row('h or a', 'ask a question about the selection')}${editorReady() ? row('o', `open the selected file in ${esc(editorName())}`) : ''}${row('m', 'private notes (copy, open on the host)')}${row('?', 'this help')}${row('Esc', 'back / close')}</div>
-      <div><h4>Diff view</h4>${row('j / k', 'next / previous file')}${row('Space etc.', 'Space, PgUp / PgDn, arrows, Home / End scroll the diff')}${row('Shift+J / Shift+K', 'next / previous hunk (skips collapsed noise)')}${row('n / N', 'next / previous finding, open thread or note')}${editorReady() ? row('o', `open in ${esc(editorName())} at the line c would use`) : ''}${row('e', 'explain the hovered hunk')}${row('c', 'comment on a line: hovered line, else the focused finding, else the current hunk, else the first changed line on screen. Saved to your draft review on the host by default, or as a private note')}${row('line no.', 'click a line number to comment')}${row('Alt+P', 'in the comment box: switch Draft comment / Private note')}${row('i', 'open the AI review tab')}${row('m', 'notes and draft comments')}${row('v', 'toggle reviewed')}${row('Shift+V', 'mark identical files reviewed')}${row('[ / ]', 'previous / next commit')}${row('h or a', 'ask about this file')}${row('Esc', 'back to map')}</div></div>${editorReady() ? '' : '<div class="chint pn-store"><b>Open in editor</b> (o) appears when vpr runs inside a checkout of the PR\'s repository, or with <code>--repo PATH</code>, and finds an editor (<code>--editor NAME</code> or <code>VPR_EDITOR</code>).</div>'}${aboutHtml()}`;
+      <div class="hkgrid"><div><h4>Map and list</h4>${row('j / k', 'next / previous file')}${row('Enter', 'open diff / dive into group')}${row('g', 'switch Map / List')}${row('Up / Down', 'move through the List')}${row('f', 'fit the map to the screen')}${row('r', 'show / hide relationship edges')}${row('i', 'open the AI review tab')}${row('p', 'pipeline: steps, tokens and cost')}${row('/', 'search files')}${row('v', 'mark file reviewed')}${row('Shift+V', 'mark all identical files reviewed')}${row('d', 'only files changed since your review')}${row('[ / ]', 'previous / next commit')}${row('h or a', 'ask a question about the selection')}${editorReady() ? row('o', `open the selected file in ${esc(editorName())}`) : ''}${row('m', 'private notes (copy, open on the host)')}${row('?', 'this help')}${row('Esc', 'back / close')}</div>
+      <div><h4>Diff view</h4>${row('j / k', 'next / previous file')}${row('Space etc.', 'Space, PgUp / PgDn, arrows, Home / End scroll the diff')}${row('Shift+J / Shift+K', 'next / previous hunk (skips collapsed noise)')}${row('n / N', 'next / previous finding, open thread or note')}${editorReady() ? row('o', `open in ${esc(editorName())} at the line c would use`) : ''}${row('e', 'explain the hovered hunk')}${row('c', 'comment on a line: hovered line, else the focused finding, else the current hunk, else the first changed line on screen. Saved to your draft review on the host by default, or as a private note')}${row('line no.', 'click a line number to comment')}${row('Alt+P', 'in the comment box: switch Draft comment / Private note')}${row('i', 'open the AI review tab')}${row('p', 'pipeline: steps, tokens and cost')}${row('m', 'notes and draft comments')}${row('v', 'toggle reviewed')}${row('Shift+V', 'mark identical files reviewed')}${row('[ / ]', 'previous / next commit')}${row('h or a', 'ask about this file')}${row('Esc', 'back to map')}</div></div>${editorReady() ? '' : '<div class="chint pn-store"><b>Open in editor</b> (o) appears when vpr runs inside a checkout of the PR\'s repository, or with <code>--repo PATH</code>, and finds an editor (<code>--editor NAME</code> or <code>VPR_EDITOR</code>).</div>'}${aboutHtml()}`;
   }
 }
 

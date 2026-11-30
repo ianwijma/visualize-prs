@@ -488,6 +488,11 @@ pub struct State {
     pub reviews: BTreeMap<String, AgentReview>,
     pub review_agents: Vec<ReviewAgent>,
     pub stats: Stats,
+    /// The steps vpr runs for this PR and how far each is (additive; rebuilt from `track` on every snapshot).
+    pub pipeline: crate::pipeline::Pipeline,
+    /// Bookkeeping behind `pipeline`; never serialized.
+    #[serde(skip)]
+    pub track: crate::pipeline::Tracker,
     pub watch: Option<Watch>,
     pub description_check: Option<DescriptionCheck>,
     pub since_review: Option<SinceReview>,

@@ -9,6 +9,7 @@ import { applyHighlight, cy, fit, setUserMoved } from './map.js';
 import { allChanges, closeDiff, diveGroup, exitFocus, markPatternReviewed, markSeen, openCommitDiff, openDiff, selectCommit, selectFile, selectGroup, selectPr, startReview, stepCommit, stepFile, toggleReviewed, toggleSince } from './nav.js';
 import { addFindingNote, closeAsk, explainHunk, findingText, notesMarkdown, openAsk, openFEdit, renderAsk, saveFEdit, saveNote, submitAsk, suggestionText } from './notes.js';
 import { SIDE_TABS } from './panels.js';
+import { pipe, pipeMore, pipeToggle } from './pipeline.js';
 import { goReview, jumpStep, runHint, runReview, selAgents, toggleDismiss } from './review.js';
 import { S, agStatus, bump, setTab, viewMode, curPath, inbox, isBb, isCollapsed, legendOpen, model, noteOf, notesNow, setColorBy, setInbox, setLegendOpen, setShowRel, setShowTimeline, setSumOpen, setTheme, showRel, showTimeline, sinceList, sumOpen, theme, ui } from './state.js';
 import { applyTheme, askPermission, hoverHunk, refresh, setHoverHunk, updateToolbar } from './ui.js';
@@ -25,7 +26,7 @@ document.addEventListener('click', (e) => {
     const quote = (tr.querySelector('td.tx') || {}).textContent || '';
     if (line) { ui.noteEdit = { path: ui.diff.path, line, side, commit: ui.diff.commit || null, quote, draft: '', mode: modePref() }; bump(); return; }
   }
-  if (ui.pop && !e.target.closest('#pop') && !e.target.closest('[data-act="notesPop"],[data-act="help"],[data-act="statsPop"],[data-act="ciPop"],[data-act="stackPop"]')) { ui.pop = null; bump(); }
+  if (ui.pop && !e.target.closest('#pop') && !e.target.closest('[data-act="notesPop"],[data-act="help"],[data-act="statsPop"],[data-act="ciPop"],[data-act="stackPop"],[data-act="pipePop"]')) { ui.pop = null; bump(); }
   const t = e.target.closest('[data-act]');
   if (t && t.tagName === 'A') e.preventDefault(); // PR links open inside vpr, not as navigation
   if (!t) { if (e.target.id === 'drawer-scrim') { ui.drawer = false; bump(); } return; }
@@ -46,6 +47,10 @@ document.addEventListener('click', (e) => {
     case 'notesPop': ui.pop = ui.pop === 'notes' ? null : 'notes'; bump(); break;
     case 'statsPop': ui.pop = ui.pop === 'stats' ? null : 'stats'; bump(); break;
     case 'ciPop': ui.pop = ui.pop === 'ci' ? null : 'ci'; bump(); break;
+    case 'pipePop': ui.pop = ui.pop === 'pipeline' ? null : 'pipeline'; bump(); break;
+    case 'pipeStep': pipeToggle(d.id); bump(); break;
+    case 'pipeMore': pipeMore(d.id); bump(); break;
+    case 'pipeFile': if (model().byPath.has(d.path)) { ui.pop = null; selectFile(d.path); } break;
     case 'stackPop': ui.pop = ui.pop === 'stack' ? null : 'stack'; bump(); break;
     case 'openEditor': openEditor(d.path, d.line ? +d.line : null); break;
     case 'openEditorAt': editorAtCursor(d.path); break;
@@ -242,6 +247,7 @@ document.addEventListener('keydown', (e) => {
   if ((e.key === 'J' || e.key === 'K') && ui.diff) { e.preventDefault(); hunkStep(e.key === 'J' ? 1 : -1); return; }
   if (e.key === 'i') { e.preventDefault(); goReview(); return; }
   if (e.key === 'm') { ui.pop = ui.pop === 'notes' ? null : 'notes'; bump(); return; }
+  if (e.key === 'p') { e.preventDefault(); if (pipe()) { ui.pop = ui.pop === 'pipeline' ? null : 'pipeline'; bump(); } return; }
   if (e.key === 'd') { toggleSince(); return; }
   if (e.key === 'V') { markPatternReviewed(curPath()); return; }
   if ((e.key === 'n' || e.key === 'N') && ui.diff) { jumpStep(e.key === 'n' ? 1 : -1); return; }

@@ -5,6 +5,7 @@ use crate::brevity;
 use crate::diff;
 use crate::context::{self, FileContext};
 use crate::model::*;
+use crate::pipeline::{FileTag, Usage};
 use crate::review_plan;
 use anyhow::{anyhow, bail, Context, Result};
 use serde::{Deserialize, Serialize};
@@ -24,6 +25,8 @@ pub struct Call {
     pub duration_ms: u64,
     /// Number of `claude` processes behind this result (1 except for chunked large-file calls).
     pub calls: u32,
+    /// Tokens the CLI reported for this result (all `None` when it reported none).
+    pub usage: Usage,
 }
 
 /// The CLI reported `is_error: true`; only this text (and stderr) may decide whether a failure is fatal.
@@ -57,13 +60,13 @@ fn call_from_event(v: &Value) -> Result<Call> {
         return Err(Reported(v["result"].as_str().unwrap_or("unknown error").to_string()).into());
     }
     if !v["structured_output"].is_null() {
-        return Ok(Call { value: v["structured_output"].clone(), cost, duration_ms, calls: 1 });
+        return Ok(Call { value: v["structured_output"].clone(), cost, duration_ms, calls: 1, usage: Usage::from_event(v) });
     }
     let text = v["result"].as_str().ok_or_else(|| anyhow!("claude returned neither structured_output nor result"))?;
     let value = extract_json(text).ok_or_else(|| {
         anyhow!("claude returned no structured output; text was: {}", text.chars().take(200).collect::<String>())
     })?;
-    Ok(Call { value, cost, duration_ms, calls: 1 })
+    Ok(Call { value, cost, duration_ms, calls: 1, usage: Usage::from_event(v) })
 }
 
 /// Parse the stdout of `claude -p --output-format json`.
@@ -96,6 +99,8 @@ pub struct CallError {
     pub ran: bool,
     pub fatal: bool,
     pub cost: f64,
+    /// Tokens of a call that ran but produced no usable result.
+    pub usage: Usage,
 }
 
 impl std::fmt::Display for CallError {
@@ -133,6 +138,14 @@ struct Limits {
 
 static LIMITS: OnceLock<Limits> = OnceLock::new();
 
+/// Called with the model whenever a `claude` call of the current task gets its slot and starts.
+pub type CallStart = Arc<dyn Fn(&str) + Send + Sync>;
+
+tokio::task_local! {
+    /// Set around a unit of background work (`CALL_START.scope(hook, work)`); calls made inside the same task report here.
+    pub static CALL_START: CallStart;
+}
+
 /// Set the limits (first call wins). Without it (unit tests) the defaults are 24 + 4.
 pub fn init_limits(batch: usize) {
     let _ = LIMITS.set(Limits { batch: Arc::new(Semaphore::new(batch.max(1))), interactive: Arc::new(Semaphore::new(INTERACTIVE_SLOTS)) });
@@ -152,7 +165,9 @@ fn permit_pool(lane: Lane) -> Arc<Semaphore> {
 pub async fn call(lane: Lane, model: &str, system: &str, schema: Option<&Value>, input: &str, timeout: Duration) -> Result<Call, CallError> {
     // Held until the process is done (the timeout only starts once we may run).
     let _permit = permit_pool(lane).acquire_owned().await.ok();
-    let fail = |msg: String, ran: bool, fatal: bool, cost: f64| CallError { msg, ran, fatal, cost };
+    // The call holds its slot now: tell whoever tracks this task (the pipeline view) that it is really running.
+    let _ = CALL_START.try_with(|h| h(model));
+    let fail = |msg: String, ran: bool, fatal: bool, cost: f64| CallError { msg, ran, fatal, cost, usage: Usage::default() };
     let mut cmd = Command::new("claude");
     cmd.args([
         "-p",
@@ -201,6 +216,7 @@ pub async fn call(lane: Lane, model: &str, system: &str, schema: Option<&Value>,
     let stderr = String::from_utf8_lossy(&out.stderr);
     let event = result_event(&stdout);
     let cost = event.as_ref().ok().and_then(|v| v["total_cost_usd"].as_f64()).unwrap_or(0.0);
+    let event_usage = event.as_ref().map(Usage::from_event).unwrap_or_default();
     if let Some(w) = event.as_ref().ok().and_then(window_of) {
         remember_window(model, w);
     }
@@ -214,7 +230,9 @@ pub async fn call(lane: Lane, model: &str, system: &str, schema: Option<&Value>,
             };
             // Only stderr and the CLI's own `is_error` text count; model output must not trigger it.
             let fatal = looks_fatal(&stderr) || e.downcast_ref::<Reported>().is_some_and(|r| looks_fatal(&r.0));
-            Err(fail(msg, true, fatal, cost))
+            let mut err = fail(msg, true, fatal, cost);
+            err.usage = event_usage;
+            Err(err)
         }
     }
 }
@@ -453,6 +471,8 @@ pub struct Summarised {
     pub analyses: Vec<(String, Analysis)>,
     pub call: Call,
     pub notes: Vec<Truncation>,
+    /// How a single file's summary was made when it took more than one plain call (empty for batches).
+    pub tags: Vec<FileTag>,
 }
 
 fn note(path: &str, kind: &str, reason: String) -> Truncation {
@@ -473,9 +493,9 @@ async fn haiku_plain(
     let input = haiku_input_ex(ctx, files, part, compact, head);
     let system = format!("{HAIKU_SYSTEM}{HAIKU_FORMAT}");
     let c = call(Lane::Batch, model, &system, None, &input, timeout).await?;
-    let bad = |msg: String, cost: f64| CallError { msg, ran: true, fatal: false, cost };
+    let bad = |msg: String| CallError { msg, ran: true, fatal: false, cost: c.cost, usage: c.usage };
     let raw: RawAnalyses =
-        serde_json::from_value(c.value.clone()).map_err(|e| bad(format!("unexpected summary output shape: {e}"), c.cost))?;
+        serde_json::from_value(c.value.clone()).map_err(|e| bad(format!("unexpected summary output shape: {e}")))?;
     let wanted: HashSet<&str> = files.iter().map(|f| f.path.as_str()).collect();
     let mut entries = raw.files;
     // A single-file call whose model echoed a slightly different path: accept it.
@@ -498,7 +518,7 @@ async fn haiku_plain(
         }
     }
     if out.is_empty() {
-        return Err(bad("the summariser returned no usable file entries".into(), c.cost));
+        return Err(bad("the summariser returned no usable file entries".into()));
     }
     Ok((out, c))
 }
@@ -539,6 +559,7 @@ struct ChunkRun {
     /// One entry per chunk, `None` when it failed twice (or fatally).
     parts: Vec<Option<Analysis>>,
     cost: f64,
+    usage: Usage,
     calls: u32,
     duration_ms: u64,
     err: Option<CallError>,
@@ -549,7 +570,7 @@ where
     F: Fn(usize) -> Fut,
     Fut: std::future::Future<Output = Result<(Option<Analysis>, Call), CallError>>,
 {
-    let mut out = ChunkRun { parts: (0..n).map(|_| None).collect(), cost: 0.0, calls: 0, duration_ms: 0, err: None };
+    let mut out = ChunkRun { parts: (0..n).map(|_| None).collect(), cost: 0.0, usage: Usage::default(), calls: 0, duration_ms: 0, err: None };
     let mut todo: Vec<usize> = (0..n).collect();
     for _attempt in 0..2 {
         if todo.is_empty() {
@@ -562,17 +583,20 @@ where
             match r {
                 Ok((Some(a), c)) => {
                     out.cost += c.cost;
+                    out.usage.add(&c.usage);
                     out.calls += c.calls;
                     out.duration_ms = out.duration_ms.max(c.duration_ms);
                     out.parts[i] = Some(a);
                 }
                 Ok((None, c)) => {
                     out.cost += c.cost;
+                    out.usage.add(&c.usage);
                     out.calls += c.calls;
                     failed.push(i);
                 }
                 Err(e) => {
                     out.cost += e.cost;
+                    out.usage.add(&e.usage);
                     if e.ran {
                         out.calls += 1;
                     }
@@ -591,7 +615,7 @@ where
 }
 
 /// Deterministic merge of per-chunk analyses: max risk, union of key changes, summaries merged by one short call.
-async fn summarise_chunked(models: &SummaryModels, ctx: &str, f: &FileDiff, notes: &mut Vec<Truncation>) -> Result<(Vec<(String, Analysis)>, Call), CallError> {
+async fn summarise_chunked(models: &SummaryModels, ctx: &str, f: &FileDiff, notes: &mut Vec<Truncation>) -> Result<(Vec<(String, Analysis)>, Call, usize), CallError> {
     let model = models.sonnet.as_str();
     let mut chunks = chunk_file(f);
     let omitted = chunks.len().saturating_sub(SUMMARY_MAX_CHUNKS);
@@ -610,12 +634,13 @@ async fn summarise_chunked(models: &SummaryModels, ctx: &str, f: &FileDiff, note
         async move { haiku_plain(model, SONNET_SUMMARY_TIMEOUT, ctx, &[c], Some((i + 1, n)), true, None).await.map(|(mut got, c)| (got.pop().map(|(_, a)| a), c)) }
     })
     .await;
-    let (mut cost, mut calls, duration) = (run.cost, run.calls, run.duration_ms);
+    let (mut cost, mut calls, duration, mut usage) = (run.cost, run.calls, run.duration_ms, run.usage);
     let failed = run.parts.iter().filter(|p| p.is_none()).count();
     let parts: Vec<Analysis> = run.parts.into_iter().flatten().collect();
     if parts.is_empty() {
-        let mut e = run.err.unwrap_or(CallError { msg: "no chunk of the file could be analysed".into(), ran: false, fatal: false, cost: 0.0 });
+        let mut e = run.err.unwrap_or(CallError { msg: "no chunk of the file could be analysed".into(), ran: false, fatal: false, cost: 0.0, usage: Usage::default() });
         e.cost = cost;
+        e.usage = usage;
         e.ran = calls > 0;
         return Err(e);
     }
@@ -641,6 +666,7 @@ async fn summarise_chunked(models: &SummaryModels, ctx: &str, f: &FileDiff, note
     match call(Lane::Batch, model, MERGE_SYSTEM, None, &input, HAIKU_TIMEOUT).await {
         Ok(c) => {
             cost += c.cost;
+            usage.add(&c.usage);
             calls += 1;
             if let Some(m) = c.value["summary"].as_str().map(|m| strip_truncation_filler(m.trim(), false)).filter(|m| !m.is_empty()) {
                 summary = m;
@@ -648,6 +674,7 @@ async fn summarise_chunked(models: &SummaryModels, ctx: &str, f: &FileDiff, note
         }
         Err(e) => {
             cost += e.cost;
+            usage.add(&e.usage);
             if e.ran {
                 calls += 1;
             }
@@ -664,7 +691,7 @@ async fn summarise_chunked(models: &SummaryModels, ctx: &str, f: &FileDiff, note
         needs_file: false,
     };
     brevity::apply_limits(&mut a, changed_lines(f));
-    Ok((vec![(f.path.clone(), a)], Call { value: Value::Null, cost, duration_ms: duration, calls }))
+    Ok((vec![(f.path.clone(), a)], Call { value: Value::Null, cost, duration_ms: duration, calls, usage }, n))
 }
 
 /// Summarise `files` (one big file, or a batch of tiny ones). The model is chosen by size (`plan_file`): Haiku for normal
@@ -672,12 +699,16 @@ async fn summarise_chunked(models: &SummaryModels, ctx: &str, f: &FileDiff, note
 /// with the whole head file when the summariser asks for it (and `src` can supply it).
 pub async fn summarise_batch(models: &SummaryModels, ctx: &str, files: &[&FileDiff], src: Option<&FileSource>) -> Result<Summarised, CallError> {
     let mut notes: Vec<Truncation> = Vec::new();
+    let mut tags: Vec<FileTag> = Vec::new();
     let (mut got, mut call_total) = if let [f] = files {
         let plan = plan_file(f);
         if plan.chunked {
-            summarise_chunked(models, ctx, f, &mut notes).await?
+            let (got, call, parts) = summarise_chunked(models, ctx, f, &mut notes).await?;
+            tags.push(FileTag::Chunked(parts));
+            (got, call)
         } else {
             if plan.compact {
+                tags.push(FileTag::Compacted);
                 notes.push(note(
                     &f.path,
                     "diff_compacted",
@@ -709,6 +740,8 @@ pub async fn summarise_batch(models: &SummaryModels, ctx: &str, files: &[&FileDi
                     match haiku_plain(model, timeout, ctx, files, None, plan.compact, Some(&content)).await {
                         Ok((mut again, c2)) => {
                             call_total.cost += c2.cost;
+                            call_total.usage.add(&c2.usage);
+                            tags.push(FileTag::WholeFile);
                             call_total.calls += c2.calls;
                             call_total.duration_ms += c2.duration_ms;
                             for (_, a) in again.iter_mut() {
@@ -719,6 +752,7 @@ pub async fn summarise_batch(models: &SummaryModels, ctx: &str, files: &[&FileDi
                         Err(e) => {
                             // Keep the first answer; the second round only improves it.
                             call_total.cost += e.cost;
+                            call_total.usage.add(&e.usage);
                             if e.ran {
                                 call_total.calls += 1;
                             }
@@ -734,7 +768,7 @@ pub async fn summarise_batch(models: &SummaryModels, ctx: &str, files: &[&FileDi
     for (_, a) in got.iter_mut() {
         a.needs_file = false;
     }
-    Ok(Summarised { analyses: got, call: call_total, notes })
+    Ok(Summarised { analyses: got, call: call_total, notes, tags })
 }
 
 // ===================================================================== Stage 2: Sonnet
@@ -1378,6 +1412,8 @@ pub struct ReviewRun {
     pub tokens: Option<u64>,
     pub calls: u32,
     pub coverage: Coverage,
+    /// Tokens of every pass (Claude: the four counters; Codex: its single total).
+    pub usage: Usage,
 }
 
 // ---- context windows learned from the CLI's own reports
@@ -1400,13 +1436,13 @@ pub fn known_window(model: &str) -> Option<u64> {
 
 /// The context window of `model`: reported by an earlier call of this run, else by one tiny probe call (a few cents at
 /// most), else the conservative default. Returns the probe's cost and call count.
-pub async fn window_tokens(model: &str) -> (u64, f64, u32) {
+pub async fn window_tokens(model: &str) -> (u64, f64, u32, Usage) {
     if let Some(w) = known_window(model) {
-        return (w, 0.0, 0);
+        return (w, 0.0, 0, Usage::default());
     }
     match call(Lane::Interactive, model, "Reply with the single word OK.", None, "OK?", Duration::from_secs(90)).await {
-        Ok(c) => (known_window(model).unwrap_or(review_plan::DEFAULT_WINDOW_TOKENS), c.cost, 1),
-        Err(e) => (review_plan::DEFAULT_WINDOW_TOKENS, e.cost, e.ran as u32),
+        Ok(c) => (known_window(model).unwrap_or(review_plan::DEFAULT_WINDOW_TOKENS), c.cost, 1, c.usage),
+        Err(e) => (review_plan::DEFAULT_WINDOW_TOKENS, e.cost, e.ran as u32, e.usage),
     }
 }
 
@@ -1462,42 +1498,56 @@ pub fn merge_raw(parts: Vec<RawReview>) -> RawReview {
     RawReview { verdict, summary, findings: out }
 }
 
+/// Called as `(passes finished, passes in total)` while a review runs; `(0, total)` once the passes are known.
+pub type PassProgress<'a> = &'a (dyn Fn(u32, u32) + Send + Sync);
+
 /// Run one reviewer over the PR: one prompt when everything fits the model's window, several passes (by group) when not.
 #[allow(clippy::too_many_arguments)]
-pub async fn review(agent: Agent, claude_model: &str, codex_model: Option<&str>, pr: &Pr, graph: &Graph, files: &[FileDiff], ctx: Option<&FileContext>, run_no: u32, rules: Option<&str>) -> Result<(ReviewResult, ReviewRun)> {
+pub async fn review(agent: Agent, claude_model: &str, codex_model: Option<&str>, pr: &Pr, graph: &Graph, files: &[FileDiff], ctx: Option<&FileContext>, run_no: u32, rules: Option<&str>, progress: Option<PassProgress<'_>>) -> Result<(ReviewResult, ReviewRun)> {
     let (mut cost, mut calls) = (0.0f64, 0u32);
+    let mut usage = Usage::default();
     let budget = match agent {
         Agent::Claude => {
-            let (w, c, n) = window_tokens(claude_model).await;
+            let (w, c, n, u) = window_tokens(claude_model).await;
             cost += c;
             calls += n;
+            usage.add(&u);
             review_plan::pass_budget(w)
         }
         Agent::Codex => review_plan::CODEX_PASS_CHARS,
     };
     let prompts = review_prompts(agent.id(), pr, graph, files, ctx, rules, budget);
     let n = prompts.inputs.len();
+    if let Some(p) = progress {
+        p(0, n as u32);
+    }
+    let finished = std::sync::atomic::AtomicU32::new(0);
+    let finished = &finished;
     let one = |input: String| async move {
-        match agent {
-            Agent::Claude => {
-                let c = call(Lane::Interactive, claude_model, REVIEW_SYSTEM, Some(&review_schema()), &input, CLAUDE_REVIEW_TIMEOUT).await?;
-                Ok::<_, anyhow::Error>((c.value, c.cost, None))
-            }
+        let res = match agent {
+            Agent::Claude => call(Lane::Interactive, claude_model, REVIEW_SYSTEM, Some(&review_schema()), &input, CLAUDE_REVIEW_TIMEOUT)
+                .await
+                .map(|c| (c.value, c.cost, None, c.usage))
+                .map_err(anyhow::Error::from),
             Agent::Codex => {
                 let prompt = format!("{REVIEW_SYSTEM}\n\n{CODEX_NO_TOOLS}\n\n{input}");
-                let c = codex_call(codex_model, &prompt, &review_schema(), CODEX_TIMEOUT).await?;
-                Ok((c.value, 0.0, c.tokens))
+                codex_call(codex_model, &prompt, &review_schema(), CODEX_TIMEOUT).await.map(|c| (c.value, 0.0, c.tokens, Usage::total_only(c.tokens)))
             }
+        };
+        if let Some(p) = progress {
+            p(finished.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1, n as u32);
         }
+        res
     };
     let results = futures_util::future::join_all(prompts.inputs.iter().cloned().map(one)).await;
     let mut coverage = prompts.coverage;
     let (mut raws, mut tokens, mut first_err): (Vec<RawReview>, Option<u64>, Option<anyhow::Error>) = (Vec::new(), None, None);
     for (pi, r) in results.into_iter().enumerate() {
         match r {
-            Ok((value, c, t)) => {
+            Ok((value, c, t, u)) => {
                 calls += 1;
                 cost += c;
+                usage.add(&u);
                 tokens = match (tokens, t) {
                     (Some(a), Some(b)) => Some(a + b),
                     (a, b) => a.or(b),
@@ -1523,7 +1573,7 @@ pub async fn review(agent: Agent, claude_model: &str, codex_model: Option<&str>,
     let _ = n;
     let merged = merge_raw(raws);
     let result = validate_review(merged, agent, files, run_no);
-    let run = ReviewRun { cost_usd: (agent == Agent::Claude).then_some(cost), tokens, calls, coverage };
+    let run = ReviewRun { cost_usd: (agent == Agent::Claude).then_some(cost), tokens, calls, coverage, usage };
     Ok((result, run))
 }
 
@@ -2639,11 +2689,11 @@ mod tests {
 
     fn ok_part(i: usize) -> Result<(Option<Analysis>, Call), CallError> {
         let a = Analysis { summary: format!("part {i}"), ..Analysis::default() };
-        Ok((Some(a), Call { value: Value::Null, cost: 0.01, duration_ms: 5, calls: 1 }))
+        Ok((Some(a), Call { value: Value::Null, cost: 0.01, duration_ms: 5, calls: 1, usage: Usage::default() }))
     }
 
     fn err_part(fatal: bool) -> Result<(Option<Analysis>, Call), CallError> {
-        Err(CallError { msg: "boom".into(), ran: true, fatal, cost: 0.002 })
+        Err(CallError { msg: "boom".into(), ran: true, fatal, cost: 0.002, usage: Usage::default() })
     }
 
     #[tokio::test]

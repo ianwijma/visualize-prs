@@ -838,3 +838,43 @@ injected transport (`SendFn`).
   toggle "Also mark files as viewed on GitHub" (off by default, `localStorage` `vpr-viewed-sync`, hidden when `viewed_sync` is unavailable) makes `v` also call
   `POST /api/viewed`; a failure is a toast and the local mark stays.
 - Mock: `?mock=1&draft=github|none|fail&viewed=on|none` (the first file is `viewed`, the second `dismissed`).
+
+## Round 8: pipeline
+
+`State.pipeline = { steps: Step[], totals: Totals }` (additive; empty `steps` before a PR is opened). It shows what vpr does for the PR, in order, including
+steps that have not started and optional ones that were not run. Built by `src/pipeline.rs` (`Tracker`, never serialized, fed by `app.rs`; the view is
+rebuilt on each snapshot). A number is `null` when the CLI did not report it; nothing is estimated.
+
+**Steps** (`id`): `fetch` (provider calls), `triage` (files that need no AI: lockfiles, generated, binary, empty), `patterns` (Haiku, one call per repeated-change
+cluster; `skipped` when none), `summaries` (per file: Haiku, Sonnet for big diffs, chunked for huge ones, plus the whole-file "extra context" round),
+`group` (Sonnet grouping and relationships; no model for tiny PRs), `description` (description check; `skipped` without a description), then the optional
+`issues` (linked-issue check), `review:<agent>` (one per reviewer, `skipped` with the reason when the CLI is missing; `done/total` counts passes) and `ask`
+(explain and ask calls, cumulative). Re-running an optional step resets `done`/`total` but keeps what was spent.
+
+**Step**: `id, title, models[], status, optional, trigger, unit ("files"|"passes"|"calls"|"steps"), started_at, duration_ms, done, total, failed, calls,
+input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens, total_tokens, cost_usd, note, error, items`.
+`status`: `pending` (will run), `running`, `done`, `failed`, `skipped` (vpr decided there is nothing to do), `cached` (loaded from the temp cache; the figures
+are those of the original run when the entry recorded them, else `null` and the note says so) or `not_run` (optional, `trigger` says what starts it).
+`started_at` (ISO) is sent while running and `duration_ms` only once the step ended, so a snapshot changes only when something happened; the browser computes
+elapsed time. A step that ends `done` with `failed > 0` kept going (some files have no summary).
+
+**Items** (`summaries` only): `{counts: {total, waiting, running, done, failed}, list: Item[], truncated}`. `Item = {path, status: waiting|running|done|failed,
+model, started_at (running), duration_ms, tokens, cost_usd, error, note}`. Cap: all running (max 100), failed (max 200), the first 50 waiting (diff order) and
+the 100 most recently finished; the counts cover every file. A file is `running` once a model call of its batch holds a concurrency slot (not while it waits for
+one). Tokens and cost appear on an item only when the call was the file's own (small files share a call).
+
+**Totals**: `calls, input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens, total_tokens, cost_usd, wall_ms, started_at, cached_cost_usd,
+cached_steps`. Cached steps are excluded from the sums (`cached_cost_usd` is what they cost when they first ran). `wall_ms` is the time at least one step
+was running (null while one runs).
+
+**Tokens**: from `usage` of the `claude -p --output-format json` result event (`input_tokens` excludes the cache counters; cache read/creation separate).
+Codex reports one total and no cost: `total_tokens` is set, the breakdown and `cost_usd` stay `null`.
+
+**Cache** (GitHub issue #13): new analysis entries carry `steps` (calls, tokens, cost, duration, models, note per AI step), review entries and issue-check
+entries carry `usage`; older entries still load and show unknown figures.
+
+**UI** (`web/js/pipeline.js`): the progress indicator in the header is a button; afterwards a "Pipeline" chip sits next to Stats; key `p` toggles it. It opens
+the shared `#pop` popover (`ui.pop = 'pipeline'`): vertical steps with icon (shape + colour), title, model, `done/total` + bar while running, time, tokens
+(12.3k), cost; a step expands to details, the summary step to its file list (running, failed, waiting, done; 40 rows then "Show more"); clicking a done file
+selects it. Footer: totals. Live updates re-render on their own key (`S._psig`), keeping scroll, expansion and focus; elapsed times tick as text only.
+The Stats popover links to it instead of repeating the breakdown. Mock: `?mock=1&pipeline=done|running|failed|cached|big|none`.

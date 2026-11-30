@@ -167,8 +167,12 @@ export function mockDraft() {
   return { available: true, ...(cs.length ? { review_url: 'https://github.com/acme/web-platform/pull/1#pullrequestreview-1' } : {}), comments: cs.map((c) => ({ ...c })), viewed_sync: q1('viewed', 'on') === 'none' ? 'unavailable' : 'available' };
 }
 export function mockExtras(st) {
-  if (!st.pr) return;
+  if (!st.pr) {
+    if (mock.prog && st.stage === 'fetching') st.pipeline = { steps: [{ id: 'fetch', title: 'Fetch the PR', models: [], status: 'running', optional: false, trigger: null, unit: 'steps', started_at: new Date(Date.now() - 600).toISOString(), duration_ms: null, done: 0, total: 0, failed: 0, calls: 0, input_tokens: null, output_tokens: null, cache_read_tokens: null, cache_creation_tokens: null, total_tokens: null, cost_usd: null, note: null, error: null, items: null }], totals: { calls: 0, wall_ms: null, started_at: new Date().toISOString() } };
+    return;
+  }
   mock.cur = st;
+  st.pipeline = mockPipeline(st);
   st.draft = mockDraft();
   st.files.forEach((f, i) => { f.viewed_remote = st.draft.viewed_sync === 'available' ? (i === 0 ? 'viewed' : i === 1 ? 'dismissed' : 'unviewed') : null; });
   st.files.forEach((f) => { // short-text rules of the round 5 backend
@@ -228,3 +232,70 @@ export function mockExtras(st) {
     age_hours: Math.max(0, Math.round((Date.now() - Date.parse(st.pr.created_at || Date.now())) / 3600000)), review_estimate_usd: 0.4 };
 }
 if (typeof window !== 'undefined') window.__vprMock = mock;
+
+/* ------------------------------------------------------------------ round 8: ?pipeline=done|running|failed|cached|big|none (default done; running is live: it advances while you watch) */
+export function mockPipeline(st) {
+  const kind = q1('pipeline', mock.prog ? 'running' : 'done');
+  if (kind === 'none') return { steps: [], totals: {} };
+  const sonnet = 'sonnet', haiku = 'haiku';
+  const t0 = performance.now() - mock.t0;
+  const S0 = (id, title, models, status, o) => ({ id, title, models, status, optional: false, trigger: null, unit: 'calls', started_at: null, duration_ms: null, done: 0, total: 0, failed: 0, calls: 0, input_tokens: null, output_tokens: null, cache_read_tokens: null, cache_creation_tokens: null, total_tokens: null, cost_usd: null, note: null, error: null, items: null, ...o });
+  const paths = kind === 'big' ? Array.from({ length: 4200 }, (_, i) => `packages/app-${i % 40}/src/module-${i}.ts`) : st.files.map((f) => f.path);
+  const n = paths.length, aiN = Math.max(0, n - Math.min(3, n));
+  const ai = paths.slice(n - aiN);
+  const cached = kind === 'cached';
+  const ago = (ms) => new Date(Date.now() - ms).toISOString();
+  // summary items by variant
+  let counts, list, sumStatus = 'done', sumDone = aiN, sumFailed = 0, sumNote = '2 files escalated to Sonnet; 1 file split into parts; 1 file re-read in full (extra-context round)';
+  const item = (path, status, o) => ({ path, status, model: haiku, started_at: null, duration_ms: null, tokens: null, cost_usd: null, error: null, note: null, ...o });
+  if (kind === 'running' || kind === 'big') {
+    const per = kind === 'big' ? 40 : 700, parallel = kind === 'big' ? 24 : 3;
+    const doneN = Math.min(aiN, Math.floor(t0 / per)), runN = Math.min(parallel, aiN - doneN);
+    sumDone = doneN; sumStatus = doneN >= aiN ? 'done' : 'running';
+    const failIx = kind === 'big' ? [3, 17, 18] : [];
+    const doneItems = ai.slice(0, doneN).map((p, i) => item(p, 'done', { duration_ms: 1800 + (i % 7) * 400, tokens: i % 5 === 0 ? 2400 + i : null, cost_usd: i % 5 === 0 ? 0.0021 : null, model: i % 9 === 4 ? sonnet : haiku, note: i % 9 === 4 ? 'split into 3 parts' : null }));
+    const failed = failIx.filter((i) => i < doneN).map((i) => item(ai[i], 'failed', { duration_ms: 31000, error: 'claude (haiku) timed out after 120s' }));
+    sumFailed = failed.length; sumDone = doneN - failed.length;
+    const okItems = doneItems.filter((x) => !failIx.some((i) => ai[i] === x.path));
+    const running = ai.slice(doneN, doneN + runN).map((p) => item(p, 'running', { started_at: ago(900) }));
+    const waiting = ai.slice(doneN + runN, doneN + runN + 50).map((p) => item(p, 'waiting', { model: null }));
+    list = [...running, ...failed, ...waiting, ...okItems.slice(-100).reverse()];
+    counts = { total: aiN, waiting: aiN - doneN - runN, running: runN, done: okItems.length, failed: failed.length };
+    if (sumStatus === 'done') sumNote = null;
+  } else {
+    const failed = kind === 'failed' ? ai.slice(0, 2) : [];
+    const doneItems = ai.filter((p) => !failed.includes(p)).map((p, i) => item(p, 'done', { duration_ms: 1500 + i * 300, tokens: i % 4 === 0 ? 2100 + i * 10 : null, cost_usd: i % 4 === 0 ? 0.002 : null, model: i === 1 ? sonnet : haiku, note: i === 1 ? 'whole-file round' : null }));
+    list = [...failed.map((p) => item(p, 'failed', { duration_ms: 120000, error: 'claude (haiku) timed out after 120s' })), ...doneItems.slice(-100).reverse()];
+    counts = { total: aiN, waiting: 0, running: 0, done: doneItems.length, failed: failed.length };
+    sumDone = doneItems.length; sumFailed = failed.length;
+  }
+  const items = { counts, list, truncated: list.length < counts.total };
+  const summRunning = sumStatus === 'running';
+  const fin = (kind === 'done' || kind === 'failed') ;
+  const steps = [
+    S0('fetch', 'Fetch the PR', [], 'done', { unit: 'steps', done: 1, total: 1, duration_ms: 1900, started_at: ago(60000), note: `${n} files from github` }),
+    S0('triage', 'Set aside files that need no AI (lockfiles, generated, binary, empty)', [], 'done', { unit: 'files', done: n - aiN, total: n }),
+    cached ? S0('patterns', 'Name repeated changes', [haiku], 'cached', { calls: 2, total: 2, done: 2, input_tokens: 1900, output_tokens: 160, cost_usd: 0.0031, duration_ms: 2800, note: 'from cache' })
+      : S0('patterns', 'Name repeated changes', [haiku], 'done', { calls: 2, total: 2, done: 2, input_tokens: 1900, output_tokens: 160, cache_read_tokens: 0, cache_creation_tokens: 0, total_tokens: 2060, cost_usd: 0.0031, duration_ms: 2800, started_at: ago(50000) }),
+    cached ? S0('summaries', 'Summarise each file', [haiku, sonnet], 'cached', { unit: 'files', calls: 0, total: aiN, done: aiN, note: 'from cache (original cost and tokens were not recorded)' })
+      : S0('summaries', 'Summarise each file', [haiku, sonnet], sumStatus, { unit: 'files', started_at: ago(Math.min(50000, 8000 + t0)), duration_ms: summRunning ? null : 21400, done: sumDone, total: aiN, failed: sumFailed, calls: Math.max(1, sumDone + sumFailed), input_tokens: 41000 + sumDone * 900, output_tokens: 6200 + sumDone * 120, cache_read_tokens: 120000, cache_creation_tokens: 9000, total_tokens: 176200, cost_usd: Math.round((0.05 + sumDone * 0.004) * 1000) / 1000, note: sumNote, items }),
+  ];
+  const later = summRunning ? 'pending' : null;
+  steps.push(
+    cached ? S0('group', 'Group files and find relationships', [sonnet], 'cached', { total: 1, done: 1, calls: 1, input_tokens: 8800, output_tokens: 1400, cost_usd: 0.071, duration_ms: 14300, note: 'from cache' })
+      : S0('group', 'Group files and find relationships', [sonnet], later || (kind === 'running' ? 'running' : 'done'), { total: 1, done: later || kind === 'running' ? 0 : 1, calls: later ? 0 : 1, input_tokens: later ? null : 8800, output_tokens: later ? null : 1400, cache_read_tokens: later ? null : 21000, cost_usd: later ? null : 0.071, duration_ms: later || kind === 'running' ? null : 14300, started_at: later ? null : ago(14000), ...(kind === 'failed' ? { status: 'failed', error: 'claude exited with 1: rate limited', note: 'showing a fallback grouping by directory', done: 0, input_tokens: null, output_tokens: null, cost_usd: null, calls: 1, duration_ms: 9100 } : {}) }),
+    cached ? S0('description', 'Check the description against the diff', [sonnet], 'cached', { total: 1, done: 1, calls: 1, input_tokens: 6200, output_tokens: 700, cost_usd: 0.038, duration_ms: 9100, note: 'from cache' })
+      : S0('description', 'Check the description against the diff', [sonnet], later || (kind === 'running' ? 'running' : 'done'), { total: 1, done: later || kind === 'running' ? 0 : 1, calls: later ? 0 : 1, input_tokens: later ? null : 6200, output_tokens: later ? null : 700, cost_usd: later ? null : 0.038, duration_ms: later || kind === 'running' ? null : 9100, started_at: later ? null : ago(9000) }),
+    S0('issues', 'Check linked issues', [sonnet], 'not_run', { optional: true, trigger: 'runs when you press \u201cCheck issues\u201d (needs a linked issue)' }),
+    S0('review:claude', 'AI review: Claude Opus', ['opus'], 'not_run', { optional: true, unit: 'passes', trigger: 'runs when you start a review' }),
+    S0('review:codex', 'AI review: Codex', [], 'done', { optional: true, unit: 'passes', total: 2, done: 2, calls: 2, total_tokens: 48200, cost_usd: null, duration_ms: 212000, started_at: ago(400000), note: null }),
+    S0('ask', 'Explain and ask', [haiku, sonnet], 'done', { optional: true, done: 2, total: 2, calls: 2, input_tokens: 5100, output_tokens: 620, cost_usd: 0.012 }),
+  );
+  if (kind === 'running') { steps.find((x) => x.id === 'review:codex').status = 'not_run'; Object.assign(steps.find((x) => x.id === 'review:codex'), { trigger: 'runs when you start a review', done: 0, total: 0, calls: 0, total_tokens: null, duration_ms: null, started_at: null }); steps.find((x) => x.id === 'ask').status = 'not_run'; Object.assign(steps.find((x) => x.id === 'ask'), { trigger: 'runs when you ask a question about a file, group or the PR', done: 0, total: 0, calls: 0, input_tokens: null, output_tokens: null, cost_usd: null }); }
+  if (kind === 'big') steps.forEach((x) => { if (x.optional) { x.status = 'not_run'; x.trigger = x.trigger || 'runs when you start it'; x.done = 0; x.total = 0; x.calls = 0; x.total_tokens = null; x.input_tokens = null; x.output_tokens = null; x.cost_usd = null; x.duration_ms = null; x.started_at = null; } });
+  const spent = steps.filter((x) => x.status !== 'cached');
+  const sum = (k) => { const v = spent.map((x) => x[k]).filter((x) => x != null); return v.length ? v.reduce((a, b) => a + b, 0) : null; };
+  const totals = { calls: spent.reduce((a, x) => a + x.calls, 0), input_tokens: sum('input_tokens'), output_tokens: sum('output_tokens'), cache_read_tokens: sum('cache_read_tokens'), cache_creation_tokens: sum('cache_creation_tokens'), total_tokens: null, cost_usd: sum('cost_usd'), wall_ms: steps.some((x) => x.status === 'running') ? null : 52000, started_at: ago(60000), cached_cost_usd: cached ? 0.1121 : null, cached_steps: steps.filter((x) => x.status === 'cached').length };
+  if (fin || cached) totals.wall_ms = cached ? 0 : 52000;
+  return { steps, totals };
+}

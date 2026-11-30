@@ -219,7 +219,7 @@ export function statsBodyHtml(m, estText) {
   if (st.age_hours != null) kv.push(['Opened', `${ageText(st.age_hours)} ago`]);
   const ai = [plural(num(st.ai_calls), 'AI call'), `$${num(st.cost_usd).toFixed(2)}`, st.ai_ms != null ? `${(num(st.ai_ms) / 1000).toFixed(0)}s model time` : '', `${(num(st.elapsed_ms) / 1000).toFixed(0)}s elapsed`].filter(Boolean).join(' · ');
   const ca = S.cache && S.cache.analysis;
-  kv.push(['AI so far', `${esc(ai)}${ca ? ' ' + cachedTag(ca, 'The analysis.') : ''}<div class="chint">The analysis only. Reviews and questions show their own cost.</div>`]);
+  kv.push(['AI so far', `${esc(ai)}${ca ? ' ' + cachedTag(ca, 'The analysis.') : ''}<div class="chint">The analysis only; reviews and questions show their own cost. <button class="lnk" data-act="pipePop">Pipeline breakdown <span class="kbd">p</span></button></div>`]);
   const est = (S.review_agents || []).map((a) => [a, estText(a.id)]).filter(([, t]) => t);
   if (est.length) kv.push(['Review estimate', est.map(([a, t]) => `<div>${esc(a.label || a.id)}: ${esc(t)}</div>`).join('')]);
   h += `<dl class="kvs sdl">${kv.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${v}</dd>`).join('')}</dl>`;

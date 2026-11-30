@@ -30,7 +30,7 @@ export function resetUi() {
     sel: { type: 'pr' }, tab: readTab(), focus: null, diff: null, search: '', commit: null,
     collapseDefault: null, override: new Map(), dismissed: new Set(), pending: new Map(), rvT0: new Map(), rvSel: null, rvFilter: 'all', fEdit: null,
     drawer: false, panelTop: true, diffLimit: 3000, watchDismissed: null, searchIdx: 0, reviewed: new Set(), seen: new Set(), restored: false, boundUrl: null, jump: null, // reviewed/seen: persisted per PR by persist.js (localStorage, optional)
-    sinceMode: false, explain: new Map(), noiseOpen: new Set(), openThreads: new Set(), peek: new Set(), fileThr: new Set(), listFold: new Set(), clampOpen: new Set(), folds: new Set(), noteEdit: null, pop: null, patOpen: false, curHunk: null, resetArm: false, draftDelArm: false, clearArm: false, icBusy: false, patDone: new Set(),
+    sinceMode: false, explain: new Map(), noiseOpen: new Set(), openThreads: new Set(), peek: new Set(), fileThr: new Set(), listFold: new Set(), clampOpen: new Set(), folds: new Set(), noteEdit: null, pop: null, patOpen: false, curHunk: null, resetArm: false, draftDelArm: false, clearArm: false, icBusy: false, patDone: new Set(), pipeOpen: new Set(), pipeShow: {}, pipeTouched: false,
     ask: { open: false, items: [], drawer: true },
   });
   const s = $('search'); if (s) s.value = '';
