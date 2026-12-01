@@ -37,8 +37,9 @@ Press `?` in the page for the shortcuts.
 
 ## Configure
 
-Settings are in `~/.config/vpr/config.toml` (Windows: `%APPDATA%\vpr\config.toml`).
-You can also change them in the page, under `?`.
+Click the gear icon in the page. No file editing needed.
+
+The settings are saved in `~/.config/vpr/config.toml` (Windows: `%APPDATA%\vpr\config.toml`):
 
 ```toml
 allow_prereleases = false   # offer release candidates as updates

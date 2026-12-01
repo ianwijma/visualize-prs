@@ -34,8 +34,7 @@ turns it off). Cached AI results are cleared by an upgrade; browser notes are ke
 ### Settings file
 
 App-level settings live in `$XDG_CONFIG_HOME/vpr/config.toml` (else `~/.config/vpr/config.toml`; `%APPDATA%\vpr\config.toml` on
-Windows). The file is only created when you change a setting in the page ("Include pre-releases" in the update banner or the help
-popover, `?`):
+Windows). The file is only created when you change a setting in the page: the gear icon in the header opens **Settings**, with a checkbox for each key below:
 
 ```toml
 allow_prereleases = false   # offer release candidates as updates
@@ -47,7 +46,7 @@ A broken file gives a warning and the defaults; unknown keys are kept.
 
 ### Dyslexia mode (easy-read)
 
-For readers who find long AI text hard: tick "Dyslexia mode: less text, plainer words" in the help popover (`?`, "About / updates"), set
+For readers who find long AI text hard: tick "Dyslexia mode" in Settings (the gear icon in the header), set
 `dyslexia_mode = true`, or start one run with `vpr --easy-read` (not written to the file). Every AI text a person reads (file summaries,
 pattern labels, group titles and summaries, the overview, link reasons, the description and issue checks, Claude and Codex review findings,
 explain and ask) is asked for in short sentences with everyday words (one idea each, about 12 words or fewer, at most 3 short bullets, no

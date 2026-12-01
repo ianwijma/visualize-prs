@@ -52,7 +52,7 @@ struct Args {
     #[arg(long)]
     no_update_check: bool,
     /// Dyslexia mode for this run only: shorter AI text in plainer words and a calmer layout (the setting `dyslexia_mode` in
-    /// the config file, or the checkbox in the help popover, keeps it on).
+    /// the config file, or the checkbox in Settings (the gear icon), keeps it on).
     #[arg(long)]
     easy_read: bool,
     #[command(flatten)]

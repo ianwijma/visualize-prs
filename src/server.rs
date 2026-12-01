@@ -441,9 +441,10 @@ async fn config(State(app): State<App>, Json(patch): Json<crate::config::ConfigP
     }
 }
 
-/// `GET /api/update`: `{update, config, checked, current}`; the page polls it for a few seconds after load.
+/// `GET /api/update`: `{update, config, config_path, checked, current}`; the page polls it for a few seconds after load.
 async fn update_status() -> Response {
-    Json(json!({"update": crate::update::info(), "config": crate::config::current(), "checked": crate::update::checked(), "current": crate::update::current_version().to_string()})).into_response()
+    let config_path = crate::config::global().path().map(|p| p.display().to_string());
+    Json(json!({"update": crate::update::info(), "config": crate::config::current(), "config_path": config_path, "checked": crate::update::checked(), "current": crate::update::current_version().to_string()})).into_response()
 }
 
 /// `POST /api/update/check`: look for a newer version now (ignores the 6 hour memory and `check_updates`).

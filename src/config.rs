@@ -117,6 +117,11 @@ impl Store {
         Store { path, inner: Mutex::new(inner) }
     }
 
+    /// Where the settings file is (or will be written); `None` when there is no config directory.
+    pub fn path(&self) -> Option<&Path> {
+        self.path.as_deref()
+    }
+
     pub fn get(&self) -> Config {
         self.inner.lock().cfg
     }

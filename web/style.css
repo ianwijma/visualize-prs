@@ -812,8 +812,14 @@ tr.hasthr.del td.ln + td.ln { padding-left: var(--sp-4); }
 .updbox li { margin: var(--sp-2) 0; }
 .updbox li b { color: var(--text); }
 .updact { display: flex; justify-content: flex-end; gap: var(--sp-4); margin-top: var(--sp-6); }
-.updabout { margin-top: var(--sp-5); border-top: 1px solid var(--border-soft); padding-top: var(--sp-4); }
-.updabout h4 { margin: 0 0 var(--sp-3); }
+.setlist { display: grid; gap: var(--sp-4); margin: var(--sp-4) 0 var(--sp-5); }
+.setrow { display: flex; align-items: flex-start; gap: var(--sp-4); cursor: pointer; font-size: var(--fs-13); }
+.setrow input { margin-top: 3px; }
+.setrow span { display: grid; gap: var(--sp-1); }
+.setrow b { font-weight: var(--fw-500, 500); }
+.setrow small { color: var(--text-dim); font-size: var(--fs-12); }
+.setver { border-top: 1px solid var(--border-soft); padding-top: var(--sp-4); }
+.setpath code { word-break: break-all; }
 .updrow { display: flex; align-items: center; flex-wrap: wrap; gap: var(--sp-5); font-size: var(--fs-13); }
 
 /* ---- round 7: comment composer (draft review / private note), diff hint, sidebar tabs ---- */

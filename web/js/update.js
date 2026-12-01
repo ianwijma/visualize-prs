@@ -1,5 +1,5 @@
 /* App updates: a thin dismissible banner when state.update offers a newer vpr, a confirm dialog for the upgrade, and the
-   "About / updates" block in the help popover. The server decides what is on offer (GET /api/update, state.update); nothing here
+   Settings popover (gear icon in the header). The server decides what is on offer (GET /api/update, state.update); nothing here
    picks a download. Dismissal is remembered per version in localStorage (vpr-update-dismissed). Dev: ?mock=1&update=offer|pre|locked|fail. */
 import { $, announce, toast } from './dom.js';
 import { jget, postJson } from './api.js';
@@ -24,7 +24,7 @@ function mockInfo(pre) {
   return { current: '0.5.0', latest: sc === 'pre' ? '0.6.0-rc.1' : '0.6.0', prerelease: sc === 'pre', notes_url: RELEASES + '/tag/v0.6.0', can_self_update: sc !== 'locked', reason: sc === 'locked' ? 'vpr is installed in /usr/local/bin, which you cannot write to; upgrade it the way you installed it' : undefined };
 }
 async function fetchInfo() {
-  if (MOCK) return { update: mockInfo(!!(U.cfg && U.cfg.allow_prereleases)), config: U.cfg || { allow_prereleases: false, check_updates: true, dyslexia_mode: qs.get('easy') === '1' }, checked: true, current: '0.5.0' };
+  if (MOCK) return { update: mockInfo(!!(U.cfg && U.cfg.allow_prereleases)), config: U.cfg || { allow_prereleases: false, check_updates: true, dyslexia_mode: qs.get('easy') === '1' }, config_path: '~/.config/vpr/config.toml', checked: true, current: '0.5.0' };
   return jget('/api/update');
 }
 function take(j) {
@@ -32,6 +32,7 @@ function take(j) {
   if (j.update !== undefined) U.info = j.update;
   if (j.config) U.cfg = j.config;
   if (j.current) U.current = j.current;
+  if (j.config_path) U.path = j.config_path;
   if (j.checked !== undefined) U.checked = !!j.checked;
 }
 // state.update / state.config (pushed with every state) are as good as a poll
@@ -99,16 +100,20 @@ function closeDialog() {
   setTimeout(() => { const t = (o && document.contains(o) && o) || $('upd-go') || $('upd-retry'); if (t) t.focus(); }, 0);
 }
 
-/* About / updates block of the help popover */
-export function aboutHtml() {
-  const i = U.info;
+/* The settings popover (gear icon in the header): every key of config.toml as a checkbox, plus the version and update check. */
+export function settingsPopHtml() {
+  const i = U.info, c = U.cfg || (S && S.config) || {};
   const msg = U.checkMsg || (i && !done() ? `vpr ${i.latest} is available.` : '');
-  return `<div class="updabout"><h4>About / updates</h4>
-    <div class="updrow"><span>vpr ${esc(U.current || (i && i.current) || '')}</span><button class="btn sm" id="upd-check" data-upd="check"${U.checking ? ' disabled' : ''}>${U.checking ? 'Checking…' : 'Check for updates'}</button>${preBox('upd-pre2')}</div>
+  const opt = (id, key, on, title, hint) => `<label class="setrow"><input type="checkbox" id="${id}" data-upd="${key}"${on ? ' checked' : ''}><span><b>${title}</b><small>${hint}</small></span></label>`;
+  return `<div class="ph"><b>Settings</b><span class="grow"></span><button class="btn sm ghost" data-act="closePop">Close <span class="kbd">Esc</span></button></div>
+    <div class="setlist">
+      ${opt('easy-read', 'easy', easyOn(), 'Dyslexia mode', 'Less text, plainer words, easier layout. Re-analyze to rewrite text already shown.')}
+      ${opt('set-check', 'chk', c.check_updates !== false, 'Check for updates', 'Looks for a newer vpr when it starts.')}
+      ${opt('upd-pre2', 'pre', !!c.allow_prereleases, 'Include pre-releases', 'Also offer release candidates.')}
+    </div>
+    <div class="updrow setver"><span>vpr ${esc(U.current || (i && i.current) || '')}</span><button class="btn sm" id="upd-check" data-upd="check"${U.checking ? ' disabled' : ''}>${U.checking ? 'Checking…' : 'Check now'}</button><a class="lnk" href="${RELEASES}" target="_blank" rel="noopener noreferrer">All releases</a></div>
     ${msg ? `<div class="chint" role="status">${esc(msg)}${i && !done() ? ` <a class="lnk" href="${esc(safeUrl(i.notes_url))}" target="_blank" rel="noopener noreferrer">What's new</a>` : ''}</div>` : ''}
-    <label class="easyrow"><input type="checkbox" id="easy-read" data-upd="easy"${easyOn() ? ' checked' : ''}> Dyslexia mode: less text, plainer words</label>
-    <div class="chint">Shorter AI text in simpler words, and an easier layout. Text already on the page keeps its wording until you re-analyze or re-run; new AI text follows the setting. (<code>--easy-read</code> turns it on for one run.)</div>
-    <div class="chint">vpr looks for updates once at startup (at most every 6 hours; <code>--no-update-check</code> turns it off). <a class="lnk" href="${RELEASES}" target="_blank" rel="noopener noreferrer">All releases</a></div></div>`;
+    ${U.path ? `<div class="chint setpath">Saved in <code>${esc(U.path)}</code></div>` : ''}`;
 }
 
 /* ------------------------------------------------------------------ actions */
@@ -129,6 +134,13 @@ async function setPre(on) {
     if (MOCK) { U.cfg = { ...(U.cfg || {}), allow_prereleases: on }; U.info = mockInfo(on); }
     else take(await postJson('/api/config', { allow_prereleases: on }));
     if (U.info === undefined) U.info = null;
+  } catch (e) { toast('Could not save the setting: ' + (e.message || e), true); }
+  render();
+}
+async function setCheck(on) {
+  try {
+    if (MOCK) U.cfg = { ...(U.cfg || {}), check_updates: on };
+    else take(await postJson('/api/config', { check_updates: on }));
   } catch (e) { toast('Could not save the setting: ' + (e.message || e), true); }
   render();
 }
@@ -166,7 +178,7 @@ document.addEventListener('click', (e) => {
     default: break;
   }
 });
-document.addEventListener('change', (e) => { const t = e.target; if (!t || !t.dataset) return; if (t.dataset.upd === 'pre') setPre(!!t.checked); else if (t.dataset.upd === 'easy') setEasy(!!t.checked); });
+document.addEventListener('change', (e) => { const t = e.target; if (!t || !t.dataset) return; if (t.dataset.upd === 'pre') setPre(!!t.checked); else if (t.dataset.upd === 'chk') setCheck(!!t.checked); else if (t.dataset.upd === 'easy') setEasy(!!t.checked); });
 // the confirm dialog owns the keyboard: Esc cancels, Tab stays inside, no page shortcuts fire behind it
 document.addEventListener('keydown', (e) => {
   const dlg = $('updlg');

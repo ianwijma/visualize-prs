@@ -26,7 +26,7 @@ document.addEventListener('click', (e) => {
     const quote = (tr.querySelector('td.tx') || {}).textContent || '';
     if (line) { ui.noteEdit = { path: ui.diff.path, line, side, commit: ui.diff.commit || null, quote, draft: '', mode: modePref() }; bump(); return; }
   }
-  if (ui.pop && !e.target.closest('#pop') && !e.target.closest('[data-act="notesPop"],[data-act="help"],[data-act="statsPop"],[data-act="ciPop"],[data-act="stackPop"],[data-act="pipePop"]')) { ui.pop = null; bump(); }
+  if (ui.pop && !e.target.closest('#pop') && !e.target.closest('[data-act="notesPop"],[data-act="help"],[data-act="statsPop"],[data-act="ciPop"],[data-act="stackPop"],[data-act="pipePop"],[data-act="settingsPop"]')) { ui.pop = null; bump(); }
   const t = e.target.closest('[data-act]');
   if (t && t.tagName === 'A') e.preventDefault(); // PR links open inside vpr, not as navigation
   if (!t) { if (e.target.id === 'drawer-scrim') { ui.drawer = false; bump(); } return; }
@@ -44,6 +44,7 @@ document.addEventListener('click', (e) => {
     case 'openNote': { const c = S._cardMap.get(d.k), n = c && noteOf(c); if (n) { ui.pop = 'notes'; ui.noteFocus = n.id; bump(); } break; }
     case 'foreignSwitch': { const u = foreign && foreign.url; setForeign(null); if (u) openPr(u); break; }
     case 'foreignStay': { const u = pin; setForeign(null); if (u) openPr(u); else refresh(); break; }
+    case 'settingsPop': ui.pop = ui.pop === 'settings' ? null : 'settings'; bump(); break;
     case 'notesPop': ui.pop = ui.pop === 'notes' ? null : 'notes'; bump(); break;
     case 'statsPop': ui.pop = ui.pop === 'stats' ? null : 'stats'; bump(); break;
     case 'ciPop': ui.pop = ui.pop === 'ci' ? null : 'ci'; bump(); break;

@@ -896,6 +896,6 @@ The Stats popover links to it instead of repeating the breakdown. Mock: `?mock=1
   2 sentences; finding title 8 words, body 2 sentences and 30 words. Applied after the model answers, at sentence ends (a single too-long
   sentence is cut at a word, never inside one). Paths, lines, severity and suggestions are untouched.
 - Cache: the key of analysis, review and issue-check entries ends with `mode=normal|easy`; the two modes never share an entry.
-- UI: checkbox in the help popover (`web/js/update.js`) toggles `html.easy-read` at once (layout is CSS only, `web/style.css`, round 9 block: prose only,
+- UI: checkbox in the Settings popover (gear icon in the header, `ui.pop === 'settings'`, `settingsPopHtml` in `web/js/update.js`; it has one checkbox per config key and shows `config_path` from `GET /api/update`) toggles `html.easy-read` at once (layout is CSS only, `web/style.css`, round 9 block: prose only,
   not code, the diff, the header or the map). A loaded analysis or review of the other mode is not regenerated: a note with the Re-analyze action (about the cost
   of the analysis steps) on the overview, and a small "easy-read text" / "normal-mode text" tag on reviews and the issue check. Mock: `?mock=1&easy=1`, `&analysis=easy`.
