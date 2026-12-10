@@ -61,7 +61,7 @@ main() {
   local asset="vpr-${version}-${target}.${ext}"
   local base="https://github.com/${repo}/releases/download/v${version}"
   local tmp
-  tmp="$(mktemp -d)"
+  tmp="$(mktemp -d "${TMPDIR:-/tmp}/vpr-install.XXXXXX")"
   # shellcheck disable=SC2064
   trap "rm -rf '$tmp'" EXIT
 
@@ -166,12 +166,15 @@ sha256() {
 
 # latest <repo> <pre>: the newest release version, without the leading v. Stable only unless <pre> is set.
 latest() {
-  local api="https://api.github.com/repos/$1" json
+  local api="https://api.github.com/repos/$1" json tag
   if [[ -z "$2" ]]; then
-    json="$(curl -fsSL --proto '=https' -H 'Accept: application/vnd.github+json' -H 'User-Agent: vpr-install' "$api/releases/latest" 2>/dev/null)" || return 1
-  else
-    json="$(curl -fsSL --proto '=https' -H 'Accept: application/vnd.github+json' -H 'User-Agent: vpr-install' "$api/releases?per_page=30" 2>/dev/null)" || return 1
+    # Stable: follow the /releases/latest redirect on github.com. The API allows only 60 anonymous requests an hour per
+    # IP address (shared by offices and VPNs) and then answers 403, which made the installer fail for no visible reason.
+    tag="$(curl -fsSIL --proto '=https' --proto-redir '=https' -o /dev/null -w '%{url_effective}' "https://github.com/$1/releases/latest" 2>/dev/null)" || return 1
+    case "$tag" in */releases/tag/v[0-9]*) printf '%s\n' "${tag##*/releases/tag/v}"; return 0 ;; esac
+    return 1
   fi
+  json="$(curl -fsSL --proto '=https' -H 'Accept: application/vnd.github+json' -H 'User-Agent: vpr-install' "$api/releases?per_page=30" 2>/dev/null)" || return 1
   # Tags look like v1.2.3 or v1.2.3-rc.0; with --pre take the highest version, not the most recently created one.
   printf '%s' "$json" | grep -oE '"tag_name": *"v[0-9][^"]*"' | sed -E 's/.*"v([^"]*)"/\1/' | sort_versions | tail -n 1
 }
