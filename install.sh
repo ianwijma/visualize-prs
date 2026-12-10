@@ -179,10 +179,16 @@ latest() {
   printf '%s' "$json" | grep -oE '"tag_name": *"v[0-9][^"]*"' | sed -E 's/.*"v([^"]*)"/\1/' | sort_versions | tail -n 1
 }
 
-# Sorts semver lines ascending; a pre-release sorts before its release (1.3.0-rc.1 < 1.3.0).
+# Sorts semver lines ascending; a pre-release sorts before its release (1.3.0-rc.1 < 1.3.0). Plain C-locale sort on a
+# built key, because `sort -V` differs between BSD (macOS) and GNU.
 sort_versions() {
-  awk '{ v = $0; core = v; pre = "~"; i = index(v, "-"); if (i) { core = substr(v, 1, i - 1); pre = substr(v, i + 1) }
-         split(core, p, "."); printf "%09d.%09d.%09d %s %s\n", p[1], p[2], p[3], pre, v }' | LC_ALL=C sort -k1,1 -k2,2V | awk '{print $3}'
+  awk '{ v = $0; core = v; pre = ""; i = index(v, "-"); if (i) { core = substr(v, 1, i - 1); pre = substr(v, i + 1) }
+         split(core, p, "."); key = sprintf("%09d.%09d.%09d", p[1], p[2], p[3])
+         if (pre == "") key = key " 1"
+         else { n = split(pre, ids, "."); out = ""
+                for (j = 1; j <= n; j++) out = out "." (ids[j] ~ /^[0-9]+$/ ? sprintf("0%09d", ids[j]) : "1" ids[j])
+                key = key " 0" out }
+         print key "\t" v }' | LC_ALL=C sort -t "$(printf '\t')" -k1,1 | awk -F '\t' '{print $2}'
 }
 
 main "$@"
