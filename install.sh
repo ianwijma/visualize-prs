@@ -16,6 +16,7 @@ set -euo pipefail
 
 # Everything runs from main, called on the last line, so a download that was cut off halfway runs nothing.
 main() {
+  tmp="" # global, so the EXIT trap can read it after main returns
   local repo="ianwijma/visualize-prs"
   local pre="${VPR_PRE:-}" version="${VPR_VERSION:-}" dir="${VPR_INSTALL_DIR:-$HOME/.local/bin}"
   local no_path="${VPR_NO_MODIFY_PATH:-}"
@@ -50,7 +51,9 @@ main() {
   if [[ "$ext" == zip ]]; then need unzip; else need tar; fi
 
   if [[ -z "$version" ]]; then
-    version="$(latest "$repo" "$pre")" || true
+    local rc=0
+    version="$(latest "$repo" "$pre")" || rc=$?
+    [[ "$rc" -ne 3 ]] || exit 1 # latest already explained the rate limit
     if [[ -z "$version" ]]; then
       if [[ -n "$pre" ]]; then die "no release found for ${repo}"; fi
       die "no stable release found for ${repo} (pre-releases only? run again with --pre)"
@@ -60,10 +63,8 @@ main() {
 
   local asset="vpr-${version}-${target}.${ext}"
   local base="https://github.com/${repo}/releases/download/v${version}"
-  local tmp
-  tmp="$(mktemp -d)"
-  # shellcheck disable=SC2064
-  trap "rm -rf '$tmp'" EXIT
+  tmp="$(mktemp -d "${TMPDIR:-/tmp}/vpr-install.XXXXXX")"
+  trap 'rm -rf "$tmp"' EXIT
 
   say "Downloading vpr ${version} for ${target}"
   fetch "${base}/${asset}" "$tmp/$asset" || die "could not download ${asset} (is there a build of ${version} for ${target}?)"
@@ -166,20 +167,38 @@ sha256() {
 
 # latest <repo> <pre>: the newest release version, without the leading v. Stable only unless <pre> is set.
 latest() {
-  local api="https://api.github.com/repos/$1" json
+  local api="https://api.github.com/repos/$1" json tag
   if [[ -z "$2" ]]; then
-    json="$(curl -fsSL --proto '=https' -H 'Accept: application/vnd.github+json' -H 'User-Agent: vpr-install' "$api/releases/latest" 2>/dev/null)" || return 1
-  else
-    json="$(curl -fsSL --proto '=https' -H 'Accept: application/vnd.github+json' -H 'User-Agent: vpr-install' "$api/releases?per_page=30" 2>/dev/null)" || return 1
+    # Stable: follow the /releases/latest redirect on github.com. The API allows only 60 anonymous requests an hour per
+    # IP address (shared by offices and VPNs) and then answers 403, which made the installer fail for no visible reason.
+    tag="$(curl -fsSIL --proto '=https' --proto-redir '=https' -o /dev/null -w '%{url_effective}' "https://github.com/$1/releases/latest" 2>/dev/null)" || return 1
+    case "$tag" in */releases/tag/v[0-9]*) printf '%s\n' "${tag##*/releases/tag/v}"; return 0 ;; esac
+    return 1
   fi
+  local auth=() out code
+  [[ -z "${GITHUB_TOKEN:-}" ]] || auth=(-H "Authorization: Bearer ${GITHUB_TOKEN}")
+  out="$(curl -sSL --proto '=https' -H 'Accept: application/vnd.github+json' -H 'User-Agent: vpr-install' ${auth[@]+"${auth[@]}"} -w '\n%{http_code}' "$api/releases?per_page=30" 2>/dev/null)" || return 1
+  code="${out##*$'\n'}"
+  json="${out%$'\n'*}"
+  if [[ "$code" == 403 || "$code" == 429 ]]; then
+    printf '%s\n' "install.sh: GitHub's API rate limit was hit while listing releases for --pre. Wait an hour, set GITHUB_TOKEN, or pass --version X.Y.Z" >&2
+    return 3
+  fi
+  [[ "$code" == 200 ]] || return 1
   # Tags look like v1.2.3 or v1.2.3-rc.0; with --pre take the highest version, not the most recently created one.
   printf '%s' "$json" | grep -oE '"tag_name": *"v[0-9][^"]*"' | sed -E 's/.*"v([^"]*)"/\1/' | sort_versions | tail -n 1
 }
 
-# Sorts semver lines ascending; a pre-release sorts before its release (1.3.0-rc.1 < 1.3.0).
+# Sorts semver lines ascending; a pre-release sorts before its release (1.3.0-rc.1 < 1.3.0). Plain C-locale sort on a
+# built key, because `sort -V` differs between BSD (macOS) and GNU.
 sort_versions() {
-  awk '{ v = $0; core = v; pre = "~"; i = index(v, "-"); if (i) { core = substr(v, 1, i - 1); pre = substr(v, i + 1) }
-         split(core, p, "."); printf "%09d.%09d.%09d %s %s\n", p[1], p[2], p[3], pre, v }' | LC_ALL=C sort -k1,1 -k2,2V | awk '{print $3}'
+  awk '{ v = $0; core = v; pre = ""; i = index(v, "-"); if (i) { core = substr(v, 1, i - 1); pre = substr(v, i + 1) }
+         split(core, p, "."); key = sprintf("%09d.%09d.%09d", p[1], p[2], p[3])
+         if (pre == "") key = key " 1"
+         else { n = split(pre, ids, "."); out = ""
+                for (j = 1; j <= n; j++) out = out "." (ids[j] ~ /^[0-9]+$/ ? sprintf("0%09d", ids[j]) : "1" ids[j])
+                key = key " 0" out }
+         print key "\t" v }' | LC_ALL=C sort -t "$(printf '\t')" -k1,1 | awk -F '\t' '{print $2}'
 }
 
 main "$@"
