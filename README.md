@@ -10,7 +10,7 @@ vpr never posts to the PR. Comments are saved as a draft that only you can see; 
 curl -fsSL https://raw.githubusercontent.com/ianwijma/visualize-prs/develop/install.sh | bash
 ```
 
-Linux, macOS and Git Bash on Windows. Run it again to update, or use `vpr upgrade`.
+Linux and macOS; on Windows run it inside WSL. Run it again to update, or use `vpr upgrade`.
 
 Other ways: download from the [releases page](https://github.com/ianwijma/visualize-prs/releases), or `cargo install --path .`
 
