@@ -46,6 +46,24 @@ jobs:
       - name: Rust tests
         run: cargo test --locked
 
+  # install.sh installs the latest release on every platform it ships for.
+  install:
+    name: install.sh (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm, macos-15-intel, macos-latest]
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install, then run it again
+        run: |
+          sh install.sh --dir "$RUNNER_TEMP/bin" --no-modify-path
+          "$RUNNER_TEMP/bin/vpr" --version
+          sh install.sh --dir "$RUNNER_TEMP/bin" --no-modify-path | grep "already up to date"
+
   # vpr also ships for macOS and Windows: keep them compiling.
   build:
     name: Build (${{ matrix.os }})
