@@ -13,14 +13,14 @@ until a reboot (see [Cache](#cache-notes-and-progress)); nothing else is written
 ## Install
 
 ```
-curl -fsSL https://raw.githubusercontent.com/ianwijma/visualize-prs/develop/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/ianwijma/visualize-prs/develop/install.sh | sh
 ```
 
 This installs the latest release for your platform into `~/.local/bin` after checking its SHA-256 (Linux and macOS; on
 Windows run it inside WSL). If that folder is not on your PATH, the installer adds one line to your shell's startup file (`~/.bashrc`, `~/.zshrc`, fish
 config or `~/.profile`) and tells you; `--no-modify-path` only prints the line. It also lists which of `gh`, `claude`, `codex`
-and `git` are missing, what each is for and where to get it. Other options, after `bash -s --`: `--pre` (include pre-releases),
-`--version X.Y.Z`, `--dir PATH`, `--force`, `--dry-run`. Run it again to update: it upgrades the copy already on your PATH.
+and `git` are missing, what each is for and where to get it. Other options, after `sh -s --`: `--pre` (include pre-releases),
+`--version X.Y.Z`, `--dir PATH`, `--force`, `--dry-run`. Run it again to update: it upgrades the copy it installed before.
 
 From source: `cargo install --path .`
 

@@ -7,7 +7,7 @@ vpr never posts to the PR. Comments are saved as a draft that only you can see; 
 ## Install
 
 ```
-curl -fsSL https://raw.githubusercontent.com/ianwijma/visualize-prs/develop/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/ianwijma/visualize-prs/develop/install.sh | sh
 ```
 
 Linux and macOS; on Windows run it inside WSL. Run it again to update, or use `vpr upgrade`.
